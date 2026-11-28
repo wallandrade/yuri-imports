@@ -469,8 +469,6 @@ router.get("/admin/orders/:id/payment-preconfirm/proof", requireAdminAuth, async
   const scope = getAdminScope(req);
   const access = paymentProofViewAccess({
     authenticated: Boolean(scope),
-    role: scope?.role || "",
-    isPrimary: Boolean(scope?.isPrimary),
   });
   if (!access.ok) {
     res.status(access.status).json({ error: access.error, message: access.message });

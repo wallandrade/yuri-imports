@@ -109,15 +109,13 @@ export function paymentProofSendAccess(input: { authenticated: boolean; role: st
   return { ok: false, status: 403, error: "FORBIDDEN", message: "Só a vendedora pode pré-confirmar." };
 }
 
-/** Admin principal aprova. A vendedora abre o que ela mesma anexou. O resto não. */
-export function paymentProofViewAccess(input: { authenticated: boolean; role: string; isPrimary: boolean }):
-  { ok: true } | { ok: false; status: 401 | 403; error: string; message: string } {
+/** Qualquer sessão do admin abre. O login é o requireAdminAuth. Sem filtro de papel nem de quem enviou. */
+export function paymentProofViewAccess(input: { authenticated: boolean }):
+  { ok: true } | { ok: false; status: 401; error: string; message: string } {
   if (!input.authenticated) {
     return { ok: false, status: 401, error: "UNAUTHORIZED", message: "Acesso não autorizado." };
   }
-  const role = String(input.role || "").trim().toLowerCase();
-  if (role === "vendedora" || input.isPrimary) return { ok: true };
-  return { ok: false, status: 403, error: "FORBIDDEN", message: "Sem permissão para ver o comprovante." };
+  return { ok: true };
 }
 
 export function preconfirmProofPath(orderId: string): string {

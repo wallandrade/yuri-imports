@@ -29,10 +29,11 @@ export function PreconfirmProofView({
   }, [proof]);
 
   const load = async () => {
-    if (proof) {
+    if (proof?.kind === "image") {
       setOpen(true);
       return;
     }
+    if (proof?.kind === "pdf") return;
     setLoading(true);
     setError("");
     try {
@@ -50,7 +51,7 @@ export function PreconfirmProofView({
       const kind = mime.startsWith("image/") ? "image" : "pdf";
       const url = URL.createObjectURL(blob);
       setProof({ url, kind });
-      setOpen(true);
+      if (kind === "image") setOpen(true);
     } catch {
       setError("Não foi possível abrir o comprovante.");
     } finally {
@@ -64,6 +65,17 @@ export function PreconfirmProofView({
       onClick={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >
+      {proof?.kind === "pdf" ? (
+        <a
+          href={proof.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`flex w-full min-h-11 items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 text-left text-amber-950 ${compact ? "px-2 py-1.5" : "px-3 py-2"}`}
+        >
+          <FileText className="h-4 w-4 shrink-0" />
+          <span className="text-xs font-semibold">Abrir PDF em outra aba</span>
+        </a>
+      ) : (
       <button
         type="button"
         className={`flex w-full items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 text-left text-amber-950 ${compact ? "min-h-11 px-2 py-1.5" : "min-h-11 px-3 py-2"}`}
@@ -78,6 +90,7 @@ export function PreconfirmProofView({
           {proof ? "Abrir comprovante" : "Ver comprovante"}
         </span>
       </button>
+      )}
       {error ? <p className="mt-1 text-xs text-red-700">{error}</p> : null}
       {open && proof ? (
         <div
@@ -91,26 +104,12 @@ export function PreconfirmProofView({
           >
             Fechar
           </button>
-          {proof.kind === "image" ? (
-            <img
-              src={proof.url}
-              alt="Comprovante de pagamento"
-              className="mx-auto max-h-[80vh] max-w-full object-contain"
-              onClick={(event) => event.stopPropagation()}
-            />
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col gap-2" onClick={(event) => event.stopPropagation()}>
-              <a
-                href={proof.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-11 rounded-full bg-white px-4 py-2 text-center text-sm font-semibold"
-              >
-                Abrir PDF
-              </a>
-              <iframe title="Comprovante" src={proof.url} className="min-h-0 w-full flex-1 rounded-xl bg-white" />
-            </div>
-          )}
+          <img
+            src={proof.url}
+            alt="Comprovante de pagamento"
+            className="mx-auto max-h-[80vh] max-w-full object-contain"
+            onClick={(event) => event.stopPropagation()}
+          />
         </div>
       ) : null}
     </div>

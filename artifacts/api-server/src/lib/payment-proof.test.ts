@@ -64,8 +64,7 @@ function proofApp(store: ProofBlobStore) {
 
   api.use((req, res, next) => {
     const role = String(req.header("x-test-role") || "");
-    const primary = role === "primary";
-    const authenticated = role === "primary" || role === "vendedora" || role === "admin" || role === "cliente";
+    const authenticated = role === "primary" || role === "vendedora" || role === "admin";
     if (req.method === "GET" && req.path.endsWith("/proof")) {
       if (role === "vendedora" && !sellerStaffMayAccess(req.method, req.path)) {
         res.status(403).json({ error: "FORBIDDEN", message: "Sem permissão para esta ação." });
@@ -73,8 +72,6 @@ function proofApp(store: ProofBlobStore) {
       }
       const access = paymentProofViewAccess({
         authenticated,
-        role: primary ? "admin" : role,
-        isPrimary: primary,
       });
       if (!access.ok) {
         res.status(access.status).json({ error: access.error, message: access.message });
@@ -268,7 +265,7 @@ test("upload e visualização: vendedora envia, admin vê, e os acessos errados 
     const customer = await fetch(`${base}/admin/orders/ped-9/payment-preconfirm/proof`, {
       headers: { "x-test-role": "cliente" },
     });
-    assert.equal(customer.status, 403);
+    assert.equal(customer.status, 401);
 
     const otherAdmin = await fetch(`${base}/admin/orders/ped-9/payment-preconfirm`, {
       method: "POST",
@@ -320,6 +317,11 @@ test("upload e visualização: vendedora envia, admin vê, e os acessos errados 
     });
     assert.equal(sellerSees.status, 200);
     await sellerSees.arrayBuffer();
+    const staffSees = await fetch(`${base}/admin/orders/ped-9/payment-preconfirm/proof`, {
+      headers: { "x-test-role": "admin" },
+    });
+    assert.equal(staffSees.status, 200);
+    await staffSees.arrayBuffer();
   });
 });
 
