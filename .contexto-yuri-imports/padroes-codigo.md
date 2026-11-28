@@ -9,6 +9,8 @@ Convenções **observadas no repo** + anti-padrões + **manutenção da memória
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
 | 2026-11-28 | Comprovante da pré-confirmação fora do base64 | `PreconfirmProofView` busca o arquivo com o token e mostra miniatura ou PDF. O card e a aba Pré-confirmações usam o mesmo componente | O desenho do card de envio e a cópia 48h iguais |
+| 2026-11-28 | Sair do checkout não reaproveita a decisão aberta | `effectiveSiteProtected` só aceita a resposta da rota atual. Na espera, os widgets continuam desmontados | Checkout, admin, KYC e pagamento continuam isentos |
+| 2026-11-28 | Anti-padrão: salvar a liberação do site em paralelo, ou montar widget irmão do gate | Desligar grava o interruptor primeiro. Ligar grava a data e a mensagem antes. O toggle não reidrata quando outra chave muda. Prova social, relâmpago e o chat ficam dentro do `SitePasswordGate` | Checkout, admin, KYC, PIX, motoboy, redefinir senha e corrigir entrega continuam isentos |
 | 2026-11-27 | Card Pré-confirmados fora do `Admin.tsx` | `AdminPreconfirmQueueCard` reusa o desenho da fila de envio (miniatura, linha, selo, caixa de 320 px). O recarregar do card e da aba passa por `preconfirmReload` | `SendQueueCard` e a cópia 48h iguais |
 | 2026-11-26 | Apex `compras-yu.com` na Rota Shopee | O POST desse botão no apex vai direto para `https://yuri-imports-9483v.ondigitalocean.app`. `www.compras-yu.com` continua no rewrite `/api` do mesmo host. Os apex antigos continuam na lista | `connect-src` igual. `PUBLIC_API_URL` igual |
 | 2026-11-24 | `isProductUnavailable` ignora `isSoldOut` | O selo usa `isCatalogSoldOut`. A compra usa `isOrderProductBlocked` | Produto inativo continua fora. Baixa de estoque igual |
@@ -95,6 +97,8 @@ Se memória ≠ código → seguir o código e **atualizar a memória na mesma t
 - Selo **Estoque OK** no card Admin: **não** casar saldo por overlap de tokens / “nome inclui”. Usar `checkOrderItemsHaveStock` (ID + recadastro nome único), igual à baixa.
 - Rota Shopee: **não** baixar estoque ao marcar `enviado`. **Não** gravar a hora se o WhatsApp recusar. **Não** tratar "oi", "meu pedido" ou comprovante como ID. **Não** trocar todo `fetch("/api")` do domínio sem www: o cookie da sessão fica no host da loja. Só o POST desse botão vai para `https://yuri-imports-9483v.ondigitalocean.app`.
 - No card de pedido, `setOrders` e `deleteSetting` **não** existem dentro de `OrdersPanel` nem de `ConfiguracoesPanel`. Usar `onSetOrderPatched` e `onDelete`.
+- Liberar a senha do site quando o relógio do celular chega em zero, sem `GET /api/is-protected`. A contagem pode andar na tela; quem entra sem senha é o servidor (`decideSiteProtection`). Não misturar com `payment_password` nem com `promo_countdown_*`. Não disparar os três saves da liberação em paralelo nem reidratar o interruptor no `useEffect` de `settings` inteiro. Não reler esse save com `GET /api/settings`: o mapa público não traz `site_release_*` nem `site_password`. Não gravar `site_release_enabled` = `1` antes da data nova. Desligar continua pelo `0`. `DELETE` sem `res.ok` não tira a chave da tela.
+- Montar `SocialProofWidget`, `FlashOfferHost` ou o chat de compostos como irmão do `SitePasswordGate`. O modal fica por cima de “Acesso Restrito” e o `POST /api/flash-offers/draw` gasta a visita única antes da senha. Eles ficam dentro do gate. `shouldMountStorefrontWidgets` devolve falso enquanto `site` é `true` ou ainda `null`.
 
 ## Manutenção da memória viva (obrigatória)
 

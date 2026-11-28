@@ -13,6 +13,8 @@ import { startSupplierPriceJob } from "./supplier-price-job";
 import { closeTrackedOpenReshipments } from "./lib/reshipment-label-tracked-apply";
 import { bootstrapShippingQueue } from "./lib/shipping-queue-allocator";
 import { warnPaymentProofSecretAtBoot } from "./lib/payment-proof";
+import { logClientIpBoot } from "./lib/client-ip";
+import { startLegacyPasswordUpgradeJob, upgradeLegacyGatePasswords } from "./lib/site-password-migrate";
 
 function resolvePort(): number {
   const rawPort = process.env["PORT"];
@@ -41,6 +43,14 @@ process.on("uncaughtException", (err) => {
 
 async function bootstrap(): Promise<void> {
   warnPaymentProofSecretAtBoot();
+  logClientIpBoot();
+  const migrated = await upgradeLegacyGatePasswords();
+  if (!migrated.ok) {
+    console.error("[site-password] migração adiada");
+  } else if (migrated.upgraded.length > 0) {
+    console.log(`[site-password] senhas legadas regravadas: ${migrated.upgraded.join(", ")}`);
+  }
+  startLegacyPasswordUpgradeJob();
   const server = app.listen(port, "0.0.0.0", () => {
     console.log(`Server listening on port ${port}`);
     startReconciliationJob();

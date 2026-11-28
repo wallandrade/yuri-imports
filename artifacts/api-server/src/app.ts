@@ -8,6 +8,9 @@ import { adminSessionTokenIsActive } from "./routes/admin-auth";
 import { customerSessionTokenIsActive } from "./middlewares/customer-auth";
 import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout-token-secret";
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
+import { VERIFY_PASSWORD_PATH, passwordAttemptLimiter } from "./lib/site-password-attempts";
+import { clientIpEnforceEnabled, clientIpLogFields, clientIpSampleLog, limitForSource, selectRateLimitClient, shouldSampleClientIp } from "./lib/client-ip";
+import { isServerToServerPath } from "./lib/server-to-server-paths";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ka-imports.com",
@@ -68,9 +71,11 @@ const sensitivePublicWritePaths = new Set([
   "/api/orders",
   "/api/checkout/pix",
   "/api/checkout/draft",
+  "/api/checkout/catalog-grant",
   "/api/custom-charges",
   "/api/support/orders-by-cpf",
   "/api/support/tickets",
+  VERIFY_PASSWORD_PATH,
 ]);
 
 const sensitivePublicWritePathPatterns = [
@@ -183,6 +188,10 @@ const publicWriteRateRules: Record<string, RateLimitRule> = {
     windowMs: Number(process.env.RL_PUBLIC_CHECKOUT_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_CHECKOUT_MAX || 40),
   },
+  "/api/checkout/catalog-grant": {
+    windowMs: Number(process.env.RL_PUBLIC_CATALOG_GRANT_WINDOW_MS || 10 * 60 * 1000),
+    max: Number(process.env.RL_PUBLIC_CATALOG_GRANT_MAX || 120),
+  },
   "/api/custom-charges": {
     windowMs: Number(process.env.RL_PUBLIC_CUSTOM_CHARGES_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_CUSTOM_CHARGES_MAX || 25),
@@ -194,6 +203,10 @@ const publicWriteRateRules: Record<string, RateLimitRule> = {
   "/api/support/tickets": {
     windowMs: Number(process.env.RL_PUBLIC_SUPPORT_TICKETS_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_SUPPORT_TICKETS_MAX || 20),
+  },
+  [VERIFY_PASSWORD_PATH]: {
+    windowMs: 10 * 60 * 1000,
+    max: 10,
   },
   "/api/raffles/reservations/:id/refresh-pix": {
     windowMs: Number(process.env.RL_PUBLIC_RAFFLE_REFRESH_WINDOW_MS || 10 * 60 * 1000),
@@ -275,11 +288,10 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
 
   const checkoutToken = req.get("x-checkout-token") || "";
   if (!checkoutToken || !verifyCheckoutToken(checkoutToken, req.get("user-agent") || "")) {
+    const who = rateClient(req);
     console.warn("[SECURITY] Missing/invalid checkout token", {
-      path: req.path,
-      ip: getIp(req),
+      ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
       origin: req.get("origin"),
-      ua: req.get("user-agent"),
     });
     res.status(403).json({
       error: "INVALID_CHECKOUT_TOKEN",
@@ -290,9 +302,29 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
   return true;
 }
 
-function getIp(req: express.Request): string {
-  const xf = String(req.get("x-forwarded-for") || "").split(",")[0]?.trim();
-  return xf || req.ip || "unknown";
+function rateClient(req: express.Request) {
+  return selectRateLimitClient({
+    get: (name) => req.get(name),
+    reqIp: req.ip,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+    enforce: clientIpEnforceEnabled(),
+  });
+}
+
+let clientIpSamples = 0;
+
+function noteClientIp(req: express.Request): void {
+  if (!req.path.startsWith("/api") || isServerToServerPath(req.path)) return;
+  clientIpSamples += 1;
+  if (!shouldSampleClientIp(clientIpSamples)) return;
+  const decision = rateClient(req);
+  console.info("[client-ip]", clientIpSampleLog({
+    enforce: decision.enforce,
+    observedIp: decision.observed.ip,
+    observedSource: decision.observed.source,
+    limitIp: decision.limitIp,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+  }));
 }
 
 function cleanupExpiredRateBuckets(now: number): void {
@@ -304,6 +336,8 @@ function cleanupExpiredRateBuckets(now: number): void {
 }
 
 const app: Express = express();
+// Um salto. req.ip fica o que a DO põe em x-forwarded-for: o IP do ingress, não o visitante.
+// O limite não usa req.ip. A chave está em lib/client-ip.ts.
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
@@ -358,7 +392,7 @@ app.use((req, res, next) => {
 });
 
 const corsMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
-const corsAllowedHeaders = ["Content-Type", "Authorization"];
+const corsAllowedHeaders = ["Content-Type", "Authorization", "x-checkout-token", "x-catalog-grant"];
 
 app.use(cors((req, callback) => {
   // A Z-API chama este webhook de servidor e manda Origin. A senha da rota valida a chamada.
@@ -390,6 +424,11 @@ app.use((req, res, next) => {
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
+  next();
+});
+
+app.use((req, _res, next) => {
+  noteClientIp(req);
   next();
 });
 
@@ -448,13 +487,13 @@ app.use((req, res, next) => {
   const hasSuspiciousReferer = Boolean(refererOrigin && !isOriginAllowed(refererOrigin));
 
   if (hasSuspiciousOrigin || hasSuspiciousReferer) {
+    const who = rateClient(req);
     const logPayload = {
       path: req.path,
       origin,
       referer,
       refererOrigin,
-      ip: req.ip,
-      ua: req.get("user-agent"),
+      ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
     };
 
     if (SECURITY_ORIGIN_ENFORCE) {
@@ -472,6 +511,10 @@ app.use((req, res, next) => {
 // Emergency anti-abuse limiter for public write endpoints.
 app.use(async (req, res, next) => {
   try {
+  if (isServerToServerPath(req.path)) {
+    next();
+    return;
+  }
   if (!isSensitivePublicWritePath(req.path) || req.method !== "POST") {
     next();
     return;
@@ -484,6 +527,22 @@ app.use(async (req, res, next) => {
     adminTokenValid: adminSessionTokenIsActive,
   });
   if (authenticated) {
+    next();
+    return;
+  }
+
+  if (req.path === VERIFY_PASSWORD_PATH) {
+    const who = rateClient(req);
+    const decision = passwordAttemptLimiter(who.limitIp, who.enforce).take(who.limitIp, Date.now());
+    if (!decision.ok) {
+      res.setHeader("Retry-After", String(decision.retryAfterSec));
+      res.status(429).json({
+        error: "RATE_LIMITED",
+        message: "Muitas tentativas. Tente novamente em instantes.",
+        retryAfterSec: decision.retryAfterSec,
+      });
+      return;
+    }
     next();
     return;
   }
@@ -504,7 +563,9 @@ app.use(async (req, res, next) => {
 
   if (!verifyCheckoutTokenOrReject(req, res)) return;
 
-  const rule = resolvePublicWriteRule(req.path);
+  const baseRule = resolvePublicWriteRule(req.path);
+  const who = rateClient(req);
+  const rule = baseRule && who.enforce ? limitForSource(baseRule, who.observed.source) : baseRule;
   if (!rule || rule.max <= 0 || rule.windowMs <= 0) {
     next();
     return;
@@ -513,8 +574,7 @@ app.use(async (req, res, next) => {
   const now = Date.now();
   cleanupExpiredRateBuckets(now);
 
-  const ip = getIp(req);
-  const bucketKey = `${req.path}|${ip}`;
+  const bucketKey = `${req.path}|${who.limitIp}`;
   const current = rateBuckets.get(bucketKey);
 
   if (!current || current.resetAt <= now) {
@@ -527,12 +587,10 @@ app.use(async (req, res, next) => {
     const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
     res.setHeader("Retry-After", String(retryAfterSec));
     console.warn("[SECURITY] Rate limit exceeded", {
-      path: req.path,
-      ip,
+      ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
       count: current.count,
       max: rule.max,
       retryAfterSec,
-      ua: req.get("user-agent"),
     });
     res.status(429).json({
       error: "RATE_LIMITED",
@@ -551,6 +609,10 @@ app.use(async (req, res, next) => {
 
 // Protection for sensitive public read endpoints that expose customer-linked records.
 app.use((req, res, next) => {
+  if (isServerToServerPath(req.path)) {
+    next();
+    return;
+  }
   if (req.method !== "GET" || !isSensitivePublicReadPath(req.path)) {
     next();
     return;
@@ -558,7 +620,9 @@ app.use((req, res, next) => {
 
   if (!verifyCheckoutTokenOrReject(req, res)) return;
 
-  const rule = resolvePublicReadRule(req.path);
+  const baseRule = resolvePublicReadRule(req.path);
+  const who = rateClient(req);
+  const rule = baseRule && who.enforce ? limitForSource(baseRule, who.observed.source) : baseRule;
   if (!rule || rule.max <= 0 || rule.windowMs <= 0) {
     next();
     return;
@@ -570,8 +634,7 @@ app.use((req, res, next) => {
     if (bucket.resetAt <= now) readRateBuckets.delete(key);
   }
 
-  const ip = getIp(req);
-  const bucketKey = `${req.path}|${ip}`;
+  const bucketKey = `${req.path}|${who.limitIp}`;
   const current = readRateBuckets.get(bucketKey);
 
   if (!current || current.resetAt <= now) {

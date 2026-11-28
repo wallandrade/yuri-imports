@@ -19,6 +19,7 @@ import { useLiveTracking } from "@/hooks/useLiveTracking";
 import { CHECKOUT_INVALID_TOAST, firstInvalidCheckoutField, isBulkCheckoutPhoneChange, nationalCheckoutPhoneDigits } from "@/lib/checkout-invalid";
 import { cartLineId } from "@/lib/product-variants";
 import { isProductUnavailable, useCart, type ServerUnitPrice } from "@/store/use-cart";
+import { fetchCheckoutCatalog } from "@/lib/catalog-grant";
 
 type CheckoutCatalogProduct = {
   id: string;
@@ -348,7 +349,7 @@ export default function Checkout() {
     }
 
     let cancelled = false;
-    fetch(`${BASE}/api/products`)
+    void fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent([...new Set(items.map((item) => item.id))].join(","))}`, items.map((item) => item.id))
       .then((res) => {
         if (!res.ok) throw new Error("PRODUCTS_FETCH_FAILED");
         return res.json() as Promise<{ products?: CheckoutCatalogProduct[] }>;
@@ -382,8 +383,11 @@ export default function Checkout() {
     if (nonBumpItems.length === 0) return true;
 
     try {
-      const res = await fetch(`${BASE}/api/products`);
-      if (!res.ok) return true;
+      const res = await fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(nonBumpItems.map((item) => item.id).join(","))}`, nonBumpItems.map((item) => item.id));
+      if (!res.ok) {
+        toast.error("Não foi possível conferir o estoque agora. Tente de novo.");
+        return false;
+      }
       const data = await res.json() as { products?: Array<{
         id: string;
         name: string;
@@ -412,13 +416,14 @@ export default function Checkout() {
       toast.error(`Removemos itens indisponiveis do carrinho: ${names}.`);
       return false;
     } catch {
-      return true;
+      toast.error("Não foi possível conferir o estoque agora. Tente de novo.");
+      return false;
     }
   }, [items, removeItem]);
 
   const syncCartWithLatestProducts = useCallback(async (serverPrices?: ServerUnitPrice[]) => {
     try {
-      const res = await fetch(`${BASE}/api/products`);
+      const res = await fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(useCart.getState().items.map((item) => item.id).join(","))}`, useCart.getState().items.map((item) => item.id));
       if (!res.ok) {
         if (!serverPrices?.length) return false;
         resyncFromCatalog(null, serverPrices);
@@ -440,7 +445,7 @@ export default function Checkout() {
 
   const checkoutItemsAtCatalogPrice = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/products`);
+      const res = await fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(useCart.getState().items.map((item) => item.id).join(","))}`, useCart.getState().items.map((item) => item.id));
       if (res.ok) {
         const data = await res.json() as { products?: Parameters<typeof alignCatalogPrices>[0] };
         alignCatalogPrices(data.products ?? []);
@@ -468,8 +473,9 @@ export default function Checkout() {
         .filter((i) => !(i as { isBump?: boolean }).isBump)
         .map((i) => i.id)
     );
-    fetch(`${BASE}/api/order-bumps`)
-      .then((r) => r.json())
+    const bumpIds = [...productIds].join(",");
+    void fetchCheckoutCatalog(`/api/order-bumps?productIds=${encodeURIComponent(bumpIds)}`, [...productIds])
+      .then((r) => r.ok ? r.json() : { bumps: [] })
       .then((data: { bumps: CheckoutBump[] }) =>
         setCheckoutBumps((data.bumps || []).filter((b) => productIds.has(b.productId)))
       )
@@ -935,8 +941,8 @@ export default function Checkout() {
     const pendingId = sessionStorage.getItem("ka_pending_product");
     if (!pendingId) { setPendingCheck(false); return; }
     sessionStorage.removeItem("ka_pending_product");
-    fetch(`${BASE}/api/products`)
-      .then((r) => r.json())
+    void fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(pendingId)}`, [pendingId])
+      .then((r) => r.ok ? r.json() : { products: [] })
       .then((data: { products?: Array<{ id: string; name: string; price: number; promoPrice?: number | null; promoEndsAt?: string | null; image?: string | null; unit?: string; category?: string; description?: string; isActive?: boolean; isSoldOut?: boolean; stock?: number }> }) => {
         const found = data.products?.find((p) => p.id === pendingId);
         if (found && !isProductUnavailable(found as Parameters<typeof isProductUnavailable>[0])) {

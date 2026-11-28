@@ -247,7 +247,7 @@ export function AdminSupplierPurchasesPanel({ isPrimary, onCompleted }: Props) {
       ]);
       let prodData = await prodRes.json().catch(() => ({})) as { products?: CatalogProduct[] };
       if (!prodRes.ok) {
-        const publicRes = await fetch(`${BASE}/api/products`);
+        const publicRes = await fetch(`${BASE}/api/products`, { headers: authHeaders(), credentials: "include" });
         prodData = await publicRes.json().catch(() => ({})) as { products?: CatalogProduct[] };
       }
       const supData = await supRes.json().catch(() => ({})) as { suppliers?: Supplier[] };

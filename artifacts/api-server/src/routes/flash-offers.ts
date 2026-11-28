@@ -35,6 +35,7 @@ import {
   saoPauloDateKey,
   saoPauloHour,
 } from "../lib/flash-offer-logic";
+import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
 const SLOT_TAKEN = "Essa vaga já foi para outro cliente.";
@@ -219,6 +220,12 @@ async function recordVisit(input: {
 
 router.post("/flash-offers/draw", async (req, res) => {
   try {
+    const access = await visitorCatalogAccess(req);
+    if (!access.full) {
+      res.set("Cache-Control", "no-store");
+      res.json({ offers: [] });
+      return;
+    }
     const visitorId = readVisitorId(req.body);
     if (!isFlashVisitorId(visitorId)) {
       jsonError(res, 400, "INVALID_VISITOR", "Visitante inválido.");

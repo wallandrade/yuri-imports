@@ -9,6 +9,8 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
 | 2026-11-28 | Comprovante da pré-confirmação no R2, sem coluna nova | `GET /api/admin/orders/:id/payment-preconfirm/proof`. O objeto fica em `uploads/payment-proofs/` de `clayton-assets`, cifrado. A referência continua em `order_payment_preconfirms.proof_url` | `orders.status` igual. Sem `tenant_id`. A URL pública das fotos de produto igual |
+| 2026-11-28 | O `/api` da Vercel leva um segredo de borda | Os dois `vercel.json` mandam `/api` para a DigitalOcean na mesma rota que apaga e grava `x-storefront-proxy-secret`. O fallback da página continua no rewrite | Sem mudança de domínio. O DNS da loja segue na Cloudflare só como nameserver; o `www` aponta para a Vercel |
+| 2026-11-28 | Senha do site com liberação por data | `lib/site-release.ts` decide `GET /api/is-protected`. Chaves `site_release_*` em `site_settings`, fora de `PUBLIC_KEYS`. Sem ALTER | Pedido, PIX e a senha de baixa iguais. Sem `tenant_id` |
 | 2026-11-28 | Jobs de backup da mídia e do atraso | Scripts em `scripts/src/`. O painel do app `yuri-imports` é que cria o agendamento; o repo não tem spec `.do/` | A API e o dump `db-backup-r2` continuam como estavam. Sem tabela nova |
 | 2026-11-28 | Manifest da loja usa os ícones 192 e 512 | `public/manifest.webmanifest` ligado no `index.html`. `favicon-32.png` tem fundo transparente. O Apple Touch (180) usa o verde `#166534`, sem canto branco | CSP, rewrite da Vercel e a logo do cabeçalho iguais. O `sw.js` continua só notificação |
 | 2026-11-27 | O GET da fila aceita `includeProof=0` | O card não seleciona `proof_url`. A aba, sem o parâmetro, continua com o comprovante | Mesma rota. Sem coluna nova |
@@ -97,9 +99,9 @@ Workspace: `pnpm-workspace.yaml` (`artifacts/*`, `lib/*`, `scripts`).
 
 ## Stack (evidência)
 
-- **FE:** React 19.1, Vite 7, Tailwind 4, Wouter, Zustand, TanStack Query, Framer Motion — `artifacts/ka-imports/package.json`, catalog no `pnpm-workspace.yaml`.
+- **FE:** React 19.1, Vite 7, Tailwind 4, Wouter, Zustand, TanStack Query, Framer Motion — `artifacts/ka-imports/package.json`, catalog no `pnpm-workspace.yaml`. `SitePasswordGate` bloqueia a vitrine. Prova social, relâmpago e o chat de compostos são filhos do gate e só montam com `shouldMountStorefrontWidgets`.
 - **Admin:** rotas Wouter `/admin`, `/admin/:group` e `/admin/:group/:item` renderizam `pages/Admin.tsx`. O mapa (grupo, slug, aba, `primaryOnly`) está em `pages/admin/adminNav.ts`. O menu visual é `components/admin/AdminGroupedNav.tsx` (linha de grupos e linha das telas do grupo aberto; no celular as linhas rolam para o lado). Em qualquer tela ele fica abaixo dos cards do painel, depois de Produtos mais vendidos. Os atalhos PIX, KYC, Tickets e Reenvios continuam só no Início. Não voltar o menu lateral nem a gaveta. Não subir o menu para cima dos cards. Não esconder o painel fora de Início e Pedidos. `/admin` cai em Pedidos (`/admin/vendas/pedidos`). `/admin/fornecedores` vai para `/admin/catalogo/fornecedores`.
-- **BE:** Express `^5` — `artifacts/api-server/package.json`; entry `src/index.ts`, app `src/app.ts`, rotas `src/routes/`.
+- **BE:** Express `^5` — `artifacts/api-server/package.json`; entry `src/index.ts`, app `src/app.ts`, rotas `src/routes/`. A senha do site é decidida em `lib/site-release.ts` e lida em `GET /api/is-protected` (`routes/settings.ts`).
 - **DB:** **MySQL** — `drizzle.config.ts` (`dialect: "mysql"`), `lib/db/src/index.ts` (`drizzle-orm/mysql2`), schemas com `mysqlTable`.
 - **Validação:** Zod (incl. `zod/v4` em schemas DB); muita validação manual nas rotas.
 - **Codegen:** Orval a partir de `lib/api-spec/openapi.yaml`.
@@ -128,7 +130,7 @@ APPCNPay, DentPeg, webhooks, Cloudflare R2, Brevo, WhatsApp (links), SSE admin, 
 ## Deploy
 
 - **API:** Railway + Nixpacks — serviço `@workspace/api-server` ligado a GitHub **`wallandrade/barbearia`** / branch **`main`** (auto-deploy on push). Start: `railway.json` + `nixpacks.toml`.
-- **FE:** Vercel — `vercel.json` / `artifacts/ka-imports/vercel.json` reescreve `/api/*` → `https://yuri-imports-9483v.ondigitalocean.app/api/:path*`. O `manifest.webmanifest` fica fora desse rewrite e aponta `/icon-192.png` e `/icon-512.png`. `favicon-32.png` é RGBA transparente; `apple-touch-icon.png` é RGB com fundo `#166534`.
+- **FE:** Vercel — `vercel.json` / `artifacts/ka-imports/vercel.json` mandam `/api/(.*)` para `https://yuri-imports-9483v.ondigitalocean.app/api/$1` na mesma rota que grava `x-storefront-proxy-secret`. O browser fala com o mesmo host da loja. O host da API resolve em IPs da Cloudflare da App Platform, e o ingress fica atrás disso. O `manifest.webmanifest` fica fora desse rewrite e aponta `/icon-192.png` e `/icon-512.png`. `favicon-32.png` é RGBA transparente; `apple-touch-icon.png` é RGB com fundo `#166534`.
 - **Jobs de backup:** App Platform `yuri-imports`. Dump `db-backup-r2`, mídia `media-backup-r2`, vigilante `backup-watchdog`. YAML e envs em `docs/DB_BACKUP_R2.md` e `docs/MEDIA_BACKUP_R2.md`. Não há spec `.do/` aplicada pelo repo.
 - Remote **`oficialkaimports`** existe em paralelo (histórico divergente); **não** é o source do Railway deste serviço.
 - Anti-padrão: no Railway, **Redeploy** do deployment antigo (ex. frete grátis) sem puxar a `main` nova — a API fica sem settings novas (ex. `motoboy_eligible_product_ids` → 400 `INVALID_KEY`). Preferir deploy da `main` atual (push novo ou Deploy latest).
