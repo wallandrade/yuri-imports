@@ -29,6 +29,7 @@ import {
   inspectPaymentProof,
   openPaymentProof,
   orderProofFromPreconfirm,
+  paymentProofReadSecrets,
   paymentProofSecretFromEnv,
   paymentProofSendAccess,
   paymentProofViewAccess,
@@ -493,7 +494,7 @@ router.get("/admin/orders/:id/payment-preconfirm/proof", requireAdminAuth, async
     }
     const opened = await openPaymentProof({
       reference: stored,
-      secret: paymentProofSecretFromEnv(process.env),
+      secret: paymentProofReadSecrets(process.env),
       store: proofStore(),
     });
     if (!opened.ok) {

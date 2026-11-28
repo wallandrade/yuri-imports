@@ -12,6 +12,7 @@ import { startCellTechJob } from "./cell-tech-job";
 import { startSupplierPriceJob } from "./supplier-price-job";
 import { closeTrackedOpenReshipments } from "./lib/reshipment-label-tracked-apply";
 import { bootstrapShippingQueue } from "./lib/shipping-queue-allocator";
+import { warnPaymentProofSecretAtBoot } from "./lib/payment-proof";
 
 function resolvePort(): number {
   const rawPort = process.env["PORT"];
@@ -39,6 +40,7 @@ process.on("uncaughtException", (err) => {
 });
 
 async function bootstrap(): Promise<void> {
+  warnPaymentProofSecretAtBoot();
   const server = app.listen(port, "0.0.0.0", () => {
     console.log(`Server listening on port ${port}`);
     startReconciliationJob();

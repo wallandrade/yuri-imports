@@ -96,8 +96,27 @@ export function paymentProofExtension(mime: string): string {
   return MIME_EXT[mime as PaymentProofMime] || "bin";
 }
 
+export const PAYMENT_PROOF_SECRET_MIN = 32;
+
+/** Só a chave própria, e só se tiver tamanho. A chave do R2 não cifra arquivo novo. */
 export function paymentProofSecretFromEnv(env: Record<string, string | undefined>): string {
-  return String(env.PAYMENT_PROOF_SECRET || env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || "").trim();
+  const secret = String(env.PAYMENT_PROOF_SECRET || "").trim();
+  return secret.length >= PAYMENT_PROOF_SECRET_MIN ? secret : "";
+}
+
+/** Leitura: a chave própria primeiro. A do R2 só tenta abrir o que já foi gravado com ela. */
+export function paymentProofReadSecrets(env: Record<string, string | undefined>): string[] {
+  const current = paymentProofSecretFromEnv(env);
+  const legacy = String(env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || "").trim();
+  const secrets: string[] = [];
+  if (current) secrets.push(current);
+  if (legacy && legacy !== current) secrets.push(legacy);
+  return secrets;
+}
+
+export function warnPaymentProofSecretAtBoot(env: Record<string, string | undefined> = process.env): void {
+  if (paymentProofSecretFromEnv(env)) return;
+  console.warn("[payment-proof] PAYMENT_PROOF_SECRET ausente ou curta. Novo comprovante não será gravado.");
 }
 
 export function paymentProofSendAccess(input: { authenticated: boolean; role: string }):
@@ -195,7 +214,9 @@ export async function persistPaymentProof(input: {
 }): Promise<{ ok: true; reference: string; mime: PaymentProofMime; orderStatusUnchanged: true } | ProofFailure> {
   const parsed = inspectPaymentProof(input.raw);
   if (!parsed.ok) return parsed;
-  if (!input.secret) return fail(503, "STORAGE_UNAVAILABLE", "Não foi possível guardar o comprovante.");
+  if (String(input.secret || "").trim().length < PAYMENT_PROOF_SECRET_MIN) {
+    return fail(503, "STORAGE_UNAVAILABLE", "Não foi possível guardar o comprovante.");
+  }
   const sealed = sealPaymentProof(parsed.buffer, parsed.mime, input.secret);
   const id = input.randomId && /^[a-f0-9]{32}$/.test(input.randomId)
     ? input.randomId
@@ -220,9 +241,14 @@ export async function persistPaymentProof(input: {
   return { ok: true, reference, mime: parsed.mime, orderStatusUnchanged: true };
 }
 
+function secretsToTry(secret: string | readonly string[]): string[] {
+  const list = Array.isArray(secret) ? secret : [secret];
+  return list.map((item) => String(item || "").trim()).filter((item) => item.length > 0);
+}
+
 export async function openPaymentProof(input: {
   reference: string;
-  secret: string;
+  secret: string | readonly string[];
   store: ProofBlobStore | null;
 }): Promise<{ ok: true; body: Buffer; mime: PaymentProofMime; filename: string } | ProofFailure> {
   const stored = parseStoredReference(input.reference);
@@ -249,7 +275,11 @@ export async function openPaymentProof(input: {
   } else {
     sealed = Buffer.from(stored.payload, "base64");
   }
-  const opened = openSealedPaymentProof(sealed, input.secret);
+  let opened: { buffer: Buffer; mime: PaymentProofMime } | null = null;
+  for (const candidate of secretsToTry(input.secret)) {
+    opened = openSealedPaymentProof(sealed, candidate);
+    if (opened) break;
+  }
   if (!opened) return fail(404, "NOT_FOUND", "Este pedido não tem comprovante.");
   return {
     ok: true,

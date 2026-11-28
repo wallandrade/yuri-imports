@@ -11,18 +11,23 @@ import {
   PAYMENT_PROOF_MAX_BYTES,
   inspectPaymentProof,
   openPaymentProof,
+  openSealedPaymentProof,
   orderProofFromPreconfirm,
+  paymentProofReadSecrets,
+  paymentProofSecretFromEnv,
   paymentProofSendAccess,
   paymentProofViewAccess,
   persistPaymentProof,
   preconfirmProofPath,
   proofResponseHeaders,
+  sealPaymentProof,
   type ProofBlobStore,
 } from "./payment-proof";
 import { sellerStaffMayAccess } from "./seller-staff-access";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SECRET = "teste-comprovante-chave";
+const SECRET = "teste-comprovante-chave-32chars!!";
+const R2_SECRET = "chave-antiga-do-r2-com-32-chars!!";
 
 function dataUrl(mime: string, bytes: Buffer): string {
   return `data:${mime};base64,${bytes.toString("base64")}`;
@@ -323,6 +328,59 @@ test("upload e visualização: vendedora envia, admin vê, e os acessos errados 
     assert.equal(staffSees.status, 200);
     await staffSees.arrayBuffer();
   });
+});
+
+test("secret ausente ou curto recusa o upload e o novo não usa a chave do R2", async () => {
+  assert.equal(paymentProofSecretFromEnv({}), "");
+  assert.equal(paymentProofSecretFromEnv({ PAYMENT_PROOF_SECRET: "curta", CLOUDFLARE_R2_SECRET_ACCESS_KEY: R2_SECRET }), "");
+  assert.equal(paymentProofSecretFromEnv({ CLOUDFLARE_R2_SECRET_ACCESS_KEY: R2_SECRET }), "");
+  assert.equal(paymentProofSecretFromEnv({ PAYMENT_PROOF_SECRET: SECRET, CLOUDFLARE_R2_SECRET_ACCESS_KEY: R2_SECRET }), SECRET);
+  assert.deepEqual(paymentProofReadSecrets({ PAYMENT_PROOF_SECRET: SECRET, CLOUDFLARE_R2_SECRET_ACCESS_KEY: R2_SECRET }), [SECRET, R2_SECRET]);
+
+  const kept = memoryStore();
+  const file = jpeg();
+  const missing = await persistPaymentProof({ orderId: "p", raw: dataUrl("image/jpeg", file), secret: "", store: kept.store });
+  assert.equal(missing.ok, false);
+  if (missing.ok) return;
+  assert.equal(missing.status, 503);
+  assert.equal(missing.message.includes("CLOUDFLARE"), false);
+  assert.equal(missing.message.includes(R2_SECRET), false);
+  const short = await persistPaymentProof({
+    orderId: "p",
+    raw: dataUrl("image/jpeg", file),
+    secret: "1234567890123456789012345678901",
+    store: kept.store,
+  });
+  assert.equal(short.ok, false);
+  assert.equal(kept.files.size, 0);
+
+  const saved = await persistPaymentProof({
+    orderId: "p",
+    raw: dataUrl("image/jpeg", file),
+    secret: paymentProofSecretFromEnv({ PAYMENT_PROOF_SECRET: SECRET, CLOUDFLARE_R2_SECRET_ACCESS_KEY: R2_SECRET }),
+    store: kept.store,
+  });
+  assert.equal(saved.ok, true);
+  if (!saved.ok) return;
+  const onlyR2 = await openPaymentProof({ reference: saved.reference, secret: R2_SECRET, store: kept.store });
+  assert.equal(onlyR2.ok, false);
+  const withOwn = await openPaymentProof({ reference: saved.reference, secret: SECRET, store: kept.store });
+  assert.equal(withOwn.ok, true);
+});
+
+test("comprovante antigo cifrado com a chave do R2 ainda abre", async () => {
+  const file = jpeg(8);
+  const sealed = sealPaymentProof(file, "image/jpeg", R2_SECRET);
+  const reference = `enc:${sealed.toString("base64")}|image/jpeg`;
+  const opened = await openPaymentProof({
+    reference,
+    secret: paymentProofReadSecrets({ PAYMENT_PROOF_SECRET: SECRET, CLOUDFLARE_R2_SECRET_ACCESS_KEY: R2_SECRET }),
+    store: null,
+  });
+  assert.equal(opened.ok, true);
+  if (!opened.ok) return;
+  assert.deepEqual(opened.body, file);
+  assert.equal(openSealedPaymentProof(sealPaymentProof(file, "image/jpeg", SECRET), R2_SECRET), null);
 });
 
 test("a rota real não publica o comprovante e não marca pago na pré-confirmação", () => {
