@@ -9,7 +9,7 @@ import { customerSessionTokenIsActive } from "./middlewares/customer-auth";
 import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout-token-secret";
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
 import { VERIFY_PASSWORD_PATH, passwordAttemptLimiter } from "./lib/site-password-attempts";
-import { clientIpEnforceEnabled, clientIpLogFields, limitForSource, selectRateLimitClient, shouldSampleClientIp } from "./lib/client-ip";
+import { clientIpEnforceEnabled, clientIpLogFields, clientIpSampleLog, limitForSource, selectRateLimitClient, shouldSampleClientIp } from "./lib/client-ip";
 import { isServerToServerPath } from "./lib/server-to-server-paths";
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -318,14 +318,13 @@ function noteClientIp(req: express.Request): void {
   clientIpSamples += 1;
   if (!shouldSampleClientIp(clientIpSamples)) return;
   const decision = rateClient(req);
-  console.info("[client-ip]", {
-    enforce: decision.enforce ? "on" : "off",
-    ...clientIpLogFields(
-      decision.observed.ip,
-      decision.observed.source,
-      process.env.STOREFRONT_PROXY_SECRET,
-    ),
-  });
+  console.info("[client-ip]", clientIpSampleLog({
+    enforce: decision.enforce,
+    observedIp: decision.observed.ip,
+    observedSource: decision.observed.source,
+    limitIp: decision.limitIp,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+  }));
 }
 
 function cleanupExpiredRateBuckets(now: number): void {

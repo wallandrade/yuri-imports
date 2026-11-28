@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   UNVERIFIED_CLIENT_KEY,
   clientIpLogFields,
+  clientIpSampleLog,
   limitForSource,
   parseClientIpEnforce,
   parseUnverifiedRateMax,
@@ -114,6 +115,9 @@ test("RL_UNVERIFIED_MAX: vazio, lixo, zero, negativo, 5, 1000 e acima do teto", 
   assert.deepEqual(parseUnverifiedRateMax("5"), { max: 5, ignored: false, clamped: false });
   assert.deepEqual(parseUnverifiedRateMax("1000"), { max: 1000, ignored: false, clamped: false });
   assert.deepEqual(parseUnverifiedRateMax("999999"), { max: 1000, ignored: false, clamped: true });
+  for (const bad of ["1e3", "0x10", "2.9"]) {
+    assert.deepEqual(parseUnverifiedRateMax(bad), { max: 5, ignored: true, clamped: false }, bad);
+  }
 });
 
 test("o teto unverified é o da env e pode passar do teto da rota", () => {
@@ -138,9 +142,20 @@ test("modo off limita pelo primeiro IP e o log continua na regra nova", () => {
   assert.equal(selected.limitIp, "198.51.100.1");
   assert.equal(selected.observed.source, "vercel");
   assert.equal(selected.observed.ip, "203.0.113.8");
-  const log = clientIpLogFields(selected.observed.ip, selected.observed.source, SECRET);
+  const log = clientIpSampleLog({
+    enforce: false,
+    observedIp: selected.observed.ip,
+    observedSource: selected.observed.source,
+    limitIp: selected.limitIp,
+    secret: SECRET,
+  });
+  assert.equal(log.enforce, "off");
   assert.equal(log.source, "vercel");
-  assert.equal(JSON.stringify(log).includes("203.0.113"), false);
+  assert.equal(typeof log.passwordKey, "string");
+  assert.notEqual(log.passwordKey, log.ipHash);
+  const raw = JSON.stringify(log);
+  assert.equal(raw.includes("203.0.113"), false);
+  assert.equal(raw.includes("198.51.100"), false);
 });
 
 test("modo off usa o primeiro IP da main e 50 clientes não estouram o teto", () => {

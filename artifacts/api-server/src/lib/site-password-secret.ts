@@ -25,6 +25,25 @@ export function plaintextRejectionDecision(
   return writeSucceeded ? "reject" : "allow";
 }
 
+/**
+ * Se a gravação do hash falhar, o cookie usa o valor que já conferiu.
+ * Não transforma essa falha em erro 500.
+ */
+export function legacyUnlockValue(input: {
+  stored: string;
+  nextHash: string;
+  wrote: boolean;
+  writeThrew: boolean;
+  fresh?: string | null;
+  freshOk?: boolean;
+}): { value: string; warn: boolean; reject: boolean } {
+  if (input.writeThrew) return { value: input.stored, warn: true, reject: false };
+  if (input.wrote) return { value: input.nextHash, warn: false, reject: false };
+  if (input.fresh && input.freshOk) return { value: input.fresh, warn: true, reject: false };
+  if (input.fresh && input.freshOk === false) return { value: input.stored, warn: true, reject: true };
+  return { value: input.stored, warn: true, reject: false };
+}
+
 export function resetPlaintextPasswordsRejectedForTests(): void {
   clearPlaintextPasswordsRejected();
 }

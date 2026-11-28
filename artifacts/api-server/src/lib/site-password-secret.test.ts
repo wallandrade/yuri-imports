@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hashSitePassword, markPlaintextPasswordsRejected, matchSitePassword, planLegacyPasswordUpgrade, plaintextRejectionDecision, resetPlaintextPasswordsRejectedForTests, sitePasswordIsHashed, sitePasswordSaveError } from "./site-password-secret";
+import { passwordFingerprint } from "./site-access-cookie";
+import { hashSitePassword, legacyUnlockValue, markPlaintextPasswordsRejected, matchSitePassword, planLegacyPasswordUpgrade, plaintextRejectionDecision, resetPlaintextPasswordsRejectedForTests, sitePasswordIsHashed, sitePasswordSaveError } from "./site-password-secret";
 
 test("senha legada em texto puro confere e pede regravação, sem devolver o valor", () => {
   const legacy = matchSitePassword("segredo", "segredo");
@@ -36,6 +37,22 @@ test("senha nova curta é recusada e a atual mais curta ainda confere até a mig
   assert.equal(planLegacyPasswordUpgrade(hashSitePassword("ja-hash")).changed, false);
   assert.equal(matchSitePassword("abc", "abc").ok, true);
   assert.equal(matchSitePassword("abc", "abc", { rejectPlaintext: true }).ok, false);
+});
+
+test("gravação do hash falhando não vira 500: o cookie usa a impressão do valor atual", () => {
+  const stored = "senha-certa";
+  const plan = legacyUnlockValue({
+    stored,
+    nextHash: "scrypt$outro",
+    wrote: false,
+    writeThrew: true,
+  });
+  assert.equal(plan.reject, false);
+  assert.equal(plan.warn, true);
+  assert.equal(plan.value, stored);
+  const fp = passwordFingerprint(plan.value);
+  assert.equal(fp, passwordFingerprint(stored));
+  assert.equal(fp.includes(stored), false);
 });
 
 test("texto puro só é recusado se a passagem gravou", () => {

@@ -7,7 +7,7 @@ import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
 import { passwordAttemptLimiter } from "../lib/site-password-attempts";
 import { clientIpEnforceEnabled, selectRateLimitClient } from "../lib/client-ip";
-import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
+import { hashSitePassword, legacyUnlockValue, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
 import { getR2MissingConfig, isR2Configured, uploadSiteSettingImageToR2 } from "../lib/r2";
 import {
@@ -464,26 +464,41 @@ router.post("/verify-password", async (req, res) => {
     }
     let storedForCookie = stored;
     if (match.legacy) {
-      const next = hashSitePassword(password);
-      const wrote = await replacePlaintextGatePassword(key, stored, next);
-      if (wrote) {
-        storedForCookie = next;
-      } else {
+      let wrote = false;
+      let writeThrew = false;
+      let next = stored;
+      try {
+        next = hashSitePassword(password);
+        wrote = await replacePlaintextGatePassword(key, stored, next);
+      } catch {
+        writeThrew = true;
+      }
+      let fresh: string | null = null;
+      let freshOk = false;
+      if (!wrote && !writeThrew) {
+        try {
+          const [row] = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+          fresh = row?.value ?? null;
+          freshOk = Boolean(fresh && matchSitePassword(password, fresh).ok);
+        } catch {
+          writeThrew = true;
+        }
+      }
+      const plan = legacyUnlockValue({ stored, nextHash: next, wrote, writeThrew, fresh, freshOk });
+      if (plan.warn) {
         console.warn("[site-password] texto puro permanece; conversão não gravou", { key });
-        const [fresh] = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
-        const again = matchSitePassword(password, fresh?.value);
-        if (!again.ok || !fresh?.value) {
-          const failure = limiter.fail(ip, Date.now());
-          if (failure.blocked) {
-            res.setHeader("Retry-After", String(failure.retryAfterSec));
-            res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
-            return;
-          }
-          res.json({ ok: false, protected: true });
+      }
+      if (plan.reject) {
+        const failure = limiter.fail(ip, Date.now());
+        if (failure.blocked) {
+          res.setHeader("Retry-After", String(failure.retryAfterSec));
+          res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
           return;
         }
-        storedForCookie = fresh.value;
+        res.json({ ok: false, protected: true });
+        return;
       }
+      storedForCookie = plan.value;
     }
     limiter.succeed(ip);
     if (!setSiteAccessCookie(res, kind, passwordFingerprint(storedForCookie))) {

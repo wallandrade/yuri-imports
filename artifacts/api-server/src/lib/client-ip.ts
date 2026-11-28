@@ -59,19 +59,19 @@ export function clientIpEnforceEnabled(raw = process.env.CLIENT_IP_ENFORCE): boo
   return parseClientIpEnforce(raw).enabled;
 }
 
-/** Teto do balde sem prova. Acima de 1000 corta. Vazio, lixo, zero e negativo voltam ao padrão 5. */
+/** Teto do balde sem prova. Só inteiro decimal puro. Acima de 1000 corta. Vazio volta ao padrão 5. */
 export function parseUnverifiedRateMax(raw: string | undefined | null): UnverifiedMaxParse {
   const text = String(raw ?? "").trim();
   if (!text) return { max: UNVERIFIED_RATE_MAX, ignored: false, clamped: false };
+  if (!/^\d+$/.test(text)) return { max: UNVERIFIED_RATE_MAX, ignored: true, clamped: false };
   const parsed = Number(text);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return { max: UNVERIFIED_RATE_MAX, ignored: true, clamped: false };
   }
-  const floored = Math.floor(parsed);
-  if (floored > UNVERIFIED_RATE_CAP) {
+  if (parsed > UNVERIFIED_RATE_CAP) {
     return { max: UNVERIFIED_RATE_CAP, ignored: false, clamped: true };
   }
-  return { max: floored, ignored: false, clamped: false };
+  return { max: parsed, ignored: false, clamped: false };
 }
 
 export function unverifiedRateMax(raw = process.env.RL_UNVERIFIED_MAX): number {
@@ -208,6 +208,24 @@ export function clientIpLogFields(
   if (key.length < STOREFRONT_PROXY_SECRET_MIN) return { source, ipHash: null };
   const ipHash = crypto.createHmac("sha256", key).update(ip).digest("hex").slice(0, 12);
   return { source, ipHash };
+}
+
+/** Sample do log. No modo off inclui o hash da chave do limite de senha, sem o IP. */
+export function clientIpSampleLog(input: {
+  enforce: boolean;
+  observedIp: string;
+  observedSource: ClientIpSource;
+  limitIp: string;
+  secret: string | null | undefined;
+}): { enforce: "on" | "off"; source: ClientIpSource; ipHash: string | null; passwordKey?: string | null } {
+  const observed = clientIpLogFields(input.observedIp, input.observedSource, input.secret);
+  const enforce = input.enforce ? "on" as const : "off" as const;
+  if (input.enforce) return { enforce, ...observed };
+  return {
+    enforce,
+    ...observed,
+    passwordKey: clientIpLogFields(input.limitIp, input.observedSource, input.secret).ipHash,
+  };
 }
 
 export function shouldSampleClientIp(count: number): boolean {
