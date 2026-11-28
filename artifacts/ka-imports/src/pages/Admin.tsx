@@ -457,7 +457,7 @@ function SendQueueCard<T extends {
       };
   return (
     <div
-      className={`${className} rounded-xl border p-4 cursor-pointer transition ${palette.card}`}
+      className={`${className} min-w-0 rounded-xl border p-4 cursor-pointer transition ${palette.card}`}
       onClick={onOpenList}
       title={titleAttr}
     >
@@ -483,13 +483,15 @@ function SendQueueCard<T extends {
           <CheckCircle className="w-4 h-4 text-green-500" /> {emptyText}
         </p>
       ) : (
-        <div className="space-y-1.5 max-h-[320px] overflow-y-auto" onScroll={onPhotoHoverEnd}>
+        <div className="min-w-0 space-y-1.5 max-h-[320px] overflow-x-hidden overflow-y-auto" onScroll={onPhotoHoverEnd}>
           {orders.map((order) => {
             const lateDays = daysSince(order.createdAt);
             const notified = isCustomerNotified?.(order) === true;
             const late = !notified && lateDays > 3;
             const busy = transferBusyId === order.id;
             const sending = markSentBusyId === order.id;
+            const orderDate = formatDateBR(order.createdAt);
+            const headline = `#${getOrderReference(order)}${order.clientName ? ` · ${order.clientName}` : ""}`;
             const rowClass = notified
               ? "bg-emerald-50 border-emerald-300"
               : late
@@ -505,59 +507,67 @@ function SendQueueCard<T extends {
                   event.stopPropagation();
                   onOpenOrder(order);
                 }}
-                className={`flex items-center gap-2 rounded-lg px-3 py-1.5 border cursor-pointer hover:brightness-[0.98] ${rowClass}`}
+                className={`flex min-w-0 flex-col gap-1.5 rounded-lg px-3 py-1.5 border cursor-pointer hover:brightness-[0.98] ${rowClass}`}
               >
-                <SendCardProductThumbs
-                  items={sendCardThumbProducts(order as SendCardOrder)}
-                  catalog={catalog}
-                  onOpen={onPhotoOpen}
-                  onHover={onPhotoHover}
-                  onHoverEnd={onPhotoHoverEnd}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className={`text-sm font-medium truncate ${nameClass}`}>{order.clientName}</p>
-                  <p className={`text-xs ${metaClass}`}>#{getOrderReference(order)} · {formatDateBR(order.createdAt)}</p>
+                <div className="flex min-w-0 items-center gap-2">
+                  <SendCardProductThumbs
+                    items={sendCardThumbProducts(order as SendCardOrder)}
+                    catalog={catalog}
+                    onOpen={onPhotoOpen}
+                    onHover={onPhotoHover}
+                    onHoverEnd={onPhotoHoverEnd}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-sm font-medium truncate ${nameClass}`} title={headline}>{headline}</p>
+                    {orderDate ? <p className={`text-xs truncate ${metaClass}`}>{orderDate}</p> : null}
+                  </div>
                 </div>
-                {notified ? (
-                  <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full whitespace-nowrap">
-                    Cliente avisado
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {notified ? (
+                    <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full whitespace-nowrap">
+                      Cliente avisado
+                    </span>
+                  ) : null}
+                  {late ? (
+                    <span className="text-[10px] font-semibold text-red-800 bg-red-100 border border-red-200 px-2 py-0.5 rounded-full whitespace-nowrap">
+                      {lateDays} dias sem enviar
+                    </span>
+                  ) : null}
+                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${notified ? "text-emerald-800 bg-emerald-100" : late ? "text-red-800 bg-red-100" : palette.total}`}>
+                    {formatCurrency(Number(order.total))}
                   </span>
-                ) : null}
-                {late ? (
-                  <span className="text-[10px] font-semibold text-red-800 bg-red-100 border border-red-200 px-2 py-0.5 rounded-full whitespace-nowrap">
-                    {lateDays} dias sem enviar
-                  </span>
-                ) : null}
-                <span className={`text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${notified ? "text-emerald-800 bg-emerald-100" : late ? "text-red-800 bg-red-100" : palette.total}`}>
-                  {formatCurrency(Number(order.total))}
-                </span>
-                {onMarkSent ? (
-                  <button
-                    type="button"
-                    title="Marcar como enviado sem baixar estoque"
-                    disabled={sending || busy}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      onMarkSent(order, event);
-                    }}
-                    className="shrink-0 h-7 px-2 rounded-full border border-emerald-600 bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 disabled:opacity-60"
-                  >
-                    {sending ? "..." : "Pedido enviado"}
-                  </button>
-                ) : null}
-                {onTransfer ? (
-                  <button
-                    type="button"
-                    title={transferLabel}
-                    aria-label={transferLabel}
-                    disabled={busy}
-                    onClick={(event) => onTransfer(order, event)}
-                    className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full border border-current/20 bg-white hover:bg-black/5 disabled:opacity-50"
-                  >
-                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : transferIcon}
-                  </button>
-                ) : null}
+                  {onMarkSent || onTransfer ? (
+                    <div className="inline-flex shrink-0 items-center gap-1.5">
+                      {onMarkSent ? (
+                        <button
+                          type="button"
+                          title="Marcar como enviado sem baixar estoque"
+                          disabled={sending || busy}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onMarkSent(order, event);
+                          }}
+                          className="shrink-0 h-7 px-2 rounded-full border border-emerald-600 bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          {sending ? "..." : "Pedido enviado"}
+                        </button>
+                      ) : null}
+                      {onTransfer ? (
+                        <button
+                          type="button"
+                          title={transferLabel}
+                          aria-label={transferLabel}
+                          disabled={busy}
+                          onClick={(event) => onTransfer(order, event)}
+                          className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full border border-current/20 bg-white hover:bg-black/5 disabled:opacity-50"
+                        >
+                          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : transferIcon}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             );
           })}
