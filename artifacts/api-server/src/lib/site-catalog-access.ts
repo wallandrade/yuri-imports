@@ -106,6 +106,12 @@ export const PAYMENT_FLOW_API_PATHS = [
   "/api/coupons/validate",
 ] as const;
 
+export function adminSessionStillOpen(expiresAt: Date | string | null | undefined, now = Date.now()): boolean {
+  if (!expiresAt) return false;
+  const time = new Date(expiresAt).getTime();
+  return Number.isFinite(time) && time > now;
+}
+
 export function visitorMaySeeFullCatalog(input: {
   policyLocked: boolean;
   siteCookieValid: boolean;

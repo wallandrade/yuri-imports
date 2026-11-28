@@ -6,6 +6,7 @@ import {
   isFullCatalogRequest,
   parseCatalogIds,
   signCatalogGrant,
+  adminSessionStillOpen,
   visitorMaySeeFullCatalog,
 } from "./site-catalog-access";
 
@@ -24,6 +25,13 @@ test("pagamento, PIX, KYC, motoboy e admin não são a vitrine", () => {
     assert.equal(isFullCatalogRequest("POST", path, {}), false, path);
     assert.equal(isFullCatalogRequest("GET", path, {}), false, path);
   }
+});
+
+test("sessão admin vencida não abre o catálogo", () => {
+  const now = Date.parse("2026-11-28T12:00:00.000Z");
+  assert.equal(adminSessionStillOpen(new Date(now + 1000), now), true);
+  assert.equal(adminSessionStillOpen(new Date(now - 1), now), false);
+  assert.equal(adminSessionStillOpen(null, now), false);
 });
 
 test("cookie inválido ou ausente não abre o catálogo; sessão admin abre", () => {

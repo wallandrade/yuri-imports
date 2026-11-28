@@ -2,7 +2,7 @@ import type { Request } from "express";
 import { db, siteSettingsTable } from "@workspace/db";
 import { getSessionInfo } from "../routes/admin-auth";
 import { passwordFingerprint, readRequestSiteAccess } from "./site-access-cookie";
-import { visitorMaySeeFullCatalog } from "./site-catalog-access";
+import { adminSessionStillOpen, visitorMaySeeFullCatalog } from "./site-catalog-access";
 import { decideSiteProtection } from "./site-release";
 
 export async function visitorCatalogAccess(req: Request): Promise<{ full: boolean; policyLocked: boolean }> {
@@ -21,7 +21,7 @@ export async function visitorCatalogAccess(req: Request): Promise<{ full: boolea
   if (readRequestSiteAccess(req, "site", siteFingerprint)) return { full: true, policyLocked: true };
   try {
     const session = await getSessionInfo(req);
-    if (session) return { full: true, policyLocked: true };
+    if (session && adminSessionStillOpen(session.expiresAt)) return { full: true, policyLocked: true };
   } catch {
     // sessão admin ilegível não abre a vitrine
   }

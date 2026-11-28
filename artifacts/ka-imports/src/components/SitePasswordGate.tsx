@@ -327,7 +327,12 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
 
   const applyProtection = useCallback((forLocation: string, data: IsProtectedResponse | null) => {
     if (!data || data.unavailable) {
-      setDecision({ location: forLocation, site: true, failed: true, release: null });
+      setDecision((current) => ({
+        location: forLocation,
+        site: true,
+        failed: true,
+        release: current?.location === forLocation ? current.release : null,
+      }));
       return true;
     }
     setDecision({
@@ -385,7 +390,12 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
             setUnlocked(true);
           }
           if (result === "unavailable") {
-            setDecision({ location, site: true, failed: true, release: null });
+            setDecision((current) => ({
+              location,
+              site: true,
+              failed: true,
+              release: current?.location === location ? current.release : null,
+            }));
           }
           return result;
         }}
