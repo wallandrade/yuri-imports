@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isSitePasswordExemptPath, shouldMountStorefrontWidgets } from "./site-widget-access";
+import { effectiveSiteProtected, isSitePasswordExemptPath, shouldMountStorefrontWidgets } from "./site-widget-access";
 
 test("rotas isentas continuam fora da senha do site", () => {
   for (const location of [
@@ -110,6 +110,32 @@ test("widgets montam com o site aberto, com a sessão ou numa rota isenta", () =
     location: "/admin",
     sessionUnlocked: false,
     siteProtected: true,
+  }), true);
+});
+
+test("sair de uma rota isenta não reaproveita a decisão aberta na home", () => {
+  const fromCheckout = { location: "/checkout", site: false };
+  assert.equal(effectiveSiteProtected({
+    location: "/",
+    exempt: false,
+    unlocked: false,
+    decision: fromCheckout,
+  }), null);
+  assert.equal(shouldMountStorefrontWidgets({
+    location: "/",
+    sessionUnlocked: false,
+    siteProtected: effectiveSiteProtected({
+      location: "/",
+      exempt: false,
+      unlocked: false,
+      decision: fromCheckout,
+    }),
+  }), false);
+  assert.equal(effectiveSiteProtected({
+    location: "/",
+    exempt: false,
+    unlocked: false,
+    decision: { location: "/", site: true },
   }), true);
 });
 

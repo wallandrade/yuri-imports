@@ -42,6 +42,21 @@ export function isSitePasswordExemptPath(location: string): boolean {
     || isPaymentPath(path);
 }
 
+/**
+ * A decisão de uma rota isenta não vale na home.
+ * Enquanto o GET da rota atual não voltou, o resultado é null e os widgets ficam desmontados.
+ */
+export function effectiveSiteProtected(input: {
+  location: string;
+  exempt: boolean;
+  unlocked: boolean;
+  decision: { location: string; site: boolean } | null;
+}): boolean | null {
+  if (input.exempt || input.unlocked) return false;
+  if (!input.decision || input.decision.location !== input.location) return null;
+  return input.decision.site;
+}
+
 export function shouldMountStorefrontWidgets(input: {
   location: string;
   sessionUnlocked: boolean;

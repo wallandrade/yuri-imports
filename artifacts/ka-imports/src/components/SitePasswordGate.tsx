@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useLocation } from "wouter";
 import { Lock, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { isSitePasswordExemptPath, shouldMountStorefrontWidgets } from "@/lib/site-widget-access";
+import { effectiveSiteProtected, isSitePasswordExemptPath, shouldMountStorefrontWidgets } from "@/lib/site-widget-access";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const SESSION_KEY = "ka_site_unlocked";
@@ -307,38 +307,52 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
 
   const isExemptPath = isSitePasswordExemptPath(location);
 
-  const [unlocked, setUnlocked] = useState<boolean>(isExemptPath);
-  const [protected_, setProtected] = useState<boolean | null>(isExemptPath ? false : null);
-  const [release, setRelease] = useState<SiteReleaseInfo | null>(null);
-  const [checkFailed, setCheckFailed] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
+  const [decision, setDecision] = useState<{
+    location: string;
+    site: boolean;
+    failed: boolean;
+    release: SiteReleaseInfo | null;
+  } | null>(null);
 
-  const applyProtection = useCallback((data: IsProtectedResponse | null) => {
+  const protected_ = effectiveSiteProtected({
+    location,
+    exempt: isExemptPath,
+    unlocked,
+    decision,
+  });
+  const decisionHere = decision?.location === location ? decision : null;
+  const checkFailed = Boolean(decisionHere?.failed);
+  const release = decisionHere?.site ? decisionHere.release : null;
+
+  const applyProtection = useCallback((forLocation: string, data: IsProtectedResponse | null) => {
     if (!data || data.unavailable) {
-      setProtected(true);
-      setRelease(null);
-      setCheckFailed(true);
+      setDecision({ location: forLocation, site: true, failed: true, release: null });
       return true;
     }
-    setCheckFailed(false);
-    setProtected(data.site);
-    setRelease(data.site && data.release ? data.release : null);
+    setDecision({
+      location: forLocation,
+      site: data.site,
+      failed: false,
+      release: data.site && data.release ? data.release : null,
+    });
     return data.site;
   }, []);
 
   const handleReleaseElapsed = useCallback(async () => {
     const data = await fetchProtection();
-    return applyProtection(data);
-  }, [applyProtection]);
+    return applyProtection(location, data);
+  }, [applyProtection, location]);
 
   useEffect(() => {
-    if (isExemptPath || unlocked) { setProtected(false); setRelease(null); setCheckFailed(false); return; }
+    if (isExemptPath || unlocked) return;
     let cancelled = false;
     fetchProtection().then((data) => {
       if (cancelled) return;
-      applyProtection(data);
+      applyProtection(location, data);
     });
     return () => { cancelled = true; };
-  }, [isExemptPath, unlocked, applyProtection]);
+  }, [isExemptPath, unlocked, applyProtection, location]);
 
   const widgetsAllowed = shouldMountStorefrontWidgets({
     location,
@@ -369,9 +383,10 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
           if (result === "ok") {
             try { sessionStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
             setUnlocked(true);
-            setProtected(false);
           }
-          if (result === "unavailable") setCheckFailed(true);
+          if (result === "unavailable") {
+            setDecision({ location, site: true, failed: true, release: null });
+          }
           return result;
         }}
       />
