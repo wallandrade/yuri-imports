@@ -12,6 +12,7 @@ import { startCellTechJob } from "./cell-tech-job";
 import { startSupplierPriceJob } from "./supplier-price-job";
 import { closeTrackedOpenReshipments } from "./lib/reshipment-label-tracked-apply";
 import { bootstrapShippingQueue } from "./lib/shipping-queue-allocator";
+import { warnPaymentProofSecretAtBoot } from "./lib/payment-proof";
 import { logClientIpBoot } from "./lib/client-ip";
 import { startLegacyPasswordUpgradeJob, upgradeLegacyGatePasswords } from "./lib/site-password-migrate";
 
@@ -41,6 +42,7 @@ process.on("uncaughtException", (err) => {
 });
 
 async function bootstrap(): Promise<void> {
+  warnPaymentProofSecretAtBoot();
   logClientIpBoot();
   const migrated = await upgradeLegacyGatePasswords();
   if (!migrated.ok) {

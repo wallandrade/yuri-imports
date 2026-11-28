@@ -17,7 +17,7 @@ Um arquivo apagado ou substituído na loja continua em `media/history/`. O padr�
 
 A marca de sucesso é `media/runs/YYYY-MM-DD_HHmm.json`. Sem ela, o vigilante trata a mídia como atrasada.
 
-Sem `MEDIA_BACKUP_SOURCE_PREFIXES`, a origem é o bucket inteiro. `uploadBufferToR2` aceita qualquer pasta, e essa pasta entra na cópia. As pastas que a API grava hoje são `products/`, `tracking-labels/`, `admin-images/`, `envioecom-labels/`, `whatsapp-groups/`, `site-settings/` e `uploads/`. Com a variável preenchida, um prefixo da raiz que não esteja na lista faz o job falhar e avisar.
+Sem `MEDIA_BACKUP_SOURCE_PREFIXES`, a origem é o bucket inteiro. `uploadBufferToR2` aceita qualquer pasta, e essa pasta entra na cópia. As pastas que a API grava hoje são `products/`, `tracking-labels/`, `admin-images/`, `envioecom-labels/`, `whatsapp-groups/`, `site-settings/` e `uploads/`. `uploads/payment-proofs/` é comprovante de pré-confirmação cifrado: a cópia no backup continua ilegível sem a chave da API. Com a variável preenchida, um prefixo da raiz que não esteja na lista faz o job falhar e avisar.
 
 ## Variáveis
 

@@ -3,7 +3,6 @@ import crypto from "crypto";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, orderPaymentPreconfirmsTable, ordersTable } from "@workspace/db";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
-import { isSellerStaffRole } from "../lib/seller-staff-access";
 import {
   APPROVAL_ELIGIBLE_STATUSES,
   decidePreconfirm,
@@ -26,10 +25,27 @@ import { sendOutboundWebhook } from "../lib/outbound-webhook";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { queueReportanaOrderSync } from "../lib/reportana";
 import { recordAdminActivity } from "../lib/order-activity";
+import {
+  inspectPaymentProof,
+  openPaymentProof,
+  orderProofFromPreconfirm,
+  paymentProofReadSecrets,
+  paymentProofSendAccess,
+  paymentProofViewAccess,
+  persistPaymentProof,
+  preconfirmProofPath,
+  proofResponseHeaders,
+  type ProofBlobStore,
+} from "../lib/payment-proof";
+import { getR2ObjectPrivate, isR2Configured, putR2ObjectPrivate } from "../lib/r2";
 
 const router: IRouter = Router();
 const NOTE_MAX = 2000;
-const PROOF_MAX = 1_500_000;
+
+function proofStore(): ProofBlobStore | null {
+  if (!isR2Configured()) return null;
+  return { put: putR2ObjectPrivate, get: getR2ObjectPrivate };
+}
 
 function routeId(value: string | string[]): string {
   return String(Array.isArray(value) ? value[0] : value || "").trim();
@@ -101,9 +117,7 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
       reviewNote: orderPaymentPreconfirmsTable.reviewNote,
       createdAt: orderPaymentPreconfirmsTable.createdAt,
       hasProof: sql<number>`(${orderPaymentPreconfirmsTable.proofUrl} IS NOT NULL)`.as("has_proof"),
-      proofUrl: includeProof
-        ? orderPaymentPreconfirmsTable.proofUrl
-        : sql<string | null>`NULL`.as("proof_url"),
+      proofHint: sql<string | null>`CONCAT(LEFT(${orderPaymentPreconfirmsTable.proofUrl}, 40), RIGHT(${orderPaymentPreconfirmsTable.proofUrl}, 40))`.as("proof_hint"),
     };
     const rows = allowed
       ? await db
@@ -138,7 +152,7 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
     res.json({
       items: rows.map((row) => {
         const order = byId.get(row.orderId);
-        const proof = preconfirmListProofFields(includeProof, row.proofUrl, Boolean(Number(row.hasProof)));
+        const proof = preconfirmListProofFields(includeProof, row.proofHint, Boolean(Number(row.hasProof)), row.orderId);
         return {
           id: row.id,
           orderId: row.orderId,
@@ -148,6 +162,8 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
           note: row.note,
           hasProof: proof.hasProof,
           proofUrl: proof.proofUrl,
+          proofKind: proof.proofKind,
+          proofPath: proof.proofPath,
           reviewedBy: row.reviewedBy,
           reviewedAt: row.reviewedAt,
           reviewNote: row.reviewNote,
@@ -169,8 +185,15 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
 
 router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req, res) => {
   const scope = getAdminScope(req);
-  if (!scope || !isSellerStaffRole(scope.role)) {
-    res.status(403).json({ error: "FORBIDDEN", message: "Só a vendedora pode pré-confirmar." });
+  const sendAccess = paymentProofSendAccess({
+    authenticated: Boolean(scope),
+    role: scope?.role || "",
+  });
+  if (!sendAccess.ok || !scope) {
+    const denied = sendAccess.ok
+      ? { status: 403 as const, error: "FORBIDDEN", message: "Só a vendedora pode pré-confirmar." }
+      : sendAccess;
+    res.status(denied.status).json({ error: denied.error, message: denied.message });
     return;
   }
 
@@ -182,9 +205,12 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
     res.status(400).json({ error: "INVALID_INPUT", message: "Observação longa demais." });
     return;
   }
-  if (proofUrl.length > PROOF_MAX) {
-    res.status(400).json({ error: "INVALID_INPUT", message: "Comprovante grande demais." });
-    return;
+  if (proofUrl) {
+    const checked = inspectPaymentProof(proofUrl);
+    if (!checked.ok) {
+      res.status(checked.status).json({ error: checked.error, message: checked.message });
+      return;
+    }
   }
 
   try {
@@ -219,6 +245,22 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       return;
     }
 
+    let proofReference: string | null = null;
+    if (proofUrl) {
+      const saved = await persistPaymentProof({
+        orderId,
+        raw: proofUrl,
+        secret: process.env.PAYMENT_PROOF_SECRET || "",
+        legacySecret: process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || "",
+        store: proofStore(),
+      });
+      if (!saved.ok) {
+        res.status(saved.status).json({ error: saved.error, message: saved.message });
+        return;
+      }
+      proofReference = saved.reference;
+    }
+
     const id = crypto.randomBytes(16).toString("hex");
     const confirmedAt = new Date();
     await db.insert(orderPaymentPreconfirmsTable).values({
@@ -228,7 +270,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       confirmedBy: scope.username,
       confirmedAt,
       note: note || null,
-      proofUrl: proofUrl || null,
+      proofUrl: proofReference,
     });
 
     const audit = await writeAdminAuditFromRequest(req, {
@@ -240,7 +282,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       before: { orderStatus: existingOrder[0].status, preconfirm: null },
       after: {
         orderStatus: existingOrder[0].status,
-        preconfirm: { id, status: "pending_admin", note: note || null, hasProof: Boolean(proofUrl) },
+        preconfirm: { id, status: "pending_admin", note: note || null, hasProof: Boolean(proofReference) },
       },
     });
     if (audit !== "ok") {
@@ -257,7 +299,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       orderId,
       "payment_preconfirm",
       "Pré-confirmou o pagamento",
-      note || "Aguardando o admin principal",
+      note || (proofReference ? "Comprovante anexado. Aguardando o admin principal" : "Aguardando o admin principal"),
     );
     res.status(201).json({
       ok: true,
@@ -267,6 +309,8 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       orderStatus: existingOrder[0].status,
       confirmedBy: scope.username,
       confirmedAt,
+      hasProof: Boolean(proofReference),
+      proofPath: proofReference ? preconfirmProofPath(orderId) : null,
     });
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -348,7 +392,8 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       const reconciled = Math.max(currentPaid, currentTotal);
       const updates: Record<string, unknown> = { status: "paid", updatedAt: new Date() };
       if (reconciled > 0) updates.paidAmount = String(reconciled);
-      if (pending[0].proofUrl && !order.proofUrl) updates.proofUrl = pending[0].proofUrl;
+      const copiedProof = orderProofFromPreconfirm(pending[0].proofUrl);
+      if (copiedProof && !order.proofUrl) updates.proofUrl = copiedProof;
 
       const orderResult = await tx.update(ordersTable).set(updates).where(and(
         eq(ordersTable.id, orderId),
@@ -420,6 +465,52 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao revisar a pré-confirmação." });
   }
 }
+
+router.get("/admin/orders/:id/payment-preconfirm/proof", requireAdminAuth, async (req, res) => {
+  const scope = getAdminScope(req);
+  const access = paymentProofViewAccess({
+    authenticated: Boolean(scope),
+  });
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error, message: access.message });
+    return;
+  }
+  const orderId = routeId(req.params.id);
+  try {
+    const rows = await db
+      .select({
+        status: orderPaymentPreconfirmsTable.status,
+        proofUrl: orderPaymentPreconfirmsTable.proofUrl,
+      })
+      .from(orderPaymentPreconfirmsTable)
+      .where(eq(orderPaymentPreconfirmsTable.orderId, orderId))
+      .orderBy(desc(orderPaymentPreconfirmsTable.createdAt))
+      .limit(20);
+    const pending = rows.find((row) => row.status === "pending_admin" && row.proofUrl);
+    const stored = pending?.proofUrl || rows.find((row) => row.proofUrl)?.proofUrl || "";
+    if (!stored) {
+      res.status(404).json({ error: "NOT_FOUND", message: "Este pedido não tem comprovante." });
+      return;
+    }
+    const opened = await openPaymentProof({
+      reference: stored,
+      secret: paymentProofReadSecrets(process.env),
+      store: proofStore(),
+    });
+    if (!opened.ok) {
+      res.status(opened.status).json({ error: opened.error, message: opened.message });
+      return;
+    }
+    const headers = proofResponseHeaders(opened.mime, opened.filename);
+    for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+    res.setHeader("Content-Length", String(opened.body.length));
+    res.status(200).end(opened.body);
+  } catch (err) {
+    if (schemaFailure(res, err)) return;
+    console.error("[preconfirm] proof read error");
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao abrir o comprovante." });
+  }
+});
 
 router.post("/admin/orders/:id/payment-preconfirm/approve", requirePrimaryAdmin, async (req, res) => {
   await review(req, res, "approve");

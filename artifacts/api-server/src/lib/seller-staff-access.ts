@@ -15,6 +15,7 @@ const SELLER_STAFF_GET = [
   /^\/admin\/verify$/,
   /^\/admin\/orders$/,
   /^\/admin\/orders\/[^/]+\/activity$/,
+  /^\/admin\/orders\/[^/]+\/payment-preconfirm\/proof$/,
   /^\/admin\/financial-summary$/,
 ];
 
