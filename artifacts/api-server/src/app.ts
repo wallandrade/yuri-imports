@@ -290,7 +290,6 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
   if (!checkoutToken || !verifyCheckoutToken(checkoutToken, req.get("user-agent") || "")) {
     const who = rateClient(req);
     console.warn("[SECURITY] Missing/invalid checkout token", {
-      path: req.path,
       ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
       origin: req.get("origin"),
     });
@@ -319,11 +318,14 @@ function noteClientIp(req: express.Request): void {
   clientIpSamples += 1;
   if (!shouldSampleClientIp(clientIpSamples)) return;
   const decision = rateClient(req);
-  console.info("[client-ip]", clientIpLogFields(
-    decision.observed.ip,
-    decision.observed.source,
-    process.env.STOREFRONT_PROXY_SECRET,
-  ));
+  console.info("[client-ip]", {
+    enforce: decision.enforce ? "on" : "off",
+    ...clientIpLogFields(
+      decision.observed.ip,
+      decision.observed.source,
+      process.env.STOREFRONT_PROXY_SECRET,
+    ),
+  });
 }
 
 function cleanupExpiredRateBuckets(now: number): void {
@@ -586,7 +588,6 @@ app.use(async (req, res, next) => {
     const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
     res.setHeader("Retry-After", String(retryAfterSec));
     console.warn("[SECURITY] Rate limit exceeded", {
-      path: req.path,
       ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
       count: current.count,
       max: rule.max,

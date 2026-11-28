@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Boot diz se o limite novo está ligado | `CLIENT_IP_ENFORCE` só aceita `true`. Valor estranho fica off e gera aviso. `RL_UNVERIFIED_MAX` corta em 1000. Os dois saem no log da subida e o sample `[client-ip]` repete on ou off | Prazo para ligar: até 7 dias depois do deploy |
 | 2026-11-28 | Limite novo nasce desligado | `CLIENT_IP_ENFORCE` vazio usa o primeiro IP de `x-forwarded-for` e os tetos da rota. O log `[client-ip]` continua com `source` e HMAC. `RL_UNVERIFIED_MAX` (padrão 5) só vale com a env ligada e não é cortado pelo teto da rota. Texto puro só é recusado se a passagem gravou | Sem fallback novo. Webhook de PIX continua fora do balde |
 | 2026-11-28 | Rehash não pisa senha nova | O UPDATE da senha legada exige a chave e o valor lido. Quem espera o grant do checkout fica com o token daquele POST | O cookie usa o hash que ficou gravado. Sem fallback em `X-Forwarded-For` |
 | 2026-11-28 | Limite sem prova da Vercel fica mais baixo | A rota `/api` leva dest e o segredo no mesmo item. O visitante é `x-real-ip` ou o último salto de `x-forwarded-for`. O balde `direct-unverified` aceita 5 por janela. Webhook de PIX, Z-API e frete não entram nele. O log `[client-ip]` leva `source` e um HMAC de 12 caracteres | Texto puro volta a ser recusado depois da conversão. A varredura de 60s continua. O contador segue na memória do processo |

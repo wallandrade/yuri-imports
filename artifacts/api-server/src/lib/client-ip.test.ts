@@ -4,6 +4,8 @@ import {
   UNVERIFIED_CLIENT_KEY,
   clientIpLogFields,
   limitForSource,
+  parseClientIpEnforce,
+  parseUnverifiedRateMax,
   resolveClientIp,
   selectRateLimitClient,
   shouldSampleClientIp,
@@ -91,6 +93,27 @@ test("segredo curto ou ausente não autentica a Vercel", () => {
   assert.equal(lookup(headers, "curto").ip, UNVERIFIED_CLIENT_KEY);
   assert.equal(lookup(headers, "").ip, UNVERIFIED_CLIENT_KEY);
   assert.equal(lookup({ "x-storefront-proxy-secret": SECRET }).ip, UNVERIFIED_CLIENT_KEY);
+});
+
+test("só true liga CLIENT_IP_ENFORCE, sem diferença de maiúsculas", () => {
+  assert.deepEqual(parseClientIpEnforce(""), { enabled: false, invalid: false });
+  assert.deepEqual(parseClientIpEnforce(undefined), { enabled: false, invalid: false });
+  assert.deepEqual(parseClientIpEnforce("false"), { enabled: false, invalid: false });
+  assert.deepEqual(parseClientIpEnforce("TRUE"), { enabled: true, invalid: false });
+  assert.deepEqual(parseClientIpEnforce("True"), { enabled: true, invalid: false });
+  for (const bad of ["1", "yes", "on", "lixo"]) {
+    assert.deepEqual(parseClientIpEnforce(bad), { enabled: false, invalid: true }, bad);
+  }
+});
+
+test("RL_UNVERIFIED_MAX: vazio, lixo, zero, negativo, 5, 1000 e acima do teto", () => {
+  assert.deepEqual(parseUnverifiedRateMax(""), { max: 5, ignored: false, clamped: false });
+  assert.deepEqual(parseUnverifiedRateMax("lixo"), { max: 5, ignored: true, clamped: false });
+  assert.deepEqual(parseUnverifiedRateMax("0"), { max: 5, ignored: true, clamped: false });
+  assert.deepEqual(parseUnverifiedRateMax("-4"), { max: 5, ignored: true, clamped: false });
+  assert.deepEqual(parseUnverifiedRateMax("5"), { max: 5, ignored: false, clamped: false });
+  assert.deepEqual(parseUnverifiedRateMax("1000"), { max: 1000, ignored: false, clamped: false });
+  assert.deepEqual(parseUnverifiedRateMax("999999"), { max: 1000, ignored: false, clamped: true });
 });
 
 test("o teto unverified é o da env e pode passar do teto da rota", () => {

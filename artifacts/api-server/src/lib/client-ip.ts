@@ -30,17 +30,69 @@ export const STOREFRONT_PROXY_SECRET_HEADER = "x-storefront-proxy-secret";
 export const STOREFRONT_PROXY_SECRET_MIN = 32;
 export const UNVERIFIED_CLIENT_KEY = "direct-unverified";
 export const UNVERIFIED_RATE_MAX = 5;
+export const UNVERIFIED_RATE_CAP = 1000;
+
+export type ClientIpEnforceParse = {
+  enabled: boolean;
+  invalid: boolean;
+};
+
+export type UnverifiedMaxParse = {
+  max: number;
+  ignored: boolean;
+  clamped: boolean;
+};
+
+/**
+ * Só a palavra true liga, sem diferença de maiúsculas.
+ * Vazio e false ficam desligados. 1, yes, on e qualquer outro texto são inválidos e também ficam desligados.
+ */
+export function parseClientIpEnforce(raw: string | undefined | null): ClientIpEnforceParse {
+  const text = String(raw ?? "").trim().toLowerCase();
+  if (!text || text === "false") return { enabled: false, invalid: false };
+  if (text === "true") return { enabled: true, invalid: false };
+  return { enabled: false, invalid: true };
+}
 
 /** Ligado só depois que o log mostrar source=vercel com hashes distintos. Padrão: desligado. */
 export function clientIpEnforceEnabled(raw = process.env.CLIENT_IP_ENFORCE): boolean {
-  return String(raw ?? "").trim().toLowerCase() === "true";
+  return parseClientIpEnforce(raw).enabled;
 }
 
-/** Teto do balde sem prova. Não é cortado pelo teto da rota, para poder subir. */
+/** Teto do balde sem prova. Acima de 1000 corta. Vazio, lixo, zero e negativo voltam ao padrão 5. */
+export function parseUnverifiedRateMax(raw: string | undefined | null): UnverifiedMaxParse {
+  const text = String(raw ?? "").trim();
+  if (!text) return { max: UNVERIFIED_RATE_MAX, ignored: false, clamped: false };
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return { max: UNVERIFIED_RATE_MAX, ignored: true, clamped: false };
+  }
+  const floored = Math.floor(parsed);
+  if (floored > UNVERIFIED_RATE_CAP) {
+    return { max: UNVERIFIED_RATE_CAP, ignored: false, clamped: true };
+  }
+  return { max: floored, ignored: false, clamped: false };
+}
+
 export function unverifiedRateMax(raw = process.env.RL_UNVERIFIED_MAX): number {
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return UNVERIFIED_RATE_MAX;
-  return Math.floor(parsed);
+  return parseUnverifiedRateMax(raw).max;
+}
+
+/** Uma vez na subida. Não leva o texto inválido, que pode ser longo. */
+export function logClientIpBoot(env: Record<string, string | undefined> = process.env): void {
+  const enforce = parseClientIpEnforce(env.CLIENT_IP_ENFORCE);
+  const max = parseUnverifiedRateMax(env.RL_UNVERIFIED_MAX);
+  if (enforce.invalid) {
+    console.warn("[client-ip] CLIENT_IP_ENFORCE inválido; só true liga. Ficou off.");
+  }
+  if (max.ignored) {
+    console.warn("[client-ip] RL_UNVERIFIED_MAX inválido; usando 5.");
+  }
+  if (max.clamped) {
+    console.warn("[client-ip] RL_UNVERIFIED_MAX acima de 1000; cortado em 1000.");
+  }
+  console.info(`[client-ip] CLIENT_IP_ENFORCE=${enforce.enabled ? "on" : "off"}`);
+  console.info(`[client-ip] RL_UNVERIFIED_MAX=${max.max}`);
 }
 
 /** O mesmo critério da main: o primeiro item de x-forwarded-for. */
