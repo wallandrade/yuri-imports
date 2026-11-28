@@ -45,7 +45,6 @@ test("gravação do hash falhando não vira 500: o cookie usa a impressão do va
     stored,
     nextHash: "scrypt$outro",
     wrote: false,
-    writeThrew: true,
   });
   assert.equal(plan.reject, false);
   assert.equal(plan.warn, true);
@@ -53,6 +52,21 @@ test("gravação do hash falhando não vira 500: o cookie usa a impressão do va
   const fp = passwordFingerprint(plan.value);
   assert.equal(fp, passwordFingerprint(stored));
   assert.equal(fp.includes(stored), false);
+});
+
+test("se outra passagem já gravou o hash, o cookie não fica no texto puro", () => {
+  const stored = "senha-certa";
+  const fresh = hashSitePassword(stored);
+  const plan = legacyUnlockValue({
+    stored,
+    nextHash: "scrypt$perdeu",
+    wrote: false,
+    fresh,
+    freshOk: true,
+  });
+  assert.equal(plan.reject, false);
+  assert.equal(plan.value, fresh);
+  assert.notEqual(passwordFingerprint(plan.value), passwordFingerprint(stored));
 });
 
 test("texto puro só é recusado se a passagem gravou", () => {

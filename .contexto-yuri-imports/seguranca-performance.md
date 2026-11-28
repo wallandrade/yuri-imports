@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Cookie da senha relê o hash se a gravação falhar | Se outra passagem já gravou o scrypt, o cookie usa esse valor. Se a releitura também falhar, usa o texto que conferiu e não responde 500 | Sem IP em claro |
 | 2026-11-28 | Senha certa não vira 500 se o hash não gravar | O cookie sai com a impressão do valor atual e o log avisa. `RL_UNVERIFIED_MAX` só aceita dígitos. No modo off o sample `[client-ip]` traz o hash da chave do limite de senha | Sem IP em claro. O prazo de 7 dias para ligar `true` continua |
 | 2026-11-28 | Boot diz se o limite novo está ligado | `CLIENT_IP_ENFORCE` só aceita `true`. Valor estranho fica off e gera aviso. `RL_UNVERIFIED_MAX` corta em 1000. Os dois saem no log da subida e o sample `[client-ip]` repete on ou off | Prazo para ligar: até 7 dias depois do deploy |
 | 2026-11-28 | Limite novo nasce desligado | `CLIENT_IP_ENFORCE` vazio usa o primeiro IP de `x-forwarded-for` e os tetos da rota. O log `[client-ip]` continua com `source` e HMAC. `RL_UNVERIFIED_MAX` (padrão 5) só vale com a env ligada e não é cortado pelo teto da rota. Texto puro só é recusado se a passagem gravou | Sem fallback novo. Webhook de PIX continua fora do balde |

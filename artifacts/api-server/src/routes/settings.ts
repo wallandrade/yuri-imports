@@ -465,26 +465,25 @@ router.post("/verify-password", async (req, res) => {
     let storedForCookie = stored;
     if (match.legacy) {
       let wrote = false;
-      let writeThrew = false;
       let next = stored;
       try {
         next = hashSitePassword(password);
         wrote = await replacePlaintextGatePassword(key, stored, next);
       } catch {
-        writeThrew = true;
+        wrote = false;
       }
       let fresh: string | null = null;
       let freshOk = false;
-      if (!wrote && !writeThrew) {
+      if (!wrote) {
         try {
           const [row] = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
           fresh = row?.value ?? null;
           freshOk = Boolean(fresh && matchSitePassword(password, fresh).ok);
         } catch {
-          writeThrew = true;
+          fresh = null;
         }
       }
-      const plan = legacyUnlockValue({ stored, nextHash: next, wrote, writeThrew, fresh, freshOk });
+      const plan = legacyUnlockValue({ stored, nextHash: next, wrote, fresh, freshOk });
       if (plan.warn) {
         console.warn("[site-password] texto puro permanece; conversão não gravou", { key });
       }

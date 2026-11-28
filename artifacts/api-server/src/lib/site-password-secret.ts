@@ -26,18 +26,18 @@ export function plaintextRejectionDecision(
 }
 
 /**
- * Se a gravação do hash falhar, o cookie usa o valor que já conferiu.
- * Não transforma essa falha em erro 500.
+ * Gravação que falha não vira 500. Se outra passagem já gravou o hash e a
+ * senha confere nele, o cookie usa esse valor. Só cai no texto lido se a
+ * releitura também falhar.
  */
 export function legacyUnlockValue(input: {
   stored: string;
   nextHash: string;
   wrote: boolean;
-  writeThrew: boolean;
   fresh?: string | null;
   freshOk?: boolean;
+  rereadFailed?: boolean;
 }): { value: string; warn: boolean; reject: boolean } {
-  if (input.writeThrew) return { value: input.stored, warn: true, reject: false };
   if (input.wrote) return { value: input.nextHash, warn: false, reject: false };
   if (input.fresh && input.freshOk) return { value: input.fresh, warn: true, reject: false };
   if (input.fresh && input.freshOk === false) return { value: input.stored, warn: true, reject: true };
