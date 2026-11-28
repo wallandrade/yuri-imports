@@ -6,12 +6,12 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 type ProofKind = "image" | "pdf";
 type LoadedProof = { url: string; kind: ProofKind };
 
-type PdfTab = { closed: boolean; location: { href: string }; close: () => void };
+type PdfTab = { closed: boolean; opener: Window | null; location: { href: string }; close: () => void };
 
 /**
  * Abre o comprovante com o token do admin.
  * PDF: a aba nasce no clique, antes do download, porque o bloqueador barra o que abre depois do await.
- * Foto: fica nesta tela. O blob do PDF não é revogado.
+ * Foto: fica nesta tela. O blob do PDF só é revogado com atraso, para a aba já aberta não apagar.
  */
 export function PreconfirmProofView({
   proofPath,
@@ -33,7 +33,13 @@ export function PreconfirmProofView({
   useEffect(() => {
     const current = proof;
     return () => {
-      if (current?.kind === "image") URL.revokeObjectURL(current.url);
+      if (!current?.url) return;
+      const url = current.url;
+      if (current.kind === "pdf") {
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        return;
+      }
+      URL.revokeObjectURL(url);
     };
   }, [proof]);
 
@@ -44,7 +50,12 @@ export function PreconfirmProofView({
     }
     if (proof?.kind === "pdf") {
       const again = window.open(proof.url, "_blank") as PdfTab | null;
-      setPdfRetry(!again);
+      if (again) {
+        again.opener = null;
+        setPdfRetry(false);
+      } else {
+        setPdfRetry(true);
+      }
       return;
     }
     setLoading(true);
@@ -93,7 +104,9 @@ export function PreconfirmProofView({
     }
     const knownPdf = proofKind === "pdf" || proof?.kind === "pdf";
     const tab = knownPdf ? (window.open(proof?.kind === "pdf" ? proof.url : "about:blank", "_blank") as PdfTab | null) : null;
+    if (tab) tab.opener = null;
     if (knownPdf && !tab) setPdfRetry(true);
+    else if (proof?.kind === "pdf" && tab) setPdfRetry(false);
     if (proof?.kind === "pdf") return;
     void load(tab);
   };
