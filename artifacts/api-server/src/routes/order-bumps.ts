@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, orderBumpsTable } from "@workspace/db";
 import { eq, asc, inArray } from "drizzle-orm";
-import { parseCatalogIds } from "../lib/site-catalog-access";
+import { catalogGrantAllows, catalogGrantSecretFromEnv, parseCatalogIds } from "../lib/site-catalog-access";
 import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 import crypto from "crypto";
 import { requirePrimaryAdmin } from "./admin-auth";
@@ -38,9 +38,15 @@ router.get("/order-bumps", async (req, res) => {
     const { productId, productIds } = req.query as Record<string, string>;
     const ids = parseCatalogIds(productIds || productId);
     const access = await visitorCatalogAccess(req);
-    if (!access.full && ids.length === 0) {
+    const grantSecret = catalogGrantSecretFromEnv();
+    const granted = Boolean(
+      grantSecret
+      && ids.length > 0
+      && catalogGrantAllows(String(req.get("x-catalog-grant") || ""), ids, grantSecret, Date.now()),
+    );
+    if (!access.full && !granted) {
       res.set("Cache-Control", "no-store");
-      res.json({ bumps: [] });
+      res.status(401).json({ error: "SITE_LOCKED", message: "A loja está com acesso por senha." });
       return;
     }
     const rows = await db

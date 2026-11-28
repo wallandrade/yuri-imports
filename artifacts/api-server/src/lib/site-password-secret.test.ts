@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hashSitePassword, matchSitePassword, sitePasswordIsHashed, sitePasswordSaveError } from "./site-password-secret";
+import { hashSitePassword, matchSitePassword, planLegacyPasswordUpgrade, sitePasswordIsHashed, sitePasswordSaveError } from "./site-password-secret";
 
 test("senha legada em texto puro confere e pede regravação, sem devolver o valor", () => {
   const legacy = matchSitePassword("segredo", "segredo");
@@ -21,7 +21,18 @@ test("senha nova fica em scrypt e a comparação não usa o texto puro", () => {
   assert.equal(matchSitePassword("errada", stored).ok, false);
 });
 
-test("senha nova curta é recusada", () => {
-  assert.equal(sitePasswordSaveError("12345") !== null, true);
-  assert.equal(sitePasswordSaveError("123456"), null);
+test("senha nova curta é recusada e a atual mais curta ainda confere até a migração", () => {
+  assert.equal(sitePasswordSaveError("123456789") !== null, true);
+  assert.equal(sitePasswordSaveError("1234567890"), null);
+  const legacy = matchSitePassword("abc", "abc");
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.legacy, true);
+  const plan = planLegacyPasswordUpgrade("abc");
+  assert.equal(plan.changed, true);
+  if (plan.changed) {
+    assert.equal(plan.next.includes("abc"), false);
+    assert.equal(matchSitePassword("abc", plan.next).ok, true);
+  }
+  assert.equal(planLegacyPasswordUpgrade(hashSitePassword("ja-hash")).changed, false);
+  assert.equal(matchSitePassword("abc", "abc", { rejectPlaintext: true }).ok, false);
 });

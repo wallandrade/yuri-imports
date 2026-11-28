@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { effectiveSiteProtected, isSitePasswordExemptPath, shouldMountStorefrontWidgets } from "./site-widget-access";
+import { effectiveSiteProtected, isSitePasswordExemptPath, normalizeSitePath, shouldMountStorefrontWidgets } from "./site-widget-access";
 
 test("rotas isentas continuam fora da senha do site", () => {
   for (const location of [
@@ -26,6 +26,16 @@ test("rotas isentas continuam fora da senha do site", () => {
   ]) {
     assert.equal(isSitePasswordExemptPath(location), true, location);
   }
+});
+
+test("caminho codificado não fura a senha do site", () => {
+  assert.equal(normalizeSitePath("/admin%2ehtml"), "/admin.html");
+  assert.equal(isSitePasswordExemptPath("/admin%2ehtml"), false);
+  assert.equal(normalizeSitePath("/%2e%2e/admin"), "/admin");
+  assert.equal(isSitePasswordExemptPath("/%2e%2e/checkout"), true);
+  assert.equal(isSitePasswordExemptPath("/loja%2fcheckout"), false);
+  assert.equal(normalizeSitePath("/admin%2flogin"), "/admin/login");
+  assert.equal(isSitePasswordExemptPath("/admin%2flogin"), true);
 });
 
 test("prefixo parecido não libera a senha do site", () => {

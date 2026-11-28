@@ -1,6 +1,16 @@
 import crypto from "crypto";
 
-export const SITE_PASSWORD_MIN_LENGTH = 6;
+export const SITE_PASSWORD_MIN_LENGTH = 10;
+
+let plaintextRejected = false;
+
+export function plaintextPasswordsRejected(): boolean {
+  return plaintextRejected;
+}
+
+export function markPlaintextPasswordsRejected(): void {
+  plaintextRejected = true;
+}
 const SCRYPT_PREFIX = "scrypt";
 const SCRYPT_KEYLEN = 32;
 
@@ -27,9 +37,16 @@ function digestsMatch(actual: Buffer, expected: Buffer): boolean {
 export function matchSitePassword(
   password: string,
   stored: string | undefined | null,
+  options?: { rejectPlaintext?: boolean },
 ): { ok: boolean; legacy: boolean } {
   const saved = String(stored || "");
   if (!saved) return { ok: false, legacy: false };
+  if (!sitePasswordIsHashed(saved)) {
+    if (plaintextRejected || options?.rejectPlaintext) return { ok: false, legacy: false };
+    const actual = crypto.createHash("sha256").update(password).digest();
+    const expected = crypto.createHash("sha256").update(saved).digest();
+    return { ok: digestsMatch(actual, expected), legacy: true };
+  }
   if (sitePasswordIsHashed(saved)) {
     const parts = saved.split("$");
     if (parts.length !== 3) return { ok: false, legacy: false };
@@ -45,9 +62,14 @@ export function matchSitePassword(
     const actual = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
     return { ok: digestsMatch(actual, expected), legacy: false };
   }
-  const actual = crypto.createHash("sha256").update(password).digest();
-  const expected = crypto.createHash("sha256").update(saved).digest();
-  return { ok: digestsMatch(actual, expected), legacy: true };
+  return { ok: false, legacy: false };
+}
+
+/** Plano da migração: texto puro vira scrypt. Hash pronto não muda. Não devolve o segredo no log. */
+export function planLegacyPasswordUpgrade(stored: string): { changed: false } | { changed: true; next: string } {
+  const value = String(stored || "");
+  if (!value || sitePasswordIsHashed(value)) return { changed: false };
+  return { changed: true, next: hashSitePassword(value) };
 }
 
 export function sitePasswordSaveError(value: unknown): string | null {

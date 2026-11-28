@@ -1,3 +1,59 @@
+import crypto from "crypto";
+import { acceptedCheckoutTokenSecret } from "./checkout-token-secret";
+
+export const CATALOG_GRANT_TTL_MS = 10 * 60 * 1000;
+
+type CatalogGrantPayload = {
+  ids: string[];
+  exp: number;
+};
+
+function toBase64Url(value: Buffer | string): string {
+  return Buffer.from(value).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function fromBase64Url(value: string): Buffer {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + padding, "base64");
+}
+
+/** Token curto, assinado com CHECKOUT_TOKEN_SECRET, que só vale para os ids pedidos. */
+export function signCatalogGrant(ids: string[], now: number, secret: string, ttlMs = CATALOG_GRANT_TTL_MS): string {
+  const payload: CatalogGrantPayload = {
+    ids: [...new Set(ids)].sort(),
+    exp: now + ttlMs,
+  };
+  const body = toBase64Url(JSON.stringify(payload));
+  const signature = toBase64Url(crypto.createHmac("sha256", secret).update(body).digest());
+  return `${body}.${signature}`;
+}
+
+export function catalogGrantAllows(token: string, requestedIds: string[], secret: string, now: number): boolean {
+  const raw = String(token || "");
+  const dot = raw.lastIndexOf(".");
+  if (dot <= 0 || requestedIds.length === 0) return false;
+  const body = raw.slice(0, dot);
+  const signature = raw.slice(dot + 1);
+  const expected = toBase64Url(crypto.createHmac("sha256", secret).update(body).digest());
+  const left = Buffer.from(signature);
+  const right = Buffer.from(expected);
+  if (left.length === 0 || left.length !== right.length || !crypto.timingSafeEqual(left, right)) return false;
+  let payload: CatalogGrantPayload;
+  try {
+    payload = JSON.parse(fromBase64Url(body).toString("utf8")) as CatalogGrantPayload;
+  } catch {
+    return false;
+  }
+  if (!Number.isFinite(payload.exp) || payload.exp <= now || !Array.isArray(payload.ids)) return false;
+  const allowed = new Set(payload.ids);
+  return requestedIds.every((id) => allowed.has(id));
+}
+
+export function catalogGrantSecretFromEnv(env: Record<string, string | undefined> = process.env): string | null {
+  return acceptedCheckoutTokenSecret(env.CHECKOUT_TOKEN_SECRET);
+}
+
 /** Rotas que a vitrine usa para listar produtos e preços. Checkout pede ids. */
 export function parseCatalogIds(raw: unknown): string[] {
   const text = Array.isArray(raw) ? raw.join(",") : String(raw ?? "");

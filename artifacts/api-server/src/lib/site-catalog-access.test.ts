@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PAYMENT_FLOW_API_PATHS,
+  catalogGrantAllows,
   isFullCatalogRequest,
   parseCatalogIds,
+  signCatalogGrant,
   visitorMaySeeFullCatalog,
 } from "./site-catalog-access";
 
@@ -29,6 +31,23 @@ test("cookie inválido ou ausente não abre o catálogo; sessão admin abre", ()
   assert.equal(visitorMaySeeFullCatalog({ policyLocked: true, siteCookieValid: true, adminSession: false }), true);
   assert.equal(visitorMaySeeFullCatalog({ policyLocked: true, siteCookieValid: false, adminSession: true }), true);
   assert.equal(visitorMaySeeFullCatalog({ policyLocked: false, siteCookieValid: false, adminSession: false }), true);
+});
+
+test("o token do checkout só abre os ids que ele carrega", () => {
+  const secret = "c".repeat(40);
+  const now = Date.parse("2026-11-28T12:00:00.000Z");
+  const grant = signCatalogGrant(["b", "a"], now, secret);
+  assert.equal(catalogGrantAllows(grant, ["a"], secret, now + 1000), true);
+  assert.equal(catalogGrantAllows(grant, ["a", "b"], secret, now + 1000), true);
+  assert.equal(catalogGrantAllows(grant, ["a", "c"], secret, now + 1000), false);
+  assert.equal(catalogGrantAllows(grant, ["a"], secret, now + 11 * 60 * 1000), false);
+  assert.equal(catalogGrantAllows("", ["a"], secret, now), false);
+  assert.equal(isFullCatalogRequest("GET", "/api/raffles", {}), false);
+  assert.equal(isFullCatalogRequest("GET", "/api/raffles/abc", {}), false);
+  assert.equal(isFullCatalogRequest("GET", "/api/raffles/reservations/abc/status", {}), false);
+  assert.equal(isFullCatalogRequest("POST", "/api/checkout/pix", {}), false);
+  assert.equal(isFullCatalogRequest("POST", "/api/orders", {}), false);
+  assert.equal(isFullCatalogRequest("GET", "/api/kyc/pedido-1", {}), false);
 });
 
 test("falha ao ler a proteção deixa o catálogo fechado", () => {

@@ -8,6 +8,21 @@
 
 const PAYMENT_PATHS = ["/checkout", "/pix", "/success", "/pagamento", "/payment-link", "/redefinir-senha", "/corrigir-entrega"];
 
+function decodePathRepeatedly(value: string): string {
+  let current = value;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let decoded = current;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return current;
+    }
+    if (decoded === current) return current;
+    current = decoded;
+  }
+  return current;
+}
+
 export function normalizeSitePath(location: string): string {
   const raw = String(location || "").split("#")[0]?.split("?")[0] || "/";
   let path = raw;
@@ -18,10 +33,18 @@ export function normalizeSitePath(location: string): string {
       path = raw;
     }
   }
+  path = decodePathRepeatedly(path);
   if (!path.startsWith("/")) path = `/${path}`;
-  path = path.replace(/\/{2,}/g, "/");
-  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
-  return path || "/";
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return `/${parts.join("/")}` || "/";
 }
 
 function isPathOrChild(path: string, base: string): boolean {

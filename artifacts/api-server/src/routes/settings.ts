@@ -3,7 +3,7 @@ import { db, productsTable, siteSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
-import { readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
+import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
 import { verifyPasswordLimiter } from "../lib/site-password-attempts";
 import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
@@ -416,6 +416,7 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           before: null,
           after: { set: true },
         });
+        clearSiteAccessCookie(res, key === "payment_password" ? "payment" : "site");
       }
     }
     res.json({ ok: true });
@@ -425,9 +426,8 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
   }
 });
 
-function clientIp(req: { ip?: string; get?: (name: string) => string | undefined }): string {
-  const forwarded = String(req.get?.("x-forwarded-for") || "").split(",")[0]?.trim();
-  return forwarded || req.ip || "unknown";
+function clientIp(req: { ip?: string }): string {
+  return req.ip || "unknown";
 }
 
 /** POST /api/verify-password — public endpoint to verify site or payment password */
@@ -453,14 +453,14 @@ router.post("/verify-password", async (req, res) => {
       return;
     }
     verifyPasswordLimiter.succeed(ip);
+    const storedForCookie = match.legacy ? hashSitePassword(password) : stored;
     if (match.legacy) {
-      const nextHash = hashSitePassword(password);
       await db
         .insert(siteSettingsTable)
-        .values({ key, value: nextHash, updatedAt: new Date() })
-        .onDuplicateKeyUpdate({ set: { value: nextHash, updatedAt: new Date() } });
+        .values({ key, value: storedForCookie, updatedAt: new Date() })
+        .onDuplicateKeyUpdate({ set: { value: storedForCookie, updatedAt: new Date() } });
     }
-    if (!setSiteAccessCookie(res, kind)) {
+    if (!setSiteAccessCookie(res, kind, passwordFingerprint(storedForCookie))) {
       res.status(503).json({ ok: false, error: "SITE_ACCESS_UNAVAILABLE" });
       return;
     }
@@ -477,8 +477,10 @@ router.get("/is-protected", async (req, res) => {
     const settings: Record<string, string> = {};
     for (const row of rows) settings[row.key] = row.value;
     const decision = decideSiteProtection(settings, new Date());
-    const siteOpen = !decision.site || readRequestSiteAccess(req, "site");
-    const paymentOpen = !decision.payment || readRequestSiteAccess(req, "payment");
+    const siteFp = settings.site_password ? passwordFingerprint(settings.site_password) : "";
+    const paymentFp = settings.payment_password ? passwordFingerprint(settings.payment_password) : "";
+    const siteOpen = !decision.site || readRequestSiteAccess(req, "site", siteFp);
+    const paymentOpen = !decision.payment || readRequestSiteAccess(req, "payment", paymentFp);
     res.set("Cache-Control", "no-store");
     res.json({
       site: !siteOpen,
@@ -491,9 +493,9 @@ router.get("/is-protected", async (req, res) => {
     res.set("Cache-Control", "no-store");
     res.json({
       site: true,
-      payment: false,
+      payment: true,
       configuredSite: true,
-      configuredPayment: false,
+      configuredPayment: true,
       release: null,
       unavailable: true,
     });
@@ -520,6 +522,7 @@ router.delete("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, as
         before: null,
         after: { set: false },
       });
+      clearSiteAccessCookie(res, key === "payment_password" ? "payment" : "site");
     }
     res.json({ ok: true });
   } catch (err) {

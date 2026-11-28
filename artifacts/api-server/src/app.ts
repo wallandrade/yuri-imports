@@ -69,6 +69,7 @@ const sensitivePublicWritePaths = new Set([
   "/api/orders",
   "/api/checkout/pix",
   "/api/checkout/draft",
+  "/api/checkout/catalog-grant",
   "/api/custom-charges",
   "/api/support/orders-by-cpf",
   "/api/support/tickets",
@@ -185,6 +186,10 @@ const publicWriteRateRules: Record<string, RateLimitRule> = {
     windowMs: Number(process.env.RL_PUBLIC_CHECKOUT_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_CHECKOUT_MAX || 40),
   },
+  "/api/checkout/catalog-grant": {
+    windowMs: Number(process.env.RL_PUBLIC_CHECKOUT_WINDOW_MS || 10 * 60 * 1000),
+    max: Number(process.env.RL_PUBLIC_CHECKOUT_MAX || 40),
+  },
   "/api/custom-charges": {
     windowMs: Number(process.env.RL_PUBLIC_CUSTOM_CHARGES_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_CUSTOM_CHARGES_MAX || 25),
@@ -297,8 +302,7 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
 }
 
 function getIp(req: express.Request): string {
-  const xf = String(req.get("x-forwarded-for") || "").split(",")[0]?.trim();
-  return xf || req.ip || "unknown";
+  return req.ip || "unknown";
 }
 
 function cleanupExpiredRateBuckets(now: number): void {
@@ -310,6 +314,8 @@ function cleanupExpiredRateBuckets(now: number): void {
 }
 
 const app: Express = express();
+// App Platform da DigitalOcean: um proxy da plataforma na frente do container.
+// trust proxy 1 faz req.ip ser o cliente visto por esse proxy, e não o X-Forwarded-For[0] que o cliente inventa.
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
@@ -364,7 +370,7 @@ app.use((req, res, next) => {
 });
 
 const corsMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
-const corsAllowedHeaders = ["Content-Type", "Authorization"];
+const corsAllowedHeaders = ["Content-Type", "Authorization", "x-checkout-token", "x-catalog-grant"];
 
 app.use(cors((req, callback) => {
   // A Z-API chama este webhook de servidor e manda Origin. A senha da rota valida a chamada.

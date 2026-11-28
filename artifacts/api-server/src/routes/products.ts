@@ -10,7 +10,7 @@ import { emptyProductSoldMaps, soldQtyForProduct } from "../lib/product-sales";
 import { customerStockQtyForProduct, customerStockTotals } from "../lib/customer-visible-stock";
 import { promoPriceStillApplies } from "../lib/promo-stock";
 import { parseVariantGroups, type ProductVariantGroup as ProductVariantGroupInput } from "../lib/variant-groups";
-import { parseCatalogIds } from "../lib/site-catalog-access";
+import { catalogGrantAllows, catalogGrantSecretFromEnv, parseCatalogIds, signCatalogGrant } from "../lib/site-catalog-access";
 import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
@@ -298,7 +298,13 @@ router.get("/products", async (req, res) => {
   try {
     const ids = parseCatalogIds(req.query.ids);
     const access = await visitorCatalogAccess(req);
-    if (!access.full && ids.length === 0) {
+    const grantSecret = catalogGrantSecretFromEnv();
+    const granted = Boolean(
+      grantSecret
+      && ids.length > 0
+      && catalogGrantAllows(String(req.get("x-catalog-grant") || ""), ids, grantSecret, Date.now()),
+    );
+    if (!access.full && !granted) {
       res.set("Cache-Control", "no-store");
       res.status(401).json({ error: "SITE_LOCKED", message: "A loja está com acesso por senha." });
       return;
@@ -342,13 +348,15 @@ router.get("/products", async (req, res) => {
       if (aSoldOut !== bSoldOut) return aSoldOut - bSoldOut;
       return (Number(b.soldQty) || 0) - (Number(a.soldQty) || 0);
     });
-    const visible = access.full ? products : products.filter((product) => ids.includes(product.id));
+    const visible = access.full && ids.length === 0
+      ? products
+      : products.filter((product) => ids.includes(product.id));
     const categories = access.full ? [...new Set(visible.map((p) => p.category))] : [];
     const brands = access.full
       ? [...new Set(visible.map((p) => p.brand).filter((b): b is string => Boolean(b)))]
       : [];
     if (!access.full) res.set("Cache-Control", "no-store");
-    res.json({ products: visible, categories, brands });
+    res.json({ products: visible, categories: access.full ? categories : [], brands: access.full ? brands : [] });
   } catch (err) {
     console.error("[API] GET /api/products - Database error:", err);
     // Return proper error response instead of empty data
@@ -357,6 +365,22 @@ router.get("/products", async (req, res) => {
       message: "Falha ao carregar produtos. Tente novamente em alguns instantes."
     });
   }
+});
+
+/** POST /api/checkout/catalog-grant — token curto só para os ids do carrinho. */
+router.post("/checkout/catalog-grant", (req, res) => {
+  const ids = parseCatalogIds((req.body as { ids?: unknown } | undefined)?.ids);
+  if (ids.length === 0) {
+    res.status(400).json({ error: "INVALID_IDS", message: "Informe os produtos do carrinho." });
+    return;
+  }
+  const secret = catalogGrantSecretFromEnv();
+  if (!secret) {
+    res.status(503).json({ error: "SECURITY_MISCONFIGURED", message: "Configuração de segurança incompleta." });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({ grant: signCatalogGrant(ids, Date.now(), secret), expiresInMs: 10 * 60 * 1000 });
 });
 
 // ─── Admin CRUD ───────────────────────────────────────────────────────────────

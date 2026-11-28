@@ -69,7 +69,7 @@ async function fetchProtection(): Promise<IsProtectedResponse | null> {
 }
 
 async function checkIsProtected(): Promise<IsProtectedResponse> {
-  return await fetchProtection() ?? { site: false, payment: false };
+  return await fetchProtection() ?? { site: true, payment: true, unavailable: true };
 }
 
 async function verifyPassword(type: "site" | "payment", password: string): Promise<"ok" | "no" | "unavailable"> {
@@ -80,7 +80,7 @@ async function verifyPassword(type: "site" | "payment", password: string): Promi
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type, password }),
     });
-    if (response.status === 429 || response.status === 503) return "unavailable";
+    if (response.status === 429 || response.status === 503 || response.status >= 500) return "unavailable";
     const data = await response.json() as { ok?: boolean };
     return data.ok ? "ok" : "no";
   } catch {
@@ -402,29 +402,58 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
 
 export function PaymentPasswordGate({ children }: { children: ReactNode }) {
   const [unlocked, setUnlocked] = useState(false);
-  const [protected_, setProtected] = useState<boolean | null>(null);
+  const [state, setState] = useState<"loading" | "open" | "locked" | "failed">("loading");
+
+  const reload = useCallback(async () => {
+    setState("loading");
+    const data = await checkIsProtected();
+    if (data.unavailable) {
+      setState("failed");
+      return;
+    }
+    setState(data.payment ? "locked" : "open");
+  }, []);
 
   useEffect(() => {
-    if (unlocked) { setProtected(true); return; }
-    checkIsProtected().then((r) => setProtected(r.payment));
+    if (unlocked) {
+      setState("open");
+      return;
+    }
+    let cancelled = false;
+    checkIsProtected().then((data) => {
+      if (cancelled) return;
+      if (data.unavailable) {
+        setState("failed");
+        return;
+      }
+      setState(data.payment ? "locked" : "open");
+    });
+    return () => { cancelled = true; };
   }, [unlocked]);
 
-  if (unlocked) return <>{children}</>;
+  if (unlocked || state === "open") return <>{children}</>;
 
-  if (protected_ === null) return <>{children}</>;
-
-  if (!protected_) return <>{children}</>;
+  if (state === "loading") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-slate-900 text-slate-300">
+        <p className="text-sm">Carregando…</p>
+      </div>
+    );
+  }
 
   return (
     <PasswordScreen
       title="Link de Pagamento"
       subtitle="Digite a senha para acessar a página de pagamento."
+      checkFailed={state === "failed"}
+      onRetry={() => { void reload(); }}
       onVerify={async (pw) => {
         const result = await verifyPassword("payment", pw);
         if (result === "ok") {
           try { sessionStorage.removeItem(PAYMENT_SESSION_KEY); } catch { /* ignore */ }
           setUnlocked(true);
         }
+        if (result === "unavailable") setState("failed");
         return result;
       }}
     />

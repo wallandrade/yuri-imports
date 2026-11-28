@@ -4116,9 +4116,13 @@ export default function Admin() {
     if (editCatalog.length === 0) {
       setEditCatalogLoading(true);
       try {
-        const res = await fetch(`${BASE}/api/products`);
+        const res = await fetch(`${BASE}/api/products`, { headers: authHeaders(), credentials: "include" });
+        if (!res.ok) {
+          setEditCatalog([]);
+          return;
+        }
         const data = await res.json() as { products: AdminProduct[] };
-        setEditCatalog(data.products);
+        setEditCatalog(Array.isArray(data.products) ? data.products : []);
       } catch { /* ignore */ }
       finally { setEditCatalogLoading(false); }
     }
@@ -22016,7 +22020,7 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                   type={showSitePw ? "text" : "password"}
                   value={sitePw}
                   onChange={(e) => setSitePw(e.target.value)}
-                  placeholder={sitePasswordSaved ? "Nova senha (vazio mantém a atual)" : "Mínimo de 6 caracteres"}
+                  placeholder={sitePasswordSaved ? "Nova senha (vazio mantém a atual)" : "Mínimo de 10 caracteres"}
                   className="w-full h-10 px-3 pr-10 rounded-xl border-2 border-border outline-none focus:border-primary text-sm"
                 />
                 <button type="button" onClick={() => setShowSitePw((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground">
@@ -22029,8 +22033,8 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                   toast.message(sitePasswordSaved ? "Senha atual mantida." : "Informe uma senha ou deixe a loja aberta.");
                   return;
                 }
-                if (next.length < 6) {
-                  toast.error("A senha precisa ter pelo menos 6 caracteres.");
+                if (next.length < 10) {
+                  toast.error("A senha precisa ter pelo menos 10 caracteres.");
                   return;
                 }
                 void onSave("site_password", next);
@@ -22119,7 +22123,7 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                   type={showPaymentPw ? "text" : "password"}
                   value={paymentPw}
                   onChange={(e) => setPaymentPw(e.target.value)}
-                  placeholder={paymentPasswordSaved ? "Nova senha (vazio mantém a atual)" : "Mínimo de 6 caracteres"}
+                  placeholder={paymentPasswordSaved ? "Nova senha (vazio mantém a atual)" : "Mínimo de 10 caracteres"}
                   className="w-full h-10 px-3 pr-10 rounded-xl border-2 border-border outline-none focus:border-primary text-sm"
                 />
                 <button type="button" onClick={() => setShowPaymentPw((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground">
@@ -22132,8 +22136,8 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                   toast.message(paymentPasswordSaved ? "Senha atual mantida." : "Informe uma senha ou deixe o link aberto.");
                   return;
                 }
-                if (next.length < 6) {
-                  toast.error("A senha precisa ter pelo menos 6 caracteres.");
+                if (next.length < 10) {
+                  toast.error("A senha precisa ter pelo menos 10 caracteres.");
                   return;
                 }
                 void onSave("payment_password", next);
