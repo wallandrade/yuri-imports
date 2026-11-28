@@ -33,6 +33,8 @@ function digestsMatch(actual: Buffer, expected: Buffer): boolean {
  * Compara a senha digitada com o valor gravado.
  * Hash scrypt usa timingSafeEqual nos bytes do hash.
  * Texto puro legado compara o SHA-256 dos dois lados e pede regravação.
+ * A recusa explícita existe para teste. O login não usa: no deploy gradual
+ * uma instância antiga pode gravar texto puro de novo, e a senha certa entra.
  */
 export function matchSitePassword(
   password: string,

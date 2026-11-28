@@ -12,7 +12,7 @@ import { startCellTechJob } from "./cell-tech-job";
 import { startSupplierPriceJob } from "./supplier-price-job";
 import { closeTrackedOpenReshipments } from "./lib/reshipment-label-tracked-apply";
 import { bootstrapShippingQueue } from "./lib/shipping-queue-allocator";
-import { upgradeLegacyGatePasswords } from "./lib/site-password-migrate";
+import { startLegacyPasswordUpgradeJob, upgradeLegacyGatePasswords } from "./lib/site-password-migrate";
 
 function resolvePort(): number {
   const rawPort = process.env["PORT"];
@@ -46,6 +46,7 @@ async function bootstrap(): Promise<void> {
   } else if (migrated.upgraded.length > 0) {
     console.log(`[site-password] senhas legadas regravadas: ${migrated.upgraded.join(", ")}`);
   }
+  startLegacyPasswordUpgradeJob();
   const server = app.listen(port, "0.0.0.0", () => {
     console.log(`Server listening on port ${port}`);
     startReconciliationJob();

@@ -5,6 +5,8 @@ import { requirePrimaryAdmin } from "./admin-auth";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
 import { verifyPasswordLimiter } from "../lib/site-password-attempts";
+import { resolveClientIp } from "../lib/client-ip";
+import { upgradeLegacyGatePasswords } from "../lib/site-password-migrate";
 import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
 import { getR2MissingConfig, isR2Configured, uploadSiteSettingImageToR2 } from "../lib/r2";
@@ -426,8 +428,12 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
   }
 });
 
-function clientIp(req: { ip?: string }): string {
-  return req.ip || "unknown";
+function clientIp(req: { get(name: string): string | undefined; ip?: string }): string {
+  return resolveClientIp({
+    get: (name) => req.get(name),
+    reqIp: req.ip,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+  }).ip;
 }
 
 /** POST /api/verify-password — public endpoint to verify site or payment password */
@@ -435,6 +441,7 @@ router.post("/verify-password", async (req, res) => {
   try {
     const { type, password } = req.body as { type?: string; password?: string };
     if (!type || !password) { res.status(400).json({ ok: false }); return; }
+    await upgradeLegacyGatePasswords();
     const kind = type === "payment" ? "payment" : "site";
     const key = kind === "payment" ? "payment_password" : "site_password";
     const ip = clientIp(req);

@@ -9,6 +9,7 @@ import { customerSessionTokenIsActive } from "./middlewares/customer-auth";
 import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout-token-secret";
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
 import { VERIFY_PASSWORD_PATH, verifyPasswordLimiter } from "./lib/site-password-attempts";
+import { resolveClientIp, shouldSampleClientIp } from "./lib/client-ip";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ka-imports.com",
@@ -187,8 +188,8 @@ const publicWriteRateRules: Record<string, RateLimitRule> = {
     max: Number(process.env.RL_PUBLIC_CHECKOUT_MAX || 40),
   },
   "/api/checkout/catalog-grant": {
-    windowMs: Number(process.env.RL_PUBLIC_CHECKOUT_WINDOW_MS || 10 * 60 * 1000),
-    max: Number(process.env.RL_PUBLIC_CHECKOUT_MAX || 40),
+    windowMs: Number(process.env.RL_PUBLIC_CATALOG_GRANT_WINDOW_MS || 10 * 60 * 1000),
+    max: Number(process.env.RL_PUBLIC_CATALOG_GRANT_MAX || 120),
   },
   "/api/custom-charges": {
     windowMs: Number(process.env.RL_PUBLIC_CUSTOM_CHARGES_WINDOW_MS || 10 * 60 * 1000),
@@ -302,7 +303,31 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
 }
 
 function getIp(req: express.Request): string {
-  return req.ip || "unknown";
+  return resolveClientIp({
+    get: (name) => req.get(name),
+    reqIp: req.ip,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+  }).ip;
+}
+
+let clientIpSamples = 0;
+
+function noteClientIp(req: express.Request): void {
+  if (!req.path.startsWith("/api")) return;
+  clientIpSamples += 1;
+  if (!shouldSampleClientIp(clientIpSamples)) return;
+  const decision = resolveClientIp({
+    get: (name) => req.get(name),
+    reqIp: req.ip,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+  });
+  console.info("[client-ip]", {
+    path: req.path,
+    reqIp: decision.reqIp,
+    doConnectingIp: decision.doConnectingIp,
+    chosen: decision.ip,
+    source: decision.source,
+  });
 }
 
 function cleanupExpiredRateBuckets(now: number): void {
@@ -314,8 +339,8 @@ function cleanupExpiredRateBuckets(now: number): void {
 }
 
 const app: Express = express();
-// App Platform da DigitalOcean: um proxy da plataforma na frente do container.
-// trust proxy 1 faz req.ip ser o cliente visto por esse proxy, e não o X-Forwarded-For[0] que o cliente inventa.
+// Um salto. req.ip fica o que a DO põe em x-forwarded-for: o IP do ingress, não o visitante.
+// O limite não usa req.ip. A chave está em lib/client-ip.ts.
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
@@ -402,6 +427,11 @@ app.use((req, res, next) => {
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
+  next();
+});
+
+app.use((req, _res, next) => {
+  noteClientIp(req);
   next();
 });
 

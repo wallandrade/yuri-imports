@@ -34,5 +34,15 @@ test("senha nova curta é recusada e a atual mais curta ainda confere até a mig
     assert.equal(matchSitePassword("abc", plan.next).ok, true);
   }
   assert.equal(planLegacyPasswordUpgrade(hashSitePassword("ja-hash")).changed, false);
+  assert.equal(matchSitePassword("abc", "abc").ok, true);
   assert.equal(matchSitePassword("abc", "abc", { rejectPlaintext: true }).ok, false);
+});
+
+test("texto puro gravado de novo continua conferindo até a próxima migração", () => {
+  const again = matchSitePassword("senha-atual", "senha-atual");
+  assert.equal(again.ok, true);
+  assert.equal(again.legacy, true);
+  const plan = planLegacyPasswordUpgrade("senha-atual");
+  assert.equal(plan.changed, true);
+  if (plan.changed) assert.equal(matchSitePassword("senha-atual", plan.next).ok, true);
 });

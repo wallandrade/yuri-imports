@@ -384,7 +384,10 @@ export default function Checkout() {
 
     try {
       const res = await fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(nonBumpItems.map((item) => item.id).join(","))}`, nonBumpItems.map((item) => item.id));
-      if (!res.ok) return true;
+      if (!res.ok) {
+        toast.error("Não foi possível conferir o estoque agora. Tente de novo.");
+        return false;
+      }
       const data = await res.json() as { products?: Array<{
         id: string;
         name: string;
@@ -413,7 +416,8 @@ export default function Checkout() {
       toast.error(`Removemos itens indisponiveis do carrinho: ${names}.`);
       return false;
     } catch {
-      return true;
+      toast.error("Não foi possível conferir o estoque agora. Tente de novo.");
+      return false;
     }
   }, [items, removeItem]);
 
