@@ -1,6 +1,6 @@
 # Padrões de código — Yuri Import
 
-> **Última atualização:** 2026-11-27
+> **Última atualização:** 2026-11-28
 
 Convenções **observadas no repo** + anti-padrões + **manutenção da memória viva**.
 
@@ -8,6 +8,7 @@ Convenções **observadas no repo** + anti-padrões + **manutenção da memória
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Comprovante da pré-confirmação fora do base64 | `PreconfirmProofView` busca o arquivo com o token e mostra miniatura ou PDF. O card e a aba Pré-confirmações usam o mesmo componente | O desenho do card de envio e a cópia 48h iguais |
 | 2026-11-27 | Card Pré-confirmados fora do `Admin.tsx` | `AdminPreconfirmQueueCard` reusa o desenho da fila de envio (miniatura, linha, selo, caixa de 320 px). O recarregar do card e da aba passa por `preconfirmReload` | `SendQueueCard` e a cópia 48h iguais |
 | 2026-11-26 | Apex `compras-yu.com` na Rota Shopee | O POST desse botão no apex vai direto para `https://yuri-imports-9483v.ondigitalocean.app`. `www.compras-yu.com` continua no rewrite `/api` do mesmo host. Os apex antigos continuam na lista | `connect-src` igual. `PUBLIC_API_URL` igual |
 | 2026-11-24 | `isProductUnavailable` ignora `isSoldOut` | O selo usa `isCatalogSoldOut`. A compra usa `isOrderProductBlocked` | Produto inativo continua fora. Baixa de estoque igual |

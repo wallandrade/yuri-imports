@@ -3,6 +3,8 @@ import { BadgeCheck, CheckCircle, Loader2, Package, Search } from "lucide-react"
 import { toast } from "sonner";
 import { sendCardProductImage, type SendCardCatalogProduct } from "@/lib/send-card-list";
 import { preconfirmPendingPath, shouldRefreshPreconfirmQueue } from "@/lib/preconfirm-queue";
+import { preconfirmProofOpenPath } from "@/lib/preconfirm-proof";
+import { PreconfirmProofView } from "@/components/admin/PreconfirmProofView";
 import { formatCurrency } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -23,6 +25,8 @@ export type PreconfirmQueueItem = {
   total?: string | number | null;
   orderCreatedAt?: string | null;
   products?: PreconfirmQueueProduct[] | null;
+  hasProof?: boolean;
+  proofPath?: string | null;
 };
 
 type PhotoHover = { src: string; name: string; top: number; left: number };
@@ -121,6 +125,7 @@ export function PreconfirmQueueCardView({
   onPhotoOpen,
   onPhotoHover,
   onPhotoHoverEnd,
+  headers,
 }: {
   items: PreconfirmQueueItem[];
   catalog: SendCardCatalogProduct[];
@@ -134,6 +139,7 @@ export function PreconfirmQueueCardView({
   onPhotoOpen: (src: string, name: string) => void;
   onPhotoHover: (hover: PhotoHover) => void;
   onPhotoHoverEnd: () => void;
+  headers: () => Record<string, string>;
 }) {
   return (
     <div
@@ -205,6 +211,11 @@ export function PreconfirmQueueCardView({
                     {formatCurrency(item.total)}
                   </span>
                 </div>
+                {preconfirmProofOpenPath(item) ? (
+                  <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} headers={headers} compact />
+                ) : (
+                  <p className="text-[11px] text-violet-700/70">Sem comprovante</p>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <p className="min-w-0 text-[11px] leading-4 text-violet-700/80">
                     Pré-confirmou {item.confirmedBy || "—"} · {formatWhen(item.confirmedAt)}
@@ -218,7 +229,7 @@ export function PreconfirmQueueCardView({
                         event.stopPropagation();
                         onApprove(item);
                       }}
-                      className="h-7 px-2 rounded-full border border-emerald-600 bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 disabled:opacity-60"
+                      className="min-h-11 px-3 rounded-full border border-emerald-600 bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60"
                     >
                       {busy ? "..." : "Aprovar"}
                     </button>
@@ -230,7 +241,7 @@ export function PreconfirmQueueCardView({
                         event.stopPropagation();
                         onReject(item);
                       }}
-                      className="h-7 px-2 rounded-full border border-red-600 bg-red-600 text-white text-[10px] font-bold hover:bg-red-700 disabled:opacity-60"
+                      className="min-h-11 px-3 rounded-full border border-red-600 bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-60"
                     >
                       {busy ? "..." : "Recusar"}
                     </button>
@@ -352,6 +363,7 @@ export function AdminPreconfirmQueueCard({
       onPhotoOpen={onPhotoOpen}
       onPhotoHover={onPhotoHover}
       onPhotoHoverEnd={onPhotoHoverEnd}
+      headers={headers}
     />
   );
 }

@@ -1,3 +1,5 @@
+import { preconfirmProofPath } from "./payment-proof";
+
 /**
  * Pré-confirmação da vendedora. Não muda o status do pedido e não dispara
  * WhatsApp de pago, baixa, separação nem comissão. Isso só entra no plano
@@ -155,20 +157,37 @@ export type PreconfirmListProduct = {
   image: string | null;
 };
 
-/** O card do painel pede `includeProof=0`. A aba continua recebendo o comprovante. */
+/** O card do painel pede `includeProof=0`. A lista nunca devolve o arquivo. */
 export function preconfirmListIncludesProof(value: unknown): boolean {
   return String(value ?? "").trim() !== "0";
 }
 
-/** Sem o comprovante, a resposta não leva o base64. `hasProof` vem do banco. */
+function proofKindFromStored(stored: string): "image" | "pdf" | null {
+  const value = stored.toLowerCase();
+  if (value.startsWith("data:application/pdf") || value.endsWith("|application/pdf")) return "pdf";
+  if (value.startsWith("data:image/") || /\|image\/(jpeg|png|webp|gif)$/.test(value)) return "image";
+  return null;
+}
+
+/**
+ * A lista só diz se há comprovante e qual rota autenticada abre.
+ * O base64 e a chave do R2 não saem daqui.
+ */
 export function preconfirmListProofFields(
-  includeProof: boolean,
+  _includeProof: boolean,
   proofUrl: string | null | undefined,
   hasProofFlag?: boolean,
-): { hasProof: boolean; proofUrl: string | null } {
-  if (!includeProof) return { hasProof: Boolean(hasProofFlag), proofUrl: null };
-  const url = proofUrl ? String(proofUrl) : null;
-  return { hasProof: Boolean(url), proofUrl: url };
+  orderId?: string,
+): { hasProof: boolean; proofUrl: null; proofKind: "image" | "pdf" | null; proofPath: string | null } {
+  const stored = proofUrl ? String(proofUrl) : "";
+  const hasProof = Boolean(hasProofFlag) || Boolean(stored);
+  if (!hasProof) return { hasProof: false, proofUrl: null, proofKind: null, proofPath: null };
+  return {
+    hasProof: true,
+    proofUrl: null,
+    proofKind: proofKindFromStored(stored),
+    proofPath: orderId ? preconfirmProofPath(orderId) : null,
+  };
 }
 
 /** Miniaturas do card. Só URL http(s) curta. Base64, data: e texto longo ficam de fora. */

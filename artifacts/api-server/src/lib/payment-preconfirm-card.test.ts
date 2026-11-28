@@ -23,12 +23,19 @@ test("card sem comprovante não devolve o base64", () => {
   const blob = `data:image/png;base64,${"A".repeat(2000)}`;
   assert.equal(preconfirmListIncludesProof(undefined), true);
   assert.equal(preconfirmListIncludesProof("0"), false);
-  const hidden = preconfirmListProofFields(false, blob, true);
+  const hidden = preconfirmListProofFields(false, blob, true, "pedido 1");
   assert.equal(hidden.hasProof, true);
   assert.equal(hidden.proofUrl, null);
+  assert.equal(hidden.proofKind, "image");
+  assert.equal(hidden.proofPath, "/api/admin/orders/pedido%201/payment-preconfirm/proof");
   assert.equal(JSON.stringify(hidden).includes("base64"), false);
-  const shown = preconfirmListProofFields(true, blob, true);
-  assert.equal(shown.proofUrl, blob);
+  const shown = preconfirmListProofFields(true, blob, true, "pedido-1");
+  assert.equal(shown.proofUrl, null);
+  assert.equal(shown.proofPath, "/api/admin/orders/pedido-1/payment-preconfirm/proof");
+  assert.equal(JSON.stringify(shown).includes("base64"), false);
+  const empty = preconfirmListProofFields(true, null, false, "pedido-1");
+  assert.equal(empty.hasProof, false);
+  assert.equal(empty.proofPath, null);
 });
 
 test("miniatura ignora JSON inválido e corta URL longa", () => {

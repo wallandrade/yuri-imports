@@ -77,6 +77,9 @@ test("vendedora lê vendas e lucro e só pré-confirma o pagamento", async () =>
   assert.equal(await statusOf("POST", "/admin/orders/pedido-1/payment-preconfirm", "vendedora"), 200);
   assert.equal(await statusOf("PATCH", "/admin/products/10", "admin"), 200);
   assert.equal(sellerStaffMayAccess("POST", "/admin/orders/pedido-1/payment-preconfirm/approve"), false);
+  assert.equal(sellerStaffMayAccess("GET", "/admin/orders/pedido-1/payment-preconfirm/proof"), true);
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/orders/pedido-1/payment-preconfirm/proof"), true);
+  assert.equal(sellerStaffMayAccess("GET", "/admin/orders/pedido-1/payment-preconfirm/approve"), false);
 });
 
 test("pré-confirmar não confirma; aprovar confirma; PIX já pago continua pago", () => {

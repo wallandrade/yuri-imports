@@ -8,6 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Comprovante da pré-confirmação no R2, sem coluna nova | `GET /api/admin/orders/:id/payment-preconfirm/proof`. O objeto fica em `uploads/payment-proofs/` de `clayton-assets`, cifrado. A referência continua em `order_payment_preconfirms.proof_url` | `orders.status` igual. Sem `tenant_id`. A URL pública das fotos de produto igual |
 | 2026-11-28 | Jobs de backup da mídia e do atraso | Scripts em `scripts/src/`. O painel do app `yuri-imports` é que cria o agendamento; o repo não tem spec `.do/` | A API e o dump `db-backup-r2` continuam como estavam. Sem tabela nova |
 | 2026-11-28 | Manifest da loja usa os ícones 192 e 512 | `public/manifest.webmanifest` ligado no `index.html`. `favicon-32.png` tem fundo transparente. O Apple Touch (180) usa o verde `#166534`, sem canto branco | CSP, rewrite da Vercel e a logo do cabeçalho iguais. O `sw.js` continua só notificação |
 | 2026-11-27 | O GET da fila aceita `includeProof=0` | O card não seleciona `proof_url`. A aba, sem o parâmetro, continua com o comprovante | Mesma rota. Sem coluna nova |

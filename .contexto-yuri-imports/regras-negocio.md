@@ -1,6 +1,6 @@
 # Regras de negócio — Yuri Import
 
-> **Última atualização:** 2026-11-27
+> **Última atualização:** 2026-11-28
 
 Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no app/domínio frequentemente **Yury**). Não especula features futuras.
 
@@ -10,7 +10,7 @@ Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no ap
 
 A vendedora grava uma fila (`order_payment_preconfirms`, status `pending_admin`) com quem confirmou, quando, observação e comprovante. O `orders.status` não muda. WhatsApp de pago, comissão, estoque promocional, separação e webhook de pago não rodam nessa hora. O admin principal aprova ou rejeita. PIX nasce `pending`. A aprovação aceita `pending` e `awaiting_payment`, na mesma constante. O UPDATE do pedido usa `WHERE status IN ('pending','awaiting_payment')`. Se o webhook já marcou pago, a aprovação responde 409, fecha a pendência como obsoleta e não dispara cupom, comissão, estoque nem WhatsApp. Cancelado, pago ou concluído não entram. A coluna gerada `pending_order_id` impede duas pendências do mesmo pedido. A migration não dá UPDATE em `orders`.
 
-No painel, só o admin principal vê o card **Pré-confirmados** (violeta), na mesma fileira de Pedidos para Enviar e Envio Shopee. A vendedora não vê o card. A lista é o mesmo `GET /api/admin/orders/payment-preconfirms?status=pending_admin`, com `includeProof=0`: a resposta não traz o comprovante. A aba Pré-confirmações continua pedindo o arquivo. A resposta também traz `orderCreatedAt` e até 4 produtos (`id`, `name`, `image` só se for URL http(s) curta). Aprovar e Recusar usam os POST que já existiam. Recusar pede confirmação. Sucesso, 409 e 404 recarregam o card e a fila da aba Pré-confirmações. Clique no card abre essa aba. Clique na linha abre o pedido. Sem pendência, o card fica com o visto verde, como os outros.
+No painel, só o admin principal vê o card **Pré-confirmados** (violeta), na mesma fileira de Pedidos para Enviar e Envio Shopee. A vendedora não vê o card. A lista é o mesmo `GET /api/admin/orders/payment-preconfirms?status=pending_admin`. A resposta não traz o arquivo: só `hasProof` e `proofPath`. O card e a aba Pré-confirmações abrem o comprovante em `GET /api/admin/orders/:id/payment-preconfirm/proof`, com a sessão do admin. JPG, PNG, WEBP, GIF ou PDF, até 8 MB. O arquivo fica na pré-confirmação, cifrado. A URL pública do R2 não abre. A pré-confirmação não copia isso para `orders.proof_url`. A resposta também traz `orderCreatedAt` e até 4 produtos (`id`, `name`, `image` só se for URL http(s) curta). Aprovar e Recusar usam os POST que já existiam. Recusar pede confirmação. Sucesso, 409 e 404 recarregam o card e a fila da aba Pré-confirmações. Clique no card abre essa aba. Clique na linha abre o pedido. Sem pendência, o card fica com o visto verde, como os outros.
 
 ## Invariante — cópia 48h × etiqueta EnvioEcom (não regressar)
 
@@ -55,6 +55,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Comprovante da pré-confirmação fica privado e aparece na aprovação | A vendedora anexa JPG/PNG/PDF. O admin principal vê e abre na fila, com a sessão. Não marca pago nessa hora | PIX já pago continua pago. Compra de esgotado, senha de baixa, n8n e a cópia 48h iguais. Sem coluna nova |
 | 2026-11-27 | Card Pré-confirmados no painel do admin principal | Fila pendente com foto, cliente, pedido, valor, quem pré-confirmou e quando. Aprovar e Recusar na linha. A vendedora não vê | PIX já pago continua pago. Compra de esgotado, Cell Tech, senha de baixa, n8n, CORS, domínios e a cópia 48h iguais. Sem endpoint novo |
 | 2026-11-27 | Pré-confirmação da vendedora | A fila guarda quem, quando, nota e comprovante. O pedido só vira pago na aprovação do admin principal | PIX já pago continua pago. Compra de esgotado, Cell Tech, anabolizante, senha de baixa e a cópia 48h iguais. Sem n8n e sem WhatsApp novo nessa fila |
 | 2026-11-26 | Loja pública em `www.compras-yu.com` | Senha, afiliado, Reportana, menu e grupos, sem variável de loja, usam esse endereço. Link com host `imports-py.com`, `yuri-imports-py.com` ou `yury-imports.com` abre no domínio da página | Pedido, PIX, comissão e a senha de baixa iguais |

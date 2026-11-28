@@ -960,6 +960,7 @@ import { AdminLayout } from "@/components/layout/AdminLayout";
 import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
+import { preconfirmProofClientError, readFileAsDataUrl } from "@/lib/preconfirm-proof";
 import { navItemByTab, pathForTab, PRIMARY_ONLY_TABS, resolveAdminPath, type TabType } from "@/pages/admin/adminNav";
 import AdminEnvioEcomTrackingPanel from "@/pages/AdminEnvioEcomTrackingPanel";
 import LossBlacklistBoard from "@/components/admin/LossBlacklistBoard";
@@ -11596,7 +11597,9 @@ function OrdersPanel({
   const [imagePreview, setImagePreview] = useState<{ src: string; name: string } | null>(null);
   const [preconfirmOrderId, setPreconfirmOrderId] = useState<string | null>(null);
   const [preconfirmNote, setPreconfirmNote] = useState("");
-  const [preconfirmProof, setPreconfirmProof] = useState("");
+  const preconfirmFileRef = useRef<File | null>(null);
+  const [preconfirmProofName, setPreconfirmProofName] = useState("");
+  const [preconfirmProofPreview, setPreconfirmProofPreview] = useState("");
   const [preconfirmSaving, setPreconfirmSaving] = useState(false);
   const [preconfirmedIds, setPreconfirmedIds] = useState<Record<string, boolean>>({});
   const [trackingUploading, setTrackingUploading] = useState<Record<string, boolean>>({});
@@ -14456,42 +14459,76 @@ function OrdersPanel({
                           placeholder="Observação (opcional)"
                           className="w-full min-h-16 rounded-lg border border-border px-2 py-1 text-sm"
                         />
-                        <input
-                          type="file"
-                          accept="image/*,.pdf"
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            if (!file) return;
-                            if (file.size > 1_400_000) {
-                              toast.error("Comprovante grande demais.");
-                              return;
-                            }
-                            const reader = new FileReader();
-                            reader.onload = () => setPreconfirmProof(String(reader.result || ""));
-                            reader.readAsDataURL(file);
-                          }}
-                        />
+                        <label className="flex min-h-11 w-full cursor-pointer items-center justify-center rounded-lg border border-dashed border-emerald-300 bg-white px-3 py-2 text-center text-sm font-medium text-emerald-900">
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.jpg,.jpeg,.png,.webp,.gif,.pdf"
+                            className="sr-only"
+                            onChange={(event) => {
+                              const file = event.target.files?.[0] || null;
+                              if (preconfirmProofPreview.startsWith("blob:")) URL.revokeObjectURL(preconfirmProofPreview);
+                              if (!file) {
+                                preconfirmFileRef.current = null;
+                                setPreconfirmProofName("");
+                                setPreconfirmProofPreview("");
+                                return;
+                              }
+                              const problem = preconfirmProofClientError(file);
+                              if (problem) {
+                                toast.error(problem);
+                                event.target.value = "";
+                                preconfirmFileRef.current = null;
+                                setPreconfirmProofName("");
+                                setPreconfirmProofPreview("");
+                                return;
+                              }
+                              preconfirmFileRef.current = file;
+                              setPreconfirmProofName(file.name || "Comprovante");
+                              setPreconfirmProofPreview(file.type.startsWith("image/") ? URL.createObjectURL(file) : "");
+                            }}
+                          />
+                          {preconfirmProofName || "Anexar comprovante · JPG, PNG ou PDF"}
+                        </label>
+                        {preconfirmProofName ? (
+                          <p className="truncate text-xs text-emerald-800">{preconfirmProofName}</p>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">Nenhum arquivo selecionado · até 8 MB</p>
+                        )}
+                        {preconfirmProofPreview ? (
+                          <img src={preconfirmProofPreview} alt="Prévia do comprovante" className="max-h-32 w-full rounded-lg border object-contain" />
+                        ) : null}
                         <div className="flex gap-2">
                           <Button
                             type="button"
                             size="sm"
+                            className="min-h-11"
                             disabled={preconfirmSaving}
                             onClick={() => {
                               void (async () => {
                                 setPreconfirmSaving(true);
                                 try {
+                                  const file = preconfirmFileRef.current;
+                                  let proofUrl: string | undefined;
+                                  if (file) {
+                                    const problem = preconfirmProofClientError(file);
+                                    if (problem) { toast.error(problem); return; }
+                                    proofUrl = await readFileAsDataUrl(file);
+                                  }
                                   const res = await fetch(`${BASE}/api/admin/orders/${order.id}/payment-preconfirm`, {
                                     method: "POST",
                                     headers: authHeaders(),
-                                    body: JSON.stringify({ note: preconfirmNote, proofUrl: preconfirmProof || undefined }),
+                                    body: JSON.stringify({ note: preconfirmNote, proofUrl }),
                                   });
                                   const data = await res.json().catch(() => ({})) as { message?: string };
                                   if (!res.ok) { toast.error(data.message || "Não foi possível pré-confirmar."); return; }
-                                  toast.success("Pré-confirmação enviada. Aguardando o admin.");
+                                  toast.success(file ? "Pré-confirmação enviada com o comprovante." : "Pré-confirmação enviada. Aguardando o admin.");
                                   setPreconfirmedIds((prev) => ({ ...prev, [order.id]: true }));
                                   setPreconfirmOrderId(null);
                                   setPreconfirmNote("");
-                                  setPreconfirmProof("");
+                                  if (preconfirmProofPreview.startsWith("blob:")) URL.revokeObjectURL(preconfirmProofPreview);
+                                  preconfirmFileRef.current = null;
+                                  setPreconfirmProofName("");
+                                  setPreconfirmProofPreview("");
                                 } catch {
                                   toast.error("Não foi possível pré-confirmar.");
                                 } finally {
@@ -14503,7 +14540,13 @@ function OrdersPanel({
                             {preconfirmSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
                             Enviar pré-confirmação
                           </Button>
-                          <Button type="button" size="sm" variant="ghost" onClick={() => setPreconfirmOrderId(null)}>Cancelar</Button>
+                          <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={() => {
+                            if (preconfirmProofPreview.startsWith("blob:")) URL.revokeObjectURL(preconfirmProofPreview);
+                            preconfirmFileRef.current = null;
+                            setPreconfirmProofName("");
+                            setPreconfirmProofPreview("");
+                            setPreconfirmOrderId(null);
+                          }}>Cancelar</Button>
                         </div>
                       </div>
                     ) : (
@@ -14513,7 +14556,14 @@ function OrdersPanel({
                         variant="outline"
                         className="gap-1.5 text-green-700 border-green-200 hover:bg-green-50"
                         disabled={Boolean(preconfirmedIds[order.id])}
-                        onClick={() => { setPreconfirmOrderId(order.id); setPreconfirmNote(""); setPreconfirmProof(""); }}
+                        onClick={() => {
+                          if (preconfirmProofPreview.startsWith("blob:")) URL.revokeObjectURL(preconfirmProofPreview);
+                          preconfirmFileRef.current = null;
+                          setPreconfirmProofName("");
+                          setPreconfirmProofPreview("");
+                          setPreconfirmOrderId(order.id);
+                          setPreconfirmNote("");
+                        }}
                       >
                         <CheckCircle className="w-3.5 h-3.5" />
                         {preconfirmedIds[order.id] ? "Pré-confirmação enviada" : "Pré-confirmar pagamento"}
