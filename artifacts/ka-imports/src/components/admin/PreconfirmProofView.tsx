@@ -7,6 +7,8 @@ type LoadedProof = { url: string; kind: "image" | "pdf" };
 
 /**
  * Abre o comprovante com o token do admin. A miniatura não usa URL pública.
+ * PDF vai para outra aba no mesmo toque. O endereço blob não é revogado,
+ * senão a aba fica em branco quando o card sai da tela.
  */
 export function PreconfirmProofView({
   proofPath,
@@ -23,8 +25,9 @@ export function PreconfirmProofView({
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
+    const current = proof;
     return () => {
-      if (proof?.url) URL.revokeObjectURL(proof.url);
+      if (current?.kind === "image") URL.revokeObjectURL(current.url);
     };
   }, [proof]);
 
@@ -33,16 +36,22 @@ export function PreconfirmProofView({
       setOpen(true);
       return;
     }
-    if (proof?.kind === "pdf") return;
+    if (proof?.kind === "pdf") {
+      window.open(proof.url, "_blank");
+      return;
+    }
+    const popup = window.open("about:blank", "_blank");
     setLoading(true);
     setError("");
     try {
       const res = await fetch(`${BASE}${proofPath}`, { headers: headers() });
       if (res.status === 401 || res.status === 403) {
+        popup?.close();
         setError("Sem permissão para ver o comprovante.");
         return;
       }
       if (!res.ok) {
+        popup?.close();
         setError("Não foi possível abrir o comprovante.");
         return;
       }
@@ -51,8 +60,19 @@ export function PreconfirmProofView({
       const kind = mime.startsWith("image/") ? "image" : "pdf";
       const url = URL.createObjectURL(blob);
       setProof({ url, kind });
-      if (kind === "image") setOpen(true);
+      if (kind === "image") {
+        popup?.close();
+        setOpen(true);
+        return;
+      }
+      if (popup && !popup.closed) {
+        popup.location.href = url;
+        try { popup.opener = null; } catch { /* a aba já seguiu sozinha */ }
+        return;
+      }
+      window.open(url, "_blank");
     } catch {
+      popup?.close();
       setError("Não foi possível abrir o comprovante.");
     } finally {
       setLoading(false);
@@ -65,17 +85,6 @@ export function PreconfirmProofView({
       onClick={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >
-      {proof?.kind === "pdf" ? (
-        <a
-          href={proof.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={`flex w-full min-h-11 items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 text-left text-amber-950 ${compact ? "px-2 py-1.5" : "px-3 py-2"}`}
-        >
-          <FileText className="h-4 w-4 shrink-0" />
-          <span className="text-xs font-semibold">Abrir PDF em outra aba</span>
-        </a>
-      ) : (
       <button
         type="button"
         className={`flex w-full items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 text-left text-amber-950 ${compact ? "min-h-11 px-2 py-1.5" : "min-h-11 px-3 py-2"}`}
@@ -87,12 +96,11 @@ export function PreconfirmProofView({
           <img src={proof.url} alt="Comprovante" className="h-10 w-10 shrink-0 rounded-md border border-amber-200 object-cover" />
         ) : null}
         <span className="text-xs font-semibold">
-          {proof ? "Abrir comprovante" : "Ver comprovante"}
+          {proof?.kind === "pdf" ? "Abrir PDF de novo" : "Ver comprovante"}
         </span>
       </button>
-      )}
       {error ? <p className="mt-1 text-xs text-red-700">{error}</p> : null}
-      {open && proof ? (
+      {open && proof?.kind === "image" ? (
         <div
           className="fixed inset-0 z-[80] flex flex-col bg-black/80 p-3"
           onClick={() => setOpen(false)}
