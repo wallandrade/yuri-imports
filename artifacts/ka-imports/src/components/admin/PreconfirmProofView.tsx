@@ -3,36 +3,32 @@ import { FileText, Loader2 } from "lucide-react";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
-function openPdfTab(url: string) {
-  const link = document.createElement("a");
-  link.href = url;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
+type ProofKind = "image" | "pdf";
+type LoadedProof = { url: string; kind: ProofKind };
 
-type LoadedProof = { url: string; kind: "image" | "pdf" };
+type PdfTab = { closed: boolean; location: { href: string }; close: () => void };
 
 /**
- * Abre o comprovante com o token do admin. A miniatura não usa URL pública.
- * Foto fica nesta tela. PDF só abre outra aba depois que o tipo é conhecido.
- * O endereço blob do PDF não é revogado, senão a aba fica em branco.
+ * Abre o comprovante com o token do admin.
+ * PDF: a aba nasce no clique, antes do download, porque o bloqueador barra o que abre depois do await.
+ * Foto: fica nesta tela. O blob do PDF não é revogado.
  */
 export function PreconfirmProofView({
   proofPath,
   headers,
+  proofKind = null,
   compact = false,
 }: {
   proofPath: string;
   headers: () => Record<string, string>;
+  proofKind?: ProofKind | null;
   compact?: boolean;
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [proof, setProof] = useState<LoadedProof | null>(null);
   const [open, setOpen] = useState(false);
+  const [pdfRetry, setPdfRetry] = useState(false);
 
   useEffect(() => {
     const current = proof;
@@ -41,13 +37,14 @@ export function PreconfirmProofView({
     };
   }, [proof]);
 
-  const load = async () => {
+  const load = async (tab: PdfTab | null) => {
     if (proof?.kind === "image") {
       setOpen(true);
       return;
     }
     if (proof?.kind === "pdf") {
-      openPdfTab(proof.url);
+      const again = window.open(proof.url, "_blank") as PdfTab | null;
+      setPdfRetry(!again);
       return;
     }
     setLoading(true);
@@ -55,29 +52,53 @@ export function PreconfirmProofView({
     try {
       const res = await fetch(`${BASE}${proofPath}`, { headers: headers() });
       if (res.status === 401 || res.status === 403) {
+        tab?.close();
         setError("Sem permissão para ver o comprovante.");
         return;
       }
       if (!res.ok) {
+        tab?.close();
         setError("Não foi possível abrir o comprovante.");
         return;
       }
       const blob = await res.blob();
       const mime = String(res.headers.get("content-type") || blob.type || "").toLowerCase();
-      const kind = mime.startsWith("image/") ? "image" : "pdf";
+      const kind: ProofKind = mime.startsWith("image/") ? "image" : "pdf";
       const url = URL.createObjectURL(blob);
       setProof({ url, kind });
       if (kind === "image") {
+        tab?.close();
+        setPdfRetry(false);
         setOpen(true);
         return;
       }
-      openPdfTab(url);
+      if (tab && !tab.closed) {
+        tab.location.href = url;
+        setPdfRetry(false);
+        return;
+      }
+      setPdfRetry(true);
     } catch {
+      tab?.close();
       setError("Não foi possível abrir o comprovante.");
     } finally {
       setLoading(false);
     }
   };
+
+  const onPress = () => {
+    if (proof?.kind === "image") {
+      setOpen(true);
+      return;
+    }
+    const knownPdf = proofKind === "pdf" || proof?.kind === "pdf";
+    const tab = knownPdf ? (window.open(proof?.kind === "pdf" ? proof.url : "about:blank", "_blank") as PdfTab | null) : null;
+    if (knownPdf && !tab) setPdfRetry(true);
+    if (proof?.kind === "pdf") return;
+    void load(tab);
+  };
+
+  const label = pdfRetry ? "Toque de novo para abrir o PDF" : "Ver comprovante";
 
   return (
     <div
@@ -88,16 +109,14 @@ export function PreconfirmProofView({
       <button
         type="button"
         className={`flex w-full items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 text-left text-amber-950 ${compact ? "min-h-11 px-2 py-1.5" : "min-h-11 px-3 py-2"}`}
-        onClick={() => { void load(); }}
+        onClick={onPress}
         disabled={loading}
       >
         {loading ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <FileText className="h-4 w-4 shrink-0" />}
         {proof?.kind === "image" ? (
           <img src={proof.url} alt="Comprovante" className="h-10 w-10 shrink-0 rounded-md border border-amber-200 object-cover" />
         ) : null}
-        <span className="text-xs font-semibold">
-          {proof?.kind === "pdf" ? "Abrir PDF de novo" : "Ver comprovante"}
-        </span>
+        <span className="text-xs font-semibold">{label}</span>
       </button>
       {error ? <p className="mt-1 text-xs text-red-700">{error}</p> : null}
       {open && proof?.kind === "image" ? (

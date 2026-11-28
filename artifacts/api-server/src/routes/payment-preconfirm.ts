@@ -117,7 +117,7 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
       reviewNote: orderPaymentPreconfirmsTable.reviewNote,
       createdAt: orderPaymentPreconfirmsTable.createdAt,
       hasProof: sql<number>`(${orderPaymentPreconfirmsTable.proofUrl} IS NOT NULL)`.as("has_proof"),
-      proofUrl: sql<string | null>`NULL`.as("proof_url"),
+      proofHint: sql<string | null>`CONCAT(LEFT(${orderPaymentPreconfirmsTable.proofUrl}, 40), RIGHT(${orderPaymentPreconfirmsTable.proofUrl}, 40))`.as("proof_hint"),
     };
     const rows = allowed
       ? await db
@@ -152,7 +152,7 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
     res.json({
       items: rows.map((row) => {
         const order = byId.get(row.orderId);
-        const proof = preconfirmListProofFields(includeProof, null, Boolean(Number(row.hasProof)), row.orderId);
+        const proof = preconfirmListProofFields(includeProof, row.proofHint, Boolean(Number(row.hasProof)), row.orderId);
         return {
           id: row.id,
           orderId: row.orderId,

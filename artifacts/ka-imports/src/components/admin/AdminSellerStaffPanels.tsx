@@ -17,6 +17,7 @@ type PreconfirmItem = {
   hasProof?: boolean;
   proofUrl?: string | null;
   proofPath?: string | null;
+  proofKind?: "image" | "pdf" | null;
   reviewNote?: string | null;
   orderNumber?: number | null;
   clientName?: string | null;
@@ -148,7 +149,7 @@ export function AdminPreconfirmPanel({
           <p className="text-sm">Vendedora: {item.confirmedBy} · status do pedido: {item.orderStatus || "—"} · total {item.total || "—"}</p>
           {item.note && <p className="text-sm">Observação: {item.note}</p>}
           {preconfirmProofOpenPath(item) ? (
-            <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} headers={headers} />
+            <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} proofKind={item.proofKind} headers={headers} />
           ) : (
             <p className="text-sm text-muted-foreground">Sem comprovante</p>
           )}

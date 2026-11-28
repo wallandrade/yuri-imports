@@ -36,6 +36,12 @@ test("card sem comprovante não devolve o base64", () => {
   const empty = preconfirmListProofFields(true, null, false, "pedido-1");
   assert.equal(empty.hasProof, false);
   assert.equal(empty.proofPath, null);
+  const full = `${"r2:proofs/pedido/".padEnd(40, "a")}|application/pdf`;
+  const hint = full.slice(0, 40) + full.slice(-40);
+  const pdf = preconfirmListProofFields(false, hint, true, "pedido-1");
+  assert.equal(pdf.proofKind, "pdf");
+  assert.equal(pdf.proofUrl, null);
+  assert.equal(hint.includes("base64"), false);
 });
 
 test("miniatura ignora JSON inválido e corta URL longa", () => {

@@ -27,6 +27,7 @@ export type PreconfirmQueueItem = {
   products?: PreconfirmQueueProduct[] | null;
   hasProof?: boolean;
   proofPath?: string | null;
+  proofKind?: "image" | "pdf" | null;
 };
 
 type PhotoHover = { src: string; name: string; top: number; left: number };
@@ -212,7 +213,7 @@ export function PreconfirmQueueCardView({
                   </span>
                 </div>
                 {preconfirmProofOpenPath(item) ? (
-                  <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} headers={headers} compact />
+                  <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} proofKind={item.proofKind} headers={headers} compact />
                 ) : (
                   <p className="text-[11px] text-violet-700/70">Sem comprovante</p>
                 )}
