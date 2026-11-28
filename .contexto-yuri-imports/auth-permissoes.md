@@ -1,6 +1,6 @@
 # Auth e permissões — Yuri Import
 
-> **Última atualização:** 2026-11-27
+> **Última atualização:** 2026-11-28
 
 RBAC/admin e auth de cliente **como implementados**. Precedência: código > memória.
 
@@ -8,6 +8,7 @@ RBAC/admin e auth de cliente **como implementados**. Precedência: código > mem
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Widgets da vitrine respeitam a senha do site | `useStorefrontWidgetsAllowed` fica falso na tela “Acesso Restrito” e enquanto `site` ainda é desconhecido. Rota isenta e `ka_site_unlocked` continuam liberando na hora | Não é login de admin nem de cliente. `PaymentPasswordGate` segue separado |
 | 2026-11-27 | Card Pré-confirmados só com admin principal | O painel não monta o card para a vendedora. A fila continua em `requirePrimaryAdmin` | Sessão, papel e o bloqueio 403 das rotas de preço, estoque e envio iguais |
 | 2026-11-27 | Papel vendedora no login do admin | Conta própria, PBKDF2, desativar e trocar senha só o admin principal. Ela vê pedidos e o resumo financeiro. Pré-confirma pagamento. Preço, desconto, estoque, produto, cupom, configuração, usuário e envio respondem 403 | Sessão de 12 h, cookie e o admin primário iguais. Senha de baixa não foi aberta. Sem filial |
 | 2026-11-23 | Crédito da Rota Shopee só com acesso global | `POST /api/admin/orders/:id/shopee-wallet-credit` exige `hasGlobalAccess`. O botão some para o admin de vendedor. Avisar o cliente e gravar o ID seguem o escopo do pedido | Sessão, senha de baixa e PIX iguais |
@@ -33,6 +34,13 @@ RBAC/admin e auth de cliente **como implementados**. Precedência: código > mem
 | 2026-08-20 | Portal Motoboy: auth por `MOTOBOY_PORTAL_TOKEN` (query `k` / header `X-Motoboy-Token`); propostas aprovadas só por `requirePrimaryAdmin` | Motoboy sem login admin | Sessões admin/cliente iguais |
 | 2026-08-12 | Admin pode redefinir senha de cliente (`POST /api/admin/customers/:id/set-password`) e ver/copiar a nova senha no painel | Suporte a login do cliente sem recuperar hash | Impersonate e listagem de clientes iguais |
 | 2026-08-11 | Baseline auth | Orientação de escopos | Sem mudança de código |
+
+## Site / payment password gate
+
+- FE: `SitePasswordGate` / `PaymentPasswordGate` — barreira de acesso ao site ou ao link de pagamento, **não** é auth de admin nem de cliente.
+- A senha não sai em `GET /api/is-protected`. Quem libera no horário é o servidor (`decideSiteProtection`).
+- Prova social, promoção relâmpago e o chat de compostos só montam quando `shouldMountStorefrontWidgets` é verdadeiro (rota isenta, sessão `ka_site_unlocked`, ou `GET /api/is-protected` com `site: false`). Na espera e com `site: true` eles ficam desmontados, então o sorteio não grava a visita.
+- Fora da senha do site: `/admin`, `/kyc`, `/motoboy`, `/checkout`, `/pix`, `/success`, `/pagamento`, `/payment-link`, `/redefinir-senha` e `/corrigir-entrega`.
 
 ## Admin
 

@@ -30,6 +30,16 @@ import {
   normalizeShopeeProductUrl,
   parseShopeeRouteMessage,
 } from "../lib/shopee-route-core";
+import {
+  decideSiteProtection,
+  isSiteReleaseEnabled,
+  normalizeSiteReleaseAt,
+  normalizeSiteReleaseMessage,
+  SITE_RELEASE_AT_KEY,
+  SITE_RELEASE_ENABLED_KEY,
+  SITE_RELEASE_KEYS,
+  SITE_RELEASE_MESSAGE_KEY,
+} from "../lib/site-release";
 
 const router: IRouter = Router();
 
@@ -80,6 +90,7 @@ const ALLOWED_KEYS = [
   "motoboy_distance_config",
   MOTOBOY_SLOT_HOURS_KEY,
   "site_password", "payment_password",
+  ...SITE_RELEASE_KEYS,
   // Taxas do gateway permitidas
   "gateway_fee_percent",
   "gateway_fee_fixed",
@@ -304,6 +315,30 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
         }
         storedValue = parsed.value;
       }
+      if (key === SITE_RELEASE_ENABLED_KEY) {
+        storedValue = isSiteReleaseEnabled(value) ? "1" : "0";
+      }
+      if (key === SITE_RELEASE_AT_KEY) {
+        const parsed = normalizeSiteReleaseAt(value);
+        if (!parsed.ok) {
+          res.status(400).json({ error: "INVALID_VALUE", message: parsed.message });
+          return;
+        }
+        storedValue = parsed.value;
+      }
+      if (key === SITE_RELEASE_MESSAGE_KEY) {
+        const parsed = normalizeSiteReleaseMessage(value);
+        if (!parsed.ok) {
+          res.status(400).json({ error: "INVALID_VALUE", message: parsed.message });
+          return;
+        }
+        if (!parsed.value) {
+          await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+          res.json({ ok: true });
+          return;
+        }
+        storedValue = parsed.value;
+      }
       if (key === WHATSAPP_SUPPORT_MENU_SETTING) {
         const parsed = supportMenuSaveError(value);
         if (!parsed.menu) {
@@ -376,11 +411,14 @@ router.post("/verify-password", async (req, res) => {
 router.get("/is-protected", async (_req, res) => {
   try {
     const rows = await db.select().from(siteSettingsTable);
-    const siteProtected = rows.some((r) => r.key === "site_password" && r.value);
-    const paymentProtected = rows.some((r) => r.key === "payment_password" && r.value);
-    res.json({ site: siteProtected, payment: paymentProtected });
+    const settings: Record<string, string> = {};
+    for (const row of rows) settings[row.key] = row.value;
+    const decision = decideSiteProtection(settings, new Date());
+    res.set("Cache-Control", "no-store");
+    res.json(decision);
   } catch {
-    res.json({ site: false, payment: false });
+    res.set("Cache-Control", "no-store");
+    res.json({ site: false, payment: false, release: null });
   }
 });
 

@@ -928,6 +928,14 @@ import { DeliveryCorrectionModal, type DeliveryCorrectionNotice } from "@/compon
 import { AnimatePresence, motion } from "framer-motion";
 import { canSavePromoEnd, isPromoEndScheduleIncomplete, promoEndsAtFromParts, splitPromoEndsAt } from "@/lib/promo-ends-at";
 import { DEFAULT_PHARMA_GREEN, normalizeThemeColor } from "@/lib/store-theme";
+import {
+  SITE_PASSWORD_ACTIVE_LABEL,
+  SITE_PASSWORD_RELEASED_LABEL,
+  SITE_RELEASE_SCHEDULED_LABEL,
+  sitePasswordCardStatus,
+  siteReleaseSaveSteps,
+  siteReleaseScheduleActive,
+} from "@/lib/site-password-status";
 import { formatCurrency, formatDateOnlyBR, sellerListTitle, whatsAppSendUrl, type SavedSellerItem } from "@/lib/utils";
 import { clampLineDiscount, lineNetAmount } from "@/lib/line-discount";
 import { cartLineKey, orderCopyItemName, orderLineNameWithVariants, parseVariantGroups, readEditorVariantGroups, readOrderVariantChoices, toggleVariantOption, variantImageFromSelection, variantSelectionError, type SelectedVariant, type VariantGroup } from "@/lib/product-variants";
@@ -2959,15 +2967,16 @@ export default function Admin() {
     finally { setProductsLoading(false); }
   }, [handleUnauthorized]);
 
-  const fetchSettings = useCallback(async () => {
+  const fetchSettings = useCallback(async (options?: { adminOnly?: boolean }): Promise<boolean> => {
     try {
       const res = await fetch(`${BASE}/api/admin/settings`, { headers: authHeaders() });
-      if (res.status === 401) { handleUnauthorized(); return; }
+      if (res.status === 401) { handleUnauthorized(); return false; }
       if (res.ok) {
         const data = await res.json() as Record<string, string>;
         setSettings(data);
-        return;
+        return true;
       }
+      if (options?.adminOnly) return false;
 
       // Fallback to public endpoint if admin endpoint is temporarily unavailable.
       const publicRes = await fetch(`${BASE}/api/settings`);
@@ -2976,6 +2985,7 @@ export default function Admin() {
         setSettings(data);
       }
     } catch { /* ignore */ }
+    return false;
   }, [handleUnauthorized]);
 
   const fetchBrevoStatus = useCallback(async () => {
@@ -3062,7 +3072,7 @@ export default function Admin() {
     }
   }, [handleUnauthorized]);
 
-  const saveSetting = useCallback(async (key: string, value: string) => {
+  const saveSetting = useCallback(async (key: string, value: string, options?: { quiet?: boolean }): Promise<boolean> => {
     setSettingsLoading((p) => ({ ...p, [key]: true }));
     try {
       const res = await fetch(`${BASE}/api/admin/settings/${key}`, {
@@ -3075,21 +3085,34 @@ export default function Admin() {
         } else {
           toast.error(data.message || data.error || "Erro ao salvar configuração.");
         }
-        return;
+        return false;
       }
       setSettings((p) => ({ ...p, [key]: value }));
-      toast.success("Configuração salva!");
-    } catch { toast.error("Erro ao salvar configuração."); }
+      if (!options?.quiet) toast.success("Configuração salva!");
+      return true;
+    } catch {
+      toast.error("Erro ao salvar configuração.");
+      return false;
+    }
     finally { setSettingsLoading((p) => ({ ...p, [key]: false })); }
   }, []);
 
-  const deleteSetting = useCallback(async (key: string) => {
+  const deleteSetting = useCallback(async (key: string, options?: { quiet?: boolean }): Promise<boolean> => {
     setSettingsLoading((p) => ({ ...p, [key]: true }));
     try {
-      await fetch(`${BASE}/api/admin/settings/${key}`, { method: "DELETE", headers: authHeaders() });
+      const res = await fetch(`${BASE}/api/admin/settings/${key}`, { method: "DELETE", headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({} as { message?: string }));
+        toast.error(data.message || "Erro ao remover.");
+        return false;
+      }
       setSettings((p) => { const n = { ...p }; delete n[key]; return n; });
-      toast.success("Imagem removida.");
-    } catch { toast.error("Erro ao remover."); }
+      if (!options?.quiet) toast.success("Imagem removida.");
+      return true;
+    } catch {
+      toast.error("Erro ao remover.");
+      return false;
+    }
     finally { setSettingsLoading((p) => ({ ...p, [key]: false })); }
   }, []);
 
@@ -5338,6 +5361,7 @@ export default function Admin() {
       onTestOutboundWebhook={testOutboundWebhook}
       onSave={saveSetting}
       onDelete={deleteSetting}
+      onReloadSettings={fetchSettings}
       brevoApiKey={brevoApiKey}
       setBrevoApiKey={setBrevoApiKey}
       brevoConfigured={brevoConfigured}
@@ -20965,7 +20989,7 @@ function ReportanaSettingsCard() {
   );
 }
 
-function ConfiguracoesPanel({ sections, settings, loading, products, productsLoading, clientErrors, clientErrorsLoading, onRefreshClientErrors, onTestOutboundWebhook, onSave, onDelete, brevoApiKey, setBrevoApiKey, brevoConfigured, brevoTesting, onTestBrevoConnection, brevoSenderEmail, setBrevoSenderEmail, brevoSenderName, setBrevoSenderName, brevoResetBaseUrl, setBrevoResetBaseUrl, brevoSenderLoaded, brevoSenderSaving, onSaveBrevoSender }: {
+function ConfiguracoesPanel({ sections, settings, loading, products, productsLoading, clientErrors, clientErrorsLoading, onRefreshClientErrors, onTestOutboundWebhook, onSave, onDelete, onReloadSettings, brevoApiKey, setBrevoApiKey, brevoConfigured, brevoTesting, onTestBrevoConnection, brevoSenderEmail, setBrevoSenderEmail, brevoSenderName, setBrevoSenderName, brevoResetBaseUrl, setBrevoResetBaseUrl, brevoSenderLoaded, brevoSenderSaving, onSaveBrevoSender }: {
   sections?: ConfigSection[];
   settings: Record<string, string>;
   loading: Record<string, boolean>;
@@ -20975,8 +20999,9 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
   clientErrorsLoading: boolean;
   onRefreshClientErrors: () => void;
   onTestOutboundWebhook: (event?: "new_order" | "order_paid" | "order_cancelled") => void;
-  onSave: (key: string, value: string) => void;
-  onDelete: (key: string) => void;
+  onSave: (key: string, value: string, options?: { quiet?: boolean }) => Promise<boolean>;
+  onDelete: (key: string, options?: { quiet?: boolean }) => Promise<boolean>;
+  onReloadSettings: (options?: { adminOnly?: boolean }) => Promise<boolean>;
   brevoApiKey: string;
   setBrevoApiKey: (v: string) => void;
   brevoConfigured: boolean;
@@ -20995,6 +21020,9 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
   const show = (id: ConfigSection) => !sections || sections.includes(id);
   const [sitePw, setSitePw] = useState(settings["site_password"] ?? "");
   const [paymentPw, setPaymentPw] = useState(settings["payment_password"] ?? "");
+  const [siteReleaseEnabled, setSiteReleaseEnabled] = useState(["1", "true", "on", "yes", "enabled"].includes(String(settings["site_release_enabled"] ?? "").trim().toLowerCase()));
+  const [siteReleaseAt, setSiteReleaseAt] = useState(settings["site_release_at"] ?? "");
+  const [siteReleaseMessage, setSiteReleaseMessage] = useState(settings["site_release_message"] ?? "");
   const [outboundUrl, setOutboundUrl] = useState(settings["outbound_webhook_url"] ?? "");
   const [outboundUrlPaid, setOutboundUrlPaid] = useState(settings["outbound_webhook_url_order_paid"] ?? "");
   const [outboundUrlCancelled, setOutboundUrlCancelled] = useState(settings["outbound_webhook_url_order_cancelled"] ?? "");
@@ -21067,6 +21095,81 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
     setPromoCountdownText(settings["promo_countdown_text"] ?? "");
     setLogoScalePercent(parseLogoScalePercent(settings[LOGO_SCALE_SETTING_KEY]));
   }, [settings]);
+
+  const savedSiteReleaseEnabled = settings["site_release_enabled"];
+  const savedSiteReleaseAt = settings["site_release_at"];
+  const savedSiteReleaseMessage = settings["site_release_message"];
+  const sitePasswordSaved = String(settings["site_password"] ?? "").length > 0;
+  const siteReleaseSyncPaused = useRef(false);
+  const siteProtectionRequest = useRef(0);
+  const [siteReleaseRevision, setSiteReleaseRevision] = useState(0);
+  const [siteProtection, setSiteProtection] = useState<{ site?: boolean; release?: unknown } | null>(null);
+
+  const refreshSiteProtection = useCallback(async () => {
+    const requestId = siteProtectionRequest.current + 1;
+    siteProtectionRequest.current = requestId;
+    setSiteProtection(null);
+    try {
+      const res = await fetch(`${BASE}/api/is-protected`, { cache: "no-store" });
+      if (requestId !== siteProtectionRequest.current) return;
+      if (!res.ok) return;
+      const data = await res.json() as { site?: boolean; release?: unknown };
+      if (requestId !== siteProtectionRequest.current) return;
+      setSiteProtection({ site: data.site === true, release: data.release ?? null });
+    } catch {
+      if (requestId !== siteProtectionRequest.current) return;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (siteReleaseSyncPaused.current) return;
+    setSiteReleaseEnabled(["1", "true", "on", "yes", "enabled"].includes(String(savedSiteReleaseEnabled ?? "").trim().toLowerCase()));
+    setSiteReleaseAt(savedSiteReleaseAt ?? "");
+    setSiteReleaseMessage(savedSiteReleaseMessage ?? "");
+  }, [savedSiteReleaseEnabled, savedSiteReleaseAt, savedSiteReleaseMessage, siteReleaseRevision]);
+
+  useEffect(() => {
+    if (siteReleaseSyncPaused.current) return;
+    void refreshSiteProtection();
+  }, [refreshSiteProtection, sitePasswordSaved, savedSiteReleaseEnabled, savedSiteReleaseAt, savedSiteReleaseMessage, siteReleaseRevision]);
+
+  const saveSiteRelease = async () => {
+    if (siteReleaseSyncPaused.current) return;
+    if (siteReleaseEnabled && !siteReleaseAt.trim()) {
+      toast.error("Selecione a data e a hora de Brasília para liberar o site.");
+      return;
+    }
+    siteReleaseSyncPaused.current = true;
+    let saved = false;
+    const enabling = siteReleaseEnabled;
+    const at = siteReleaseAt.trim();
+    const message = siteReleaseMessage.trim();
+    try {
+      for (const step of siteReleaseSaveSteps(enabling)) {
+        const ok = step === "enabled"
+          ? await onSave("site_release_enabled", enabling ? "1" : "0", { quiet: true })
+          : step === "at"
+            ? (at
+              ? await onSave("site_release_at", at, { quiet: true })
+              : await onDelete("site_release_at", { quiet: true }))
+            : (message
+              ? await onSave("site_release_message", message, { quiet: true })
+              : await onDelete("site_release_message", { quiet: true }));
+        if (!ok) return;
+      }
+      const reloaded = await onReloadSettings({ adminOnly: true });
+      if (!reloaded) {
+        toast.error("Não foi possível reler as configurações. O que foi gravado continua na tela.");
+        return;
+      }
+      saved = true;
+      toast.success("Liberação salva.");
+    } finally {
+      siteReleaseSyncPaused.current = false;
+      if (saved) setSiteReleaseRevision((value) => value + 1);
+      else void refreshSiteProtection();
+    }
+  };
 
   const commitLogoScalePercent = useCallback((next: number) => {
     const normalized = Math.min(180, Math.max(60, Math.round(next)));
@@ -21906,9 +22009,70 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                 Salvar
               </Button>
             </div>
-            {settings["site_password"] && (
-              <p className="text-xs text-emerald-600 mt-2 flex items-center gap-1"><CheckCircle className="w-3 h-3" />Proteção ativa</p>
+            {sitePasswordCardStatus(sitePasswordSaved, siteProtection) === "active" && (
+              <p className="text-xs text-emerald-600 mt-2 flex items-center gap-1"><CheckCircle className="w-3 h-3" />{SITE_PASSWORD_ACTIVE_LABEL}</p>
             )}
+            {sitePasswordCardStatus(sitePasswordSaved, siteProtection) === "released" && (
+              <p className="text-xs text-amber-700 mt-2">{SITE_PASSWORD_RELEASED_LABEL}</p>
+            )}
+
+            <div className="mt-4 space-y-3 border-t border-border/60 pt-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold">Liberar site automaticamente</p>
+                  <p className="text-xs text-muted-foreground">Na data marcada, a loja abre sozinha. A senha continua salva para quem entrar antes. Desligado, nada muda.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={siteReleaseEnabled}
+                  aria-label="Liberar site automaticamente"
+                  onClick={() => setSiteReleaseEnabled((value) => !value)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${siteReleaseEnabled ? "bg-primary" : "bg-muted"}`}
+                >
+                  <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${siteReleaseEnabled ? "translate-x-5" : ""}`} />
+                </button>
+              </div>
+
+              <div>
+                <label htmlFor="site-release-at" className="mb-1 block text-xs font-medium">Liberar em</label>
+                <input
+                  id="site-release-at"
+                  type="datetime-local"
+                  value={siteReleaseAt}
+                  onChange={(e) => setSiteReleaseAt(e.target.value)}
+                  className="h-10 w-full rounded-xl border-2 border-border px-3 text-sm outline-none focus:border-primary"
+                />
+                <p className="mt-1 text-xs text-muted-foreground">Horário de Brasília.</p>
+              </div>
+
+              <div>
+                <label htmlFor="site-release-message" className="mb-1 block text-xs font-medium">Mensagem da contagem</label>
+                <input
+                  id="site-release-message"
+                  type="text"
+                  maxLength={80}
+                  value={siteReleaseMessage}
+                  onChange={(e) => setSiteReleaseMessage(e.target.value)}
+                  placeholder="Promoção começa em"
+                  className="h-10 w-full rounded-xl border-2 border-border px-3 text-sm outline-none focus:border-primary"
+                />
+              </div>
+
+              <Button
+                size="sm"
+                onClick={() => { void saveSiteRelease(); }}
+                disabled={!!loading["site_release_enabled"] || !!loading["site_release_at"] || !!loading["site_release_message"]}
+              >
+                {(loading["site_release_enabled"] || loading["site_release_at"] || loading["site_release_message"])
+                  ? <Loader2 className="w-4 h-4 animate-spin" />
+                  : "Salvar liberação"}
+              </Button>
+
+              {siteReleaseScheduleActive(siteProtection) && (
+                <p className="text-xs text-emerald-600 flex items-center gap-1"><CheckCircle className="w-3 h-3" />{SITE_RELEASE_SCHEDULED_LABEL}</p>
+              )}
+            </div>
           </div>
           {/* Payment password */}
           <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-sm">

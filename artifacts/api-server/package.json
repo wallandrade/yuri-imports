@@ -15,6 +15,7 @@
     "test:motoboy-distance": "node --test --import tsx ./src/lib/motoboy-distance.test.ts ./src/lib/motoboy-geocode.test.ts ./src/lib/motoboy-route.test.ts",
     "test:motoboy-slots": "node --test --import tsx ./src/lib/motoboy-slot-time.test.ts ./src/lib/motoboy-slot-window.test.ts",
     "test:security": "node --test --import tsx ./src/lib/admin-password.test.ts ./src/lib/admin-session-token.test.ts ./src/lib/checkout-token-secret.test.ts ./src/lib/checkout-write-guard.test.ts ./src/lib/inventory-exit-access.test.ts ./src/lib/password-reset.test.ts ./src/lib/freight-data-error.test.ts",
+    "test:site-release": "node --test --import tsx ./src/lib/site-release.test.ts",
     "test:shopee-route": "node --test --import tsx ./src/lib/shopee-route-core.test.ts ./src/lib/shopee-route-support.test.ts ./src/lib/shopee-route-send.test.ts"
   },
   "dependencies": {

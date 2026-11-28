@@ -28,7 +28,7 @@ type Props = {
   settings: Record<string, string>;
   loading: Record<string, boolean>;
   products: ProductOption[];
-  onSave: (key: string, value: string) => void | Promise<void>;
+  onSave: (key: string, value: string) => void | Promise<unknown>;
 };
 
 export function CheckoutInsuranceCard({ settings, loading, products, onSave }: Props) {

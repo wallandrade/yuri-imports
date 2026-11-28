@@ -8,6 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Senha do site com liberação por data | `lib/site-release.ts` decide `GET /api/is-protected`. Chaves `site_release_*` em `site_settings`, fora de `PUBLIC_KEYS`. Sem ALTER | Pedido, PIX e a senha de baixa iguais. Sem `tenant_id` |
 | 2026-11-28 | Jobs de backup da mídia e do atraso | Scripts em `scripts/src/`. O painel do app `yuri-imports` é que cria o agendamento; o repo não tem spec `.do/` | A API e o dump `db-backup-r2` continuam como estavam. Sem tabela nova |
 | 2026-11-28 | Manifest da loja usa os ícones 192 e 512 | `public/manifest.webmanifest` ligado no `index.html`. `favicon-32.png` tem fundo transparente. O Apple Touch (180) usa o verde `#166534`, sem canto branco | CSP, rewrite da Vercel e a logo do cabeçalho iguais. O `sw.js` continua só notificação |
 | 2026-11-27 | O GET da fila aceita `includeProof=0` | O card não seleciona `proof_url`. A aba, sem o parâmetro, continua com o comprovante | Mesma rota. Sem coluna nova |
@@ -96,9 +97,9 @@ Workspace: `pnpm-workspace.yaml` (`artifacts/*`, `lib/*`, `scripts`).
 
 ## Stack (evidência)
 
-- **FE:** React 19.1, Vite 7, Tailwind 4, Wouter, Zustand, TanStack Query, Framer Motion — `artifacts/ka-imports/package.json`, catalog no `pnpm-workspace.yaml`.
+- **FE:** React 19.1, Vite 7, Tailwind 4, Wouter, Zustand, TanStack Query, Framer Motion — `artifacts/ka-imports/package.json`, catalog no `pnpm-workspace.yaml`. `SitePasswordGate` bloqueia a vitrine. Prova social, relâmpago e o chat de compostos são filhos do gate e só montam com `shouldMountStorefrontWidgets`.
 - **Admin:** rotas Wouter `/admin`, `/admin/:group` e `/admin/:group/:item` renderizam `pages/Admin.tsx`. O mapa (grupo, slug, aba, `primaryOnly`) está em `pages/admin/adminNav.ts`. O menu visual é `components/admin/AdminGroupedNav.tsx` (linha de grupos e linha das telas do grupo aberto; no celular as linhas rolam para o lado). Em qualquer tela ele fica abaixo dos cards do painel, depois de Produtos mais vendidos. Os atalhos PIX, KYC, Tickets e Reenvios continuam só no Início. Não voltar o menu lateral nem a gaveta. Não subir o menu para cima dos cards. Não esconder o painel fora de Início e Pedidos. `/admin` cai em Pedidos (`/admin/vendas/pedidos`). `/admin/fornecedores` vai para `/admin/catalogo/fornecedores`.
-- **BE:** Express `^5` — `artifacts/api-server/package.json`; entry `src/index.ts`, app `src/app.ts`, rotas `src/routes/`.
+- **BE:** Express `^5` — `artifacts/api-server/package.json`; entry `src/index.ts`, app `src/app.ts`, rotas `src/routes/`. A senha do site é decidida em `lib/site-release.ts` e lida em `GET /api/is-protected` (`routes/settings.ts`).
 - **DB:** **MySQL** — `drizzle.config.ts` (`dialect: "mysql"`), `lib/db/src/index.ts` (`drizzle-orm/mysql2`), schemas com `mysqlTable`.
 - **Validação:** Zod (incl. `zod/v4` em schemas DB); muita validação manual nas rotas.
 - **Codegen:** Orval a partir de `lib/api-spec/openapi.yaml`.
