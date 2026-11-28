@@ -1,12 +1,12 @@
 import { Router, type IRouter } from "express";
 import { db, productsTable, siteSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
+import { replacePlaintextGatePassword, upgradeLegacyGatePasswords } from "../lib/site-password-migrate";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
 import { passwordLimiterFor } from "../lib/site-password-attempts";
 import { resolveClientIp } from "../lib/client-ip";
-import { upgradeLegacyGatePasswords } from "../lib/site-password-migrate";
 import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
 import { getR2MissingConfig, isR2Configured, uploadSiteSettingImageToR2 } from "../lib/r2";
@@ -459,14 +459,29 @@ router.post("/verify-password", async (req, res) => {
       res.json({ ok: false, protected: true });
       return;
     }
-    limiter.succeed(ip);
-    const storedForCookie = match.legacy ? hashSitePassword(password) : stored;
+    let storedForCookie = stored;
     if (match.legacy) {
-      await db
-        .insert(siteSettingsTable)
-        .values({ key, value: storedForCookie, updatedAt: new Date() })
-        .onDuplicateKeyUpdate({ set: { value: storedForCookie, updatedAt: new Date() } });
+      const next = hashSitePassword(password);
+      const wrote = await replacePlaintextGatePassword(key, stored, next);
+      if (wrote) {
+        storedForCookie = next;
+      } else {
+        const [fresh] = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+        const again = matchSitePassword(password, fresh?.value);
+        if (!again.ok || !fresh?.value) {
+          const failure = limiter.fail(ip, Date.now());
+          if (failure.blocked) {
+            res.setHeader("Retry-After", String(failure.retryAfterSec));
+            res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
+            return;
+          }
+          res.json({ ok: false, protected: true });
+          return;
+        }
+        storedForCookie = fresh.value;
+      }
     }
+    limiter.succeed(ip);
     if (!setSiteAccessCookie(res, kind, passwordFingerprint(storedForCookie))) {
       res.status(503).json({ ok: false, error: "SITE_ACCESS_UNAVAILABLE" });
       return;

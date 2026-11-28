@@ -1,5 +1,5 @@
 import { getCheckoutSecurityHeaders } from "@/lib/checkout-security";
-import { catalogGrantCacheHit, normalizeGrantIds, type CatalogGrantCache } from "@/lib/catalog-grant-cache";
+import { catalogGrantCacheHit, normalizeGrantIds, takeSharedGrant, type CatalogGrantCache } from "@/lib/catalog-grant-cache";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -26,27 +26,11 @@ async function requestGrant(ids: string[]): Promise<string | null> {
   return grant;
 }
 
-/** Um POST por conjunto de ids, mesmo com várias leituras ao mesmo tempo. */
+/** Um POST por conjunto de ids. Quem espera recebe o token desse POST, não o cache. */
 async function obtainGrant(ids: string[]): Promise<string | null> {
   const hit = catalogGrantCacheHit(grantCache, ids, Date.now());
   if (hit) return hit;
-  const key = ids.join(",");
-  const existing = inflight.get(key);
-  if (existing) {
-    await existing;
-    return catalogGrantCacheHit(grantCache, ids, Date.now());
-  }
-  for (const [otherKey, other] of inflight) {
-    const otherIds = otherKey.split(",");
-    if (!ids.every((id) => otherIds.includes(id))) continue;
-    await other;
-    return catalogGrantCacheHit(grantCache, ids, Date.now());
-  }
-  const pending = requestGrant(ids).finally(() => {
-    if (inflight.get(key) === pending) inflight.delete(key);
-  });
-  inflight.set(key, pending);
-  return pending;
+  return takeSharedGrant(inflight, ids, () => requestGrant(ids));
 }
 
 /** Pede um token só destes ids e lê o catálogo com ele. O checkout não usa a senha do site. */
