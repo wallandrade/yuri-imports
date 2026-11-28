@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { shouldRefreshPreconfirmQueue } from "@/lib/preconfirm-queue";
+import { preconfirmProofOpenPath } from "@/lib/preconfirm-proof";
+import { PreconfirmProofView } from "@/components/admin/PreconfirmProofView";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -14,6 +16,8 @@ type PreconfirmItem = {
   note?: string | null;
   hasProof?: boolean;
   proofUrl?: string | null;
+  proofPath?: string | null;
+  proofKind?: "image" | "pdf" | null;
   reviewNote?: string | null;
   orderNumber?: number | null;
   clientName?: string | null;
@@ -144,16 +148,16 @@ export function AdminPreconfirmPanel({
           </div>
           <p className="text-sm">Vendedora: {item.confirmedBy} · status do pedido: {item.orderStatus || "—"} · total {item.total || "—"}</p>
           {item.note && <p className="text-sm">Observação: {item.note}</p>}
-          {item.proofUrl && (
-            item.proofUrl.startsWith("data:image")
-              ? <img src={item.proofUrl} alt="Comprovante" className="max-h-40 rounded-lg border" />
-              : <a className="text-sm text-primary underline" href={item.proofUrl} target="_blank" rel="noreferrer">Abrir comprovante</a>
+          {preconfirmProofOpenPath(item) ? (
+            <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} proofKind={item.proofKind} headers={headers} />
+          ) : (
+            <p className="text-sm text-muted-foreground">Sem comprovante</p>
           )}
           <div className="flex gap-2">
-            <Button size="sm" disabled={busy === item.orderId} onClick={() => void review(item.orderId, "approve")}>
+            <Button size="sm" className="min-h-11" disabled={busy === item.orderId} onClick={() => void review(item.orderId, "approve")}>
               Aprovar
             </Button>
-            <Button size="sm" variant="outline" disabled={busy === item.orderId} onClick={() => void review(item.orderId, "reject")}>
+            <Button size="sm" variant="outline" className="min-h-11" disabled={busy === item.orderId} onClick={() => void review(item.orderId, "reject")}>
               Rejeitar
             </Button>
           </div>

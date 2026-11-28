@@ -8,6 +8,7 @@ Convenções **observadas no repo** + anti-padrões + **manutenção da memória
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Comprovante da pré-confirmação fora do base64 | `PreconfirmProofView` busca o arquivo com o token e mostra miniatura ou PDF. O card e a aba Pré-confirmações usam o mesmo componente | O desenho do card de envio e a cópia 48h iguais |
 | 2026-11-28 | Sair do checkout não reaproveita a decisão aberta | `effectiveSiteProtected` só aceita a resposta da rota atual. Na espera, os widgets continuam desmontados | Checkout, admin, KYC e pagamento continuam isentos |
 | 2026-11-28 | Anti-padrão: salvar a liberação do site em paralelo, ou montar widget irmão do gate | Desligar grava o interruptor primeiro. Ligar grava a data e a mensagem antes. O toggle não reidrata quando outra chave muda. Prova social, relâmpago e o chat ficam dentro do `SitePasswordGate` | Checkout, admin, KYC, PIX, motoboy, redefinir senha e corrigir entrega continuam isentos |
 | 2026-11-27 | Card Pré-confirmados fora do `Admin.tsx` | `AdminPreconfirmQueueCard` reusa o desenho da fila de envio (miniatura, linha, selo, caixa de 320 px). O recarregar do card e da aba passa por `preconfirmReload` | `SendQueueCard` e a cópia 48h iguais |

@@ -1,4 +1,4 @@
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import crypto from "crypto";
 
 const R2_ACCOUNT_ID_RAW = String(process.env.CLOUDFLARE_R2_ACCOUNT_ID || "").trim();
@@ -208,4 +208,47 @@ export async function uploadSiteSettingImageToR2(input: { dataUrl: string; setti
   }));
 
   return `${R2_PUBLIC_BASE_URL}/${objectKey}`;
+}
+
+const PRIVATE_PROOF_PREFIX = "uploads/payment-proofs/";
+
+function isPrivateProofKey(key: string): boolean {
+  return key.startsWith(PRIVATE_PROOF_PREFIX) && !key.includes("..");
+}
+
+function isMissingR2Object(err: unknown): boolean {
+  const record = err as { name?: string; Code?: string; code?: string; $metadata?: { httpStatusCode?: number } };
+  const name = String(record?.name || record?.Code || record?.code || "");
+  return name === "NoSuchKey" || name === "NotFound" || record?.$metadata?.httpStatusCode === 404;
+}
+
+/** Objeto cifrado do comprovante. Não devolve URL pública. */
+export async function putR2ObjectPrivate(key: string, body: Buffer): Promise<void> {
+  if (!isPrivateProofKey(key)) throw new Error("INVALID_PROOF_KEY");
+  const client = getR2Client();
+  await client.send(new PutObjectCommand({
+    Bucket: R2_BUCKET_NAME,
+    Key: key,
+    Body: body,
+    ContentType: "application/octet-stream",
+    CacheControl: "private, no-store",
+    ContentDisposition: "attachment",
+  }));
+}
+
+/** Lê o objeto cifrado pela API. A URL pública do bucket não entra aqui. */
+export async function getR2ObjectPrivate(key: string): Promise<Buffer | null> {
+  if (!isPrivateProofKey(key)) return null;
+  const client = getR2Client();
+  try {
+    const got = await client.send(new GetObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: key,
+    }));
+    const bytes = await got.Body?.transformToByteArray();
+    return bytes ? Buffer.from(bytes) : null;
+  } catch (err) {
+    if (isMissingR2Object(err)) return null;
+    throw err;
+  }
 }
