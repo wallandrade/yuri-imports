@@ -5,8 +5,8 @@ import { replacePlaintextGatePassword, upgradeLegacyGatePasswords } from "../lib
 import { requirePrimaryAdmin } from "./admin-auth";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
-import { passwordLimiterFor } from "../lib/site-password-attempts";
-import { resolveClientIp } from "../lib/client-ip";
+import { passwordAttemptLimiter } from "../lib/site-password-attempts";
+import { clientIpEnforceEnabled, selectRateLimitClient } from "../lib/client-ip";
 import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
 import { getR2MissingConfig, isR2Configured, uploadSiteSettingImageToR2 } from "../lib/r2";
@@ -428,11 +428,13 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
   }
 });
 
-function clientIp(req: { get(name: string): string | undefined }): string {
-  return resolveClientIp({
+function rateClient(req: { get(name: string): string | undefined; ip?: string }) {
+  return selectRateLimitClient({
     get: (name) => req.get(name),
+    reqIp: req.ip,
     secret: process.env.STOREFRONT_PROXY_SECRET,
-  }).ip;
+    enforce: clientIpEnforceEnabled(),
+  });
 }
 
 /** POST /api/verify-password — public endpoint to verify site or payment password */
@@ -443,8 +445,9 @@ router.post("/verify-password", async (req, res) => {
     await upgradeLegacyGatePasswords();
     const kind = type === "payment" ? "payment" : "site";
     const key = kind === "payment" ? "payment_password" : "site_password";
-    const ip = clientIp(req);
-    const limiter = passwordLimiterFor(ip);
+    const who = rateClient(req);
+    const ip = who.limitIp;
+    const limiter = passwordAttemptLimiter(ip, who.enforce);
     const row = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
     const stored = row[0]?.value;
     if (!stored) { res.json({ ok: true, protected: false }); return; }
@@ -466,6 +469,7 @@ router.post("/verify-password", async (req, res) => {
       if (wrote) {
         storedForCookie = next;
       } else {
+        console.warn("[site-password] texto puro permanece; conversão não gravou", { key });
         const [fresh] = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
         const again = matchSitePassword(password, fresh?.value);
         if (!again.ok || !fresh?.value) {

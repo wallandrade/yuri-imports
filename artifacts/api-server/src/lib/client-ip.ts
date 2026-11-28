@@ -31,6 +31,24 @@ export const STOREFRONT_PROXY_SECRET_MIN = 32;
 export const UNVERIFIED_CLIENT_KEY = "direct-unverified";
 export const UNVERIFIED_RATE_MAX = 5;
 
+/** Ligado só depois que o log mostrar source=vercel com hashes distintos. Padrão: desligado. */
+export function clientIpEnforceEnabled(raw = process.env.CLIENT_IP_ENFORCE): boolean {
+  return String(raw ?? "").trim().toLowerCase() === "true";
+}
+
+/** Teto do balde sem prova. Não é cortado pelo teto da rota, para poder subir. */
+export function unverifiedRateMax(raw = process.env.RL_UNVERIFIED_MAX): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return UNVERIFIED_RATE_MAX;
+  return Math.floor(parsed);
+}
+
+/** O mesmo critério da main: o primeiro item de x-forwarded-for. */
+export function mainClientIp(forwardedFor: string | undefined, reqIp?: string | null): string {
+  const first = String(forwardedFor ?? "").split(",")[0]?.trim();
+  return first || String(reqIp ?? "").trim() || "unknown";
+}
+
 const IPV4 = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 export type ClientIpSource = "vercel" | "unverified";
@@ -92,10 +110,40 @@ export function resolveClientIp(input: ClientIpLookup): ClientIpDecision {
   return { ip: visitor, source: "vercel" };
 }
 
-/** Teto menor quando o cliente não passou pela Vercel. O visitante confirmado fica na regra da rota. */
-export function limitForSource(rule: RateLimitRule, source: ClientIpSource): RateLimitRule {
+export type RateLimitClient = {
+  limitIp: string;
+  enforce: boolean;
+  observed: ClientIpDecision;
+};
+
+/**
+ * O log sempre usa `observed` (a regra nova).
+ * Com CLIENT_IP_ENFORCE desligado, o balde usa o primeiro IP de x-forwarded-for e o teto da rota.
+ * Ligado, o balde usa a regra nova, e o unverified fica em RL_UNVERIFIED_MAX.
+ */
+export function selectRateLimitClient(input: ClientIpLookup & {
+  reqIp?: string | null;
+  enforce: boolean;
+}): RateLimitClient {
+  const observed = resolveClientIp(input);
+  if (!input.enforce) {
+    return {
+      limitIp: mainClientIp(input.get("x-forwarded-for"), input.reqIp),
+      enforce: false,
+      observed,
+    };
+  }
+  return { limitIp: observed.ip, enforce: true, observed };
+}
+
+/** Teto do unverified. Não usa Math.min com o teto da rota. */
+export function limitForSource(
+  rule: RateLimitRule,
+  source: ClientIpSource,
+  unverifiedMax = unverifiedRateMax(),
+): RateLimitRule {
   if (source !== "unverified") return rule;
-  return { windowMs: rule.windowMs, max: Math.min(rule.max, UNVERIFIED_RATE_MAX) };
+  return { windowMs: rule.windowMs, max: unverifiedMax };
 }
 
 /** HMAC truncado. O log não leva o IP. Sem segredo de 32 caracteres, não há hash. */

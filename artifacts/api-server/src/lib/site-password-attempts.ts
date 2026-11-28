@@ -91,3 +91,9 @@ export const unverifiedPasswordLimiter = createPasswordAttemptLimiter({
 export function passwordLimiterFor(ip: string): PasswordAttemptLimiter {
   return ip === UNVERIFIED_CLIENT_KEY ? unverifiedPasswordLimiter : verifyPasswordLimiter;
 }
+
+/** No modo observação o limite de senha usa o IP da main, com o teto de hoje. */
+export function passwordAttemptLimiter(limitIp: string, enforce: boolean): PasswordAttemptLimiter {
+  if (!enforce) return verifyPasswordLimiter;
+  return passwordLimiterFor(limitIp);
+}

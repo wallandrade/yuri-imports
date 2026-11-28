@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   UNVERIFIED_CLIENT_KEY,
-  UNVERIFIED_RATE_MAX,
   clientIpLogFields,
   limitForSource,
   resolveClientIp,
+  selectRateLimitClient,
   shouldSampleClientIp,
 } from "./client-ip";
 
@@ -93,12 +93,75 @@ test("segredo curto ou ausente não autentica a Vercel", () => {
   assert.equal(lookup({ "x-storefront-proxy-secret": SECRET }).ip, UNVERIFIED_CLIENT_KEY);
 });
 
-test("o balde sem prova tem teto menor que o do visitante", () => {
+test("o teto unverified é o da env e pode passar do teto da rota", () => {
   const visitor = { windowMs: 600_000, max: 40 };
-  assert.deepEqual(limitForSource(visitor, "vercel"), visitor);
-  assert.deepEqual(limitForSource(visitor, "unverified"), { windowMs: 600_000, max: UNVERIFIED_RATE_MAX });
-  assert.equal(UNVERIFIED_RATE_MAX < 40, true);
-  assert.deepEqual(limitForSource({ windowMs: 600_000, max: 3 }, "unverified").max, 3);
+  assert.deepEqual(limitForSource(visitor, "vercel", 5), visitor);
+  assert.equal(limitForSource(visitor, "unverified", 5).max, 5);
+  assert.equal(limitForSource(visitor, "unverified", 80).max, 80);
+  assert.equal(limitForSource(visitor, "unverified").max, 5);
+});
+
+test("modo off limita pelo primeiro IP e o log continua na regra nova", () => {
+  const selected = selectRateLimitClient({
+    get: (name) => {
+      if (name === "x-storefront-proxy-secret") return SECRET;
+      if (name === "x-real-ip") return "203.0.113.8";
+      if (name === "x-forwarded-for") return "198.51.100.1, 203.0.113.8";
+      return undefined;
+    },
+    secret: SECRET,
+    enforce: false,
+  });
+  assert.equal(selected.limitIp, "198.51.100.1");
+  assert.equal(selected.observed.source, "vercel");
+  assert.equal(selected.observed.ip, "203.0.113.8");
+  const log = clientIpLogFields(selected.observed.ip, selected.observed.source, SECRET);
+  assert.equal(log.source, "vercel");
+  assert.equal(JSON.stringify(log).includes("203.0.113"), false);
+});
+
+test("modo off usa o primeiro IP da main e 50 clientes não estouram o teto", () => {
+  const buckets = new Map<string, number>();
+  let blocked = 0;
+  for (let index = 1; index <= 50; index += 1) {
+    const selected = selectRateLimitClient({
+      get: (name) => name === "x-forwarded-for" ? `203.0.113.${index}, 76.76.21.21` : undefined,
+      reqIp: "100.127.0.1",
+      secret: SECRET,
+      enforce: false,
+    });
+    assert.equal(selected.limitIp, `203.0.113.${index}`);
+    assert.equal(selected.enforce, false);
+    const next = (buckets.get(selected.limitIp) ?? 0) + 1;
+    buckets.set(selected.limitIp, next);
+    if (next > 40) blocked += 1;
+  }
+  assert.equal(buckets.size, 50);
+  assert.equal(blocked, 0);
+});
+
+test("modo on: o sexto unverified leva 429 e o modo off não aplica o teto 5", () => {
+  function run(enforce: boolean) {
+    const buckets = new Map<string, number>();
+    let blocked = 0;
+    for (let index = 1; index <= 6; index += 1) {
+      const selected = selectRateLimitClient({
+        get: (name) => name === "x-forwarded-for" ? `198.51.100.${index}` : undefined,
+        reqIp: "100.127.0.1",
+        secret: SECRET,
+        enforce,
+      });
+      const max = enforce
+        ? limitForSource({ windowMs: 1, max: 40 }, selected.observed.source, 5).max
+        : 40;
+      const next = (buckets.get(selected.limitIp) ?? 0) + 1;
+      buckets.set(selected.limitIp, next);
+      if (next > max) blocked += 1;
+    }
+    return { blocked, keys: buckets.size };
+  }
+  assert.deepEqual(run(true), { blocked: 1, keys: 1 });
+  assert.deepEqual(run(false), { blocked: 0, keys: 6 });
 });
 
 test("o log leva o source e um HMAC truncado, sem o IP", () => {

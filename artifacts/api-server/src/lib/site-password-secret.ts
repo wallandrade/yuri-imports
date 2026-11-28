@@ -12,8 +12,21 @@ export function markPlaintextPasswordsRejected(): void {
   plaintextRejected = true;
 }
 
-export function resetPlaintextPasswordsRejectedForTests(): void {
+export function clearPlaintextPasswordsRejected(): void {
   plaintextRejected = false;
+}
+
+/** Só recusa texto puro se esta passagem converteu e gravou. Falha de gravação volta a aceitar. */
+export function plaintextRejectionDecision(
+  sawPlaintext: boolean,
+  writeSucceeded: boolean,
+): "reject" | "allow" | "unchanged" {
+  if (!sawPlaintext) return "unchanged";
+  return writeSucceeded ? "reject" : "allow";
+}
+
+export function resetPlaintextPasswordsRejectedForTests(): void {
+  clearPlaintextPasswordsRejected();
 }
 const SCRYPT_PREFIX = "scrypt";
 const SCRYPT_KEYLEN = 32;

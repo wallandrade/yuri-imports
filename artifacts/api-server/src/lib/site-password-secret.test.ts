@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hashSitePassword, markPlaintextPasswordsRejected, matchSitePassword, planLegacyPasswordUpgrade, resetPlaintextPasswordsRejectedForTests, sitePasswordIsHashed, sitePasswordSaveError } from "./site-password-secret";
+import { hashSitePassword, markPlaintextPasswordsRejected, matchSitePassword, planLegacyPasswordUpgrade, plaintextRejectionDecision, resetPlaintextPasswordsRejectedForTests, sitePasswordIsHashed, sitePasswordSaveError } from "./site-password-secret";
 
 test("senha legada em texto puro confere e pede regravação, sem devolver o valor", () => {
   const legacy = matchSitePassword("segredo", "segredo");
@@ -36,6 +36,14 @@ test("senha nova curta é recusada e a atual mais curta ainda confere até a mig
   assert.equal(planLegacyPasswordUpgrade(hashSitePassword("ja-hash")).changed, false);
   assert.equal(matchSitePassword("abc", "abc").ok, true);
   assert.equal(matchSitePassword("abc", "abc", { rejectPlaintext: true }).ok, false);
+});
+
+test("texto puro só é recusado se a passagem gravou", () => {
+  assert.equal(plaintextRejectionDecision(false, true), "unchanged");
+  assert.equal(plaintextRejectionDecision(true, true), "reject");
+  assert.equal(plaintextRejectionDecision(true, false), "allow");
+  resetPlaintextPasswordsRejectedForTests();
+  assert.equal(matchSitePassword("ainda-pura", "ainda-pura").ok, true);
 });
 
 test("depois da conversão o texto puro deixa de entrar e o hash continua valendo", () => {

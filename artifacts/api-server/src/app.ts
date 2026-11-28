@@ -8,8 +8,8 @@ import { adminSessionTokenIsActive } from "./routes/admin-auth";
 import { customerSessionTokenIsActive } from "./middlewares/customer-auth";
 import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout-token-secret";
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
-import { VERIFY_PASSWORD_PATH, passwordLimiterFor } from "./lib/site-password-attempts";
-import { clientIpLogFields, limitForSource, resolveClientIp, shouldSampleClientIp } from "./lib/client-ip";
+import { VERIFY_PASSWORD_PATH, passwordAttemptLimiter } from "./lib/site-password-attempts";
+import { clientIpEnforceEnabled, clientIpLogFields, limitForSource, selectRateLimitClient, shouldSampleClientIp } from "./lib/client-ip";
 import { isServerToServerPath } from "./lib/server-to-server-paths";
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -288,10 +288,10 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
 
   const checkoutToken = req.get("x-checkout-token") || "";
   if (!checkoutToken || !verifyCheckoutToken(checkoutToken, req.get("user-agent") || "")) {
-    const who = clientDecision(req);
+    const who = rateClient(req);
     console.warn("[SECURITY] Missing/invalid checkout token", {
       path: req.path,
-      ...clientIpLogFields(who.ip, who.source, process.env.STOREFRONT_PROXY_SECRET),
+      ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
       origin: req.get("origin"),
     });
     res.status(403).json({
@@ -303,10 +303,12 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
   return true;
 }
 
-function clientDecision(req: express.Request) {
-  return resolveClientIp({
+function rateClient(req: express.Request) {
+  return selectRateLimitClient({
     get: (name) => req.get(name),
+    reqIp: req.ip,
     secret: process.env.STOREFRONT_PROXY_SECRET,
+    enforce: clientIpEnforceEnabled(),
   });
 }
 
@@ -316,10 +318,10 @@ function noteClientIp(req: express.Request): void {
   if (!req.path.startsWith("/api") || isServerToServerPath(req.path)) return;
   clientIpSamples += 1;
   if (!shouldSampleClientIp(clientIpSamples)) return;
-  const decision = clientDecision(req);
+  const decision = rateClient(req);
   console.info("[client-ip]", clientIpLogFields(
-    decision.ip,
-    decision.source,
+    decision.observed.ip,
+    decision.observed.source,
     process.env.STOREFRONT_PROXY_SECRET,
   ));
 }
@@ -484,13 +486,13 @@ app.use((req, res, next) => {
   const hasSuspiciousReferer = Boolean(refererOrigin && !isOriginAllowed(refererOrigin));
 
   if (hasSuspiciousOrigin || hasSuspiciousReferer) {
-    const who = clientDecision(req);
+    const who = rateClient(req);
     const logPayload = {
       path: req.path,
       origin,
       referer,
       refererOrigin,
-      ...clientIpLogFields(who.ip, who.source, process.env.STOREFRONT_PROXY_SECRET),
+      ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
     };
 
     if (SECURITY_ORIGIN_ENFORCE) {
@@ -529,8 +531,8 @@ app.use(async (req, res, next) => {
   }
 
   if (req.path === VERIFY_PASSWORD_PATH) {
-    const who = clientDecision(req);
-    const decision = passwordLimiterFor(who.ip).take(who.ip, Date.now());
+    const who = rateClient(req);
+    const decision = passwordAttemptLimiter(who.limitIp, who.enforce).take(who.limitIp, Date.now());
     if (!decision.ok) {
       res.setHeader("Retry-After", String(decision.retryAfterSec));
       res.status(429).json({
@@ -561,8 +563,8 @@ app.use(async (req, res, next) => {
   if (!verifyCheckoutTokenOrReject(req, res)) return;
 
   const baseRule = resolvePublicWriteRule(req.path);
-  const who = clientDecision(req);
-  const rule = baseRule ? limitForSource(baseRule, who.source) : undefined;
+  const who = rateClient(req);
+  const rule = baseRule && who.enforce ? limitForSource(baseRule, who.observed.source) : baseRule;
   if (!rule || rule.max <= 0 || rule.windowMs <= 0) {
     next();
     return;
@@ -571,7 +573,7 @@ app.use(async (req, res, next) => {
   const now = Date.now();
   cleanupExpiredRateBuckets(now);
 
-  const bucketKey = `${req.path}|${who.ip}`;
+  const bucketKey = `${req.path}|${who.limitIp}`;
   const current = rateBuckets.get(bucketKey);
 
   if (!current || current.resetAt <= now) {
@@ -585,7 +587,7 @@ app.use(async (req, res, next) => {
     res.setHeader("Retry-After", String(retryAfterSec));
     console.warn("[SECURITY] Rate limit exceeded", {
       path: req.path,
-      ...clientIpLogFields(who.ip, who.source, process.env.STOREFRONT_PROXY_SECRET),
+      ...clientIpLogFields(who.observed.ip, who.observed.source, process.env.STOREFRONT_PROXY_SECRET),
       count: current.count,
       max: rule.max,
       retryAfterSec,
@@ -619,8 +621,8 @@ app.use((req, res, next) => {
   if (!verifyCheckoutTokenOrReject(req, res)) return;
 
   const baseRule = resolvePublicReadRule(req.path);
-  const who = clientDecision(req);
-  const rule = baseRule ? limitForSource(baseRule, who.source) : undefined;
+  const who = rateClient(req);
+  const rule = baseRule && who.enforce ? limitForSource(baseRule, who.observed.source) : baseRule;
   if (!rule || rule.max <= 0 || rule.windowMs <= 0) {
     next();
     return;
@@ -632,7 +634,7 @@ app.use((req, res, next) => {
     if (bucket.resetAt <= now) readRateBuckets.delete(key);
   }
 
-  const bucketKey = `${req.path}|${who.ip}`;
+  const bucketKey = `${req.path}|${who.limitIp}`;
   const current = readRateBuckets.get(bucketKey);
 
   if (!current || current.resetAt <= now) {
