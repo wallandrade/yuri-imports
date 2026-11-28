@@ -6,7 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { BrandLoader } from "@/components/pharma/BrandLoader";
-import { SitePasswordGate } from "@/components/SitePasswordGate";
+import { SitePasswordGate, useStorefrontWidgetsAllowed } from "@/components/SitePasswordGate";
 import SocialProofWidget from "@/components/SocialProofWidget";
 import { FlashOfferHost } from "@/components/FlashOfferHost";
 import PeptideChatWidget from "@/components/PeptideChatWidget";
@@ -229,12 +229,23 @@ function Router() {
   );
 }
 
+function StorefrontWidgets() {
+  const allowed = useStorefrontWidgetsAllowed();
+  const [location] = useLocation();
+  if (!allowed) return null;
+  const showPeptideChat = location === "/login" || location.startsWith("/minha-conta");
+  return (
+    <>
+      {!location.startsWith("/admin") && !location.startsWith("/motoboy") && <SocialProofWidget />}
+      <FlashOfferHost />
+      {showPeptideChat && <PeptideChatWidget />}
+    </>
+  );
+}
+
 function AppInner() {
   const [location] = useLocation();
   const storeTheme = useStoreTheme();
-  const isAdmin = location.startsWith("/admin");
-  const isMotoboy = location.startsWith("/motoboy");
-  const showPeptideChat = location === "/login" || location.startsWith("/minha-conta");
 
   useEffect(() => {
     captureReferralFromCurrentUrl();
@@ -248,10 +259,8 @@ function AppInner() {
     <AppErrorBoundary locationKey={location}>
       <SitePasswordGate>
         <Router />
+        <StorefrontWidgets />
       </SitePasswordGate>
-      {!isAdmin && !isMotoboy && <SocialProofWidget />}
-      <FlashOfferHost />
-      {showPeptideChat && <PeptideChatWidget />}
     </AppErrorBoundary>
   );
 }

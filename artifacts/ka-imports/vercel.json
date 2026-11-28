@@ -1,9 +1,25 @@
 {
-  "rewrites": [
+  "routes": [
     {
-      "source": "/api/:path*",
-      "destination": "https://yuri-imports-9483v.ondigitalocean.app/api/:path*"
-    },
+      "src": "/api/(.*)",
+      "dest": "https://yuri-imports-9483v.ondigitalocean.app/api/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": { "key": "x-storefront-proxy-secret" }
+        },
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": { "key": "x-storefront-proxy-secret" },
+          "args": "$STOREFRONT_PROXY_SECRET",
+          "env": ["STOREFRONT_PROXY_SECRET"]
+        }
+      ]
+    }
+  ],
+  "rewrites": [
     {
       "source": "/((?!api/|assets/|favicon.ico|robots.txt|sitemap.xml|sw.js|manifest.webmanifest|filmagem/).*)",
       "destination": "/index.html"

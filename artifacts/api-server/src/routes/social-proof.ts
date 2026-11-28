@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db, socialProofSettingsTable, socialProofFakeEntriesTable, ordersTable, productsTable } from "@workspace/db";
 import { eq, desc, and, gte, ne } from "drizzle-orm";
 import { requirePrimaryAdmin } from "./admin-auth";
+import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
 
@@ -118,8 +119,14 @@ async function getSettings() {
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
 /** GET /api/social-proof/feed — public */
-router.get("/social-proof/feed", async (_req, res) => {
+router.get("/social-proof/feed", async (req, res) => {
   try {
+    const access = await visitorCatalogAccess(req);
+    if (!access.full) {
+      res.set("Cache-Control", "no-store");
+      res.json({ enabled: false, realEntries: [], fillEntries: [] });
+      return;
+    }
     const settings = await getSettings();
     if (!settings.enabled) { res.json({ enabled: false, realEntries: [], fillEntries: [] }); return; }
 

@@ -16,6 +16,7 @@ import { resolveRaffleLookupQuery } from "../lib/raffle-lookup";
 import { confirmRaffleReservationPayment } from "../lib/raffle-payment";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction, transactionWasIssuedWithSecret } from "../lib/pix-issue";
 import { legacyBodyMayConfirm } from "../lib/pix-settlement";
+import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
 
@@ -169,7 +170,13 @@ async function getTakenNumbers(raffleId: string): Promise<Set<number>> {
 // ---------------------------------------------------------------------------
 // PUBLIC: GET /api/raffles — list active raffles
 // ---------------------------------------------------------------------------
-router.get("/raffles", async (_req, res) => {
+router.get("/raffles", async (req, res) => {
+  const access = await visitorCatalogAccess(req);
+  if (!access.full) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "SITE_LOCKED", message: "A loja está com acesso por senha." });
+    return;
+  }
   const raffles = await db
     .select()
     .from(rafflesTable)
@@ -182,6 +189,12 @@ router.get("/raffles", async (_req, res) => {
 // PUBLIC: GET /api/raffles/:id — raffle detail + number map
 // ---------------------------------------------------------------------------
 router.get("/raffles/:id", async (req, res) => {
+  const access = await visitorCatalogAccess(req);
+  if (!access.full) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "SITE_LOCKED", message: "A loja está com acesso por senha." });
+    return;
+  }
   const { id: raffleIdParam } = req.params as { id: string };
   const [raffle] = await db
     .select()

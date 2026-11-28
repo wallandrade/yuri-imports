@@ -1,6 +1,6 @@
 # Regras de negócio — Yuri Import
 
-> **Última atualização:** 2026-11-27
+> **Última atualização:** 2026-11-28
 
 Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no app/domínio frequentemente **Yury**). Não especula features futuras.
 
@@ -11,6 +11,14 @@ Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no ap
 A vendedora grava uma fila (`order_payment_preconfirms`, status `pending_admin`) com quem confirmou, quando, observação e comprovante. O `orders.status` não muda. WhatsApp de pago, comissão, estoque promocional, separação e webhook de pago não rodam nessa hora. O admin principal aprova ou rejeita. PIX nasce `pending`. A aprovação aceita `pending` e `awaiting_payment`, na mesma constante. O UPDATE do pedido usa `WHERE status IN ('pending','awaiting_payment')`. Se o webhook já marcou pago, a aprovação responde 409, fecha a pendência como obsoleta e não dispara cupom, comissão, estoque nem WhatsApp. Cancelado, pago ou concluído não entram. A coluna gerada `pending_order_id` impede duas pendências do mesmo pedido. A migration não dá UPDATE em `orders`.
 
 No painel, só o admin principal vê o card **Pré-confirmados** (violeta), na mesma fileira de Pedidos para Enviar e Envio Shopee. A vendedora não vê o card. A lista é o mesmo `GET /api/admin/orders/payment-preconfirms?status=pending_admin`, com `includeProof=0`: a resposta não traz o comprovante. A aba Pré-confirmações continua pedindo o arquivo. A resposta também traz `orderCreatedAt` e até 4 produtos (`id`, `name`, `image` só se for URL http(s) curta). Aprovar e Recusar usam os POST que já existiam. Recusar pede confirmação. Sucesso, 409 e 404 recarregam o card e a fila da aba Pré-confirmações. Clique no card abre essa aba. Clique na linha abre o pedido. Sem pendência, o card fica com o visto verde, como os outros.
+
+## Senha do site
+
+`site_password` em `site_settings`. Com a senha preenchida, `GET /api/is-protected` devolve `site: true` e a vitrine mostra “Acesso Restrito”. Quem acerta a senha entra na sessão do navegador (`ka_site_unlocked`). A senha não volta nesse GET; a conferência é só `POST /api/verify-password`.
+
+**Liberar site automaticamente** usa `site_release_enabled` (`1`/`0`; ausente = desligado), `site_release_at` (`YYYY-MM-DDTHH:mm` em America/Sao_Paulo) e `site_release_message` (até 80 caracteres; vazio vira “Promoção começa em”). Sem essas chaves, o site continua só com a senha salva. Desligado, a data gravada não entra na conta. Ligado e com data válida no futuro, a resposta traz `release` (`message`, `releaseAt`, `serverNow`) e a tela mostra o cronômetro. No instante (relógio do servidor, inclusive o exato), `site` fica `false` e a senha continua no banco. Data inválida com o interruptor ligado mantém a senha e não mostra contagem. Sem senha, o agendamento não tranca a loja. A senha de `/pagamento` (`payment_password`) não muda. `/admin`, `/kyc`, `/motoboy`, checkout, PIX (`/pix`), `/success`, `/pagamento`, `/payment-link`, `/redefinir-senha` e `/corrigir-entrega` continuam fora da senha do site.
+
+As três chaves ficam fora de `PUBLIC_KEYS`. O botão **Salvar liberação** grava em sequência e só então relê `GET /api/admin/settings`. Se essa leitura falha, o mapa público não substitui a tela. Desligar começa pelo interruptor. Ligar grava a data e a mensagem antes do interruptor. “Proteção ativa” só se `GET /api/is-protected` devolver `site: true`. Com senha salva e `site: false`, o texto é “Senha salva, mas a loja está liberada (liberação automática na data marcada)”. “Liberação automática ligada” só aparece quando a resposta traz `release`. Ao zerar, a tela pergunta de novo ao `GET` e abre sem recarregar. Prova social, promoção relâmpago e o chat de compostos não montam em cima de “Acesso Restrito”, nem enquanto essa consulta ainda não voltou. O `POST /api/flash-offers/draw` só começa com a vitrine aberta.
 
 ## Invariante — cópia 48h × etiqueta EnvioEcom (não regressar)
 
@@ -55,6 +63,8 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | A vitrine fechada não entrega o catálogo sem cookie | `GET /api/products` sem ids responde 401. O checkout pede só os ids do carrinho. A senha antiga em texto puro continua valendo e vira scrypt no acerto. Campo vazio não apaga | PIX antigo, compra de esgotado e a senha de baixa iguais. Pagamento, KYC, motoboy e admin seguem sem a senha do site |
+| 2026-11-28 | Senha do site pode abrir sozinha na data | `decideSiteProtection` em `GET /api/is-protected`. Cronômetro em “Acesso Restrito”. O admin grava as três chaves em sequência. Sem chave nova, a senha de hoje continua | PIX antigo, compra de esgotado, senha de baixa, n8n e a cópia 48h iguais. Sem coluna nova. `/admin`, checkout, PIX, KYC, motoboy e corrigir entrega continuam fora |
 | 2026-11-27 | Card Pré-confirmados no painel do admin principal | Fila pendente com foto, cliente, pedido, valor, quem pré-confirmou e quando. Aprovar e Recusar na linha. A vendedora não vê | PIX já pago continua pago. Compra de esgotado, Cell Tech, senha de baixa, n8n, CORS, domínios e a cópia 48h iguais. Sem endpoint novo |
 | 2026-11-27 | Pré-confirmação da vendedora | A fila guarda quem, quando, nota e comprovante. O pedido só vira pago na aprovação do admin principal | PIX já pago continua pago. Compra de esgotado, Cell Tech, anabolizante, senha de baixa e a cópia 48h iguais. Sem n8n e sem WhatsApp novo nessa fila |
 | 2026-11-26 | Loja pública em `www.compras-yu.com` | Senha, afiliado, Reportana, menu e grupos, sem variável de loja, usam esse endereço. Link com host `imports-py.com`, `yuri-imports-py.com` ou `yury-imports.com` abre no domínio da página | Pedido, PIX, comissão e a senha de baixa iguais |

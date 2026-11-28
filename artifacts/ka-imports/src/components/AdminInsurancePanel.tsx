@@ -24,7 +24,7 @@ type Props = {
   settings: Record<string, string>;
   loading: Record<string, boolean>;
   products: Array<{ id: string; name: string; image?: string | null; isActive?: boolean }>;
-  onSave: (key: string, value: string) => void | Promise<void>;
+  onSave: (key: string, value: string) => void | Promise<unknown>;
 };
 
 export function AdminInsurancePanel({ settings, loading, products, onSave }: Props) {

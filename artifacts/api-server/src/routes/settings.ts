@@ -1,7 +1,13 @@
 import { Router, type IRouter } from "express";
 import { db, productsTable, siteSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
+import { replacePlaintextGatePassword, upgradeLegacyGatePasswords } from "../lib/site-password-migrate";
 import { requirePrimaryAdmin } from "./admin-auth";
+import { writeAdminAuditFromRequest } from "../lib/admin-audit";
+import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
+import { passwordAttemptLimiter } from "../lib/site-password-attempts";
+import { clientIpEnforceEnabled, selectRateLimitClient } from "../lib/client-ip";
+import { hashSitePassword, legacyUnlockValue, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
 import { getR2MissingConfig, isR2Configured, uploadSiteSettingImageToR2 } from "../lib/r2";
 import {
@@ -30,6 +36,16 @@ import {
   normalizeShopeeProductUrl,
   parseShopeeRouteMessage,
 } from "../lib/shopee-route-core";
+import {
+  decideSiteProtection,
+  isSiteReleaseEnabled,
+  normalizeSiteReleaseAt,
+  normalizeSiteReleaseMessage,
+  SITE_RELEASE_AT_KEY,
+  SITE_RELEASE_ENABLED_KEY,
+  SITE_RELEASE_KEYS,
+  SITE_RELEASE_MESSAGE_KEY,
+} from "../lib/site-release";
 
 const router: IRouter = Router();
 
@@ -80,6 +96,7 @@ const ALLOWED_KEYS = [
   "motoboy_distance_config",
   MOTOBOY_SLOT_HOURS_KEY,
   "site_password", "payment_password",
+  ...SITE_RELEASE_KEYS,
   // Taxas do gateway permitidas
   "gateway_fee_percent",
   "gateway_fee_fixed",
@@ -162,7 +179,12 @@ router.get("/admin/settings", requirePrimaryAdmin, async (_req, res) => {
     const rows = await db.select().from(siteSettingsTable);
     const out: Record<string, string> = {};
     for (const row of rows) {
-      if (ALLOWED_KEYS.includes(row.key)) out[row.key] = row.value;
+      if (!ALLOWED_KEYS.includes(row.key)) continue;
+      if (row.key === "site_password" || row.key === "payment_password") {
+        if (String(row.value || "").length > 0) out[`${row.key}_set`] = "1";
+        continue;
+      }
+      out[row.key] = row.value;
     }
     res.json(out);
   } catch {
@@ -222,10 +244,22 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
       }
     }
     const blankThemeColor = key === "store_theme_color" && !String(value ?? "").trim();
+    const isGatePassword = key === "site_password" || key === "payment_password";
+    if (isGatePassword && !String(value ?? "").trim()) {
+      res.json({ ok: true, kept: true });
+      return;
+    }
+    if (isGatePassword) {
+      const message = sitePasswordSaveError(value);
+      if (message) {
+        res.status(400).json({ error: "INVALID_VALUE", message });
+        return;
+      }
+    }
     if (!value || blankThemeColor || (key === "store_theme_preset" && String(value).trim() === "default")) {
       await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
     } else {
-      let storedValue = themeColor ?? value;
+      let storedValue = isGatePassword ? hashSitePassword(String(value)) : (themeColor ?? value);
       if ((WHATSAPP_CHANNEL_SETTING_KEYS as readonly string[]).includes(key) && key !== WHATSAPP_SUPPORT_DELIVERY_SETTING) {
         const message = whatsappChannelSaveError(String(value ?? ""));
         if (message) {
@@ -304,6 +338,30 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
         }
         storedValue = parsed.value;
       }
+      if (key === SITE_RELEASE_ENABLED_KEY) {
+        storedValue = isSiteReleaseEnabled(value) ? "1" : "0";
+      }
+      if (key === SITE_RELEASE_AT_KEY) {
+        const parsed = normalizeSiteReleaseAt(value);
+        if (!parsed.ok) {
+          res.status(400).json({ error: "INVALID_VALUE", message: parsed.message });
+          return;
+        }
+        storedValue = parsed.value;
+      }
+      if (key === SITE_RELEASE_MESSAGE_KEY) {
+        const parsed = normalizeSiteReleaseMessage(value);
+        if (!parsed.ok) {
+          res.status(400).json({ error: "INVALID_VALUE", message: parsed.message });
+          return;
+        }
+        if (!parsed.value) {
+          await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+          res.json({ ok: true });
+          return;
+        }
+        storedValue = parsed.value;
+      }
       if (key === WHATSAPP_SUPPORT_MENU_SETTING) {
         const parsed = supportMenuSaveError(value);
         if (!parsed.menu) {
@@ -349,6 +407,19 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
         .onDuplicateKeyUpdate({
           set: { value: storedValue, updatedAt: new Date() },
         });
+      if (isGatePassword) {
+        const session = (req as { adminSession?: { username?: string; role?: string } }).adminSession;
+        void writeAdminAuditFromRequest(req, {
+          actorUsername: session?.username || "admin",
+          actorRole: session?.role || "admin",
+          action: "senha_definida",
+          entityType: "site_settings",
+          entityId: key,
+          before: null,
+          after: { set: true },
+        });
+        clearSiteAccessCookie(res, key === "payment_password" ? "payment" : "site");
+      }
     }
     res.json({ ok: true });
   } catch (err) {
@@ -357,30 +428,117 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
   }
 });
 
+function rateClient(req: { get(name: string): string | undefined; ip?: string }) {
+  return selectRateLimitClient({
+    get: (name) => req.get(name),
+    reqIp: req.ip,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+    enforce: clientIpEnforceEnabled(),
+  });
+}
+
 /** POST /api/verify-password — public endpoint to verify site or payment password */
 router.post("/verify-password", async (req, res) => {
   try {
     const { type, password } = req.body as { type?: string; password?: string };
     if (!type || !password) { res.status(400).json({ ok: false }); return; }
-    const key = type === "payment" ? "payment_password" : "site_password";
+    await upgradeLegacyGatePasswords();
+    const kind = type === "payment" ? "payment" : "site";
+    const key = kind === "payment" ? "payment_password" : "site_password";
+    const who = rateClient(req);
+    const ip = who.limitIp;
+    const limiter = passwordAttemptLimiter(ip, who.enforce);
     const row = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
     const stored = row[0]?.value;
     if (!stored) { res.json({ ok: true, protected: false }); return; }
-    res.json({ ok: password === stored, protected: true });
+    const match = matchSitePassword(password, stored);
+    if (!match.ok) {
+      const failure = limiter.fail(ip, Date.now());
+      if (failure.blocked) {
+        res.setHeader("Retry-After", String(failure.retryAfterSec));
+        res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
+        return;
+      }
+      res.json({ ok: false, protected: true });
+      return;
+    }
+    let storedForCookie = stored;
+    if (match.legacy) {
+      let wrote = false;
+      let next = stored;
+      try {
+        next = hashSitePassword(password);
+        wrote = await replacePlaintextGatePassword(key, stored, next);
+      } catch {
+        wrote = false;
+      }
+      let fresh: string | null = null;
+      let freshOk = false;
+      if (!wrote) {
+        try {
+          const [row] = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+          fresh = row?.value ?? null;
+          freshOk = Boolean(fresh && matchSitePassword(password, fresh).ok);
+        } catch {
+          fresh = null;
+        }
+      }
+      const plan = legacyUnlockValue({ stored, nextHash: next, wrote, fresh, freshOk });
+      if (plan.warn) {
+        console.warn("[site-password] texto puro permanece; conversão não gravou", { key });
+      }
+      if (plan.reject) {
+        const failure = limiter.fail(ip, Date.now());
+        if (failure.blocked) {
+          res.setHeader("Retry-After", String(failure.retryAfterSec));
+          res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
+          return;
+        }
+        res.json({ ok: false, protected: true });
+        return;
+      }
+      storedForCookie = plan.value;
+    }
+    limiter.succeed(ip);
+    if (!setSiteAccessCookie(res, kind, passwordFingerprint(storedForCookie))) {
+      res.status(503).json({ ok: false, error: "SITE_ACCESS_UNAVAILABLE" });
+      return;
+    }
+    res.json({ ok: true, protected: true });
   } catch {
     res.status(500).json({ ok: false });
   }
 });
 
 /** GET /api/is-protected — check if site/payment is password protected */
-router.get("/is-protected", async (_req, res) => {
+router.get("/is-protected", async (req, res) => {
   try {
     const rows = await db.select().from(siteSettingsTable);
-    const siteProtected = rows.some((r) => r.key === "site_password" && r.value);
-    const paymentProtected = rows.some((r) => r.key === "payment_password" && r.value);
-    res.json({ site: siteProtected, payment: paymentProtected });
+    const settings: Record<string, string> = {};
+    for (const row of rows) settings[row.key] = row.value;
+    const decision = decideSiteProtection(settings, new Date());
+    const siteFp = settings.site_password ? passwordFingerprint(settings.site_password) : "";
+    const paymentFp = settings.payment_password ? passwordFingerprint(settings.payment_password) : "";
+    const siteOpen = !decision.site || readRequestSiteAccess(req, "site", siteFp);
+    const paymentOpen = !decision.payment || readRequestSiteAccess(req, "payment", paymentFp);
+    res.set("Cache-Control", "no-store");
+    res.json({
+      site: !siteOpen,
+      payment: !paymentOpen,
+      configuredSite: decision.site,
+      configuredPayment: decision.payment,
+      release: siteOpen ? null : decision.release,
+    });
   } catch {
-    res.json({ site: false, payment: false });
+    res.set("Cache-Control", "no-store");
+    res.json({
+      site: true,
+      payment: true,
+      configuredSite: true,
+      configuredPayment: true,
+      release: null,
+      unavailable: true,
+    });
   }
 });
 
@@ -393,6 +551,19 @@ router.delete("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, as
       return;
     }
     await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+    if (key === "site_password" || key === "payment_password") {
+      const session = (req as { adminSession?: { username?: string; role?: string } }).adminSession;
+      void writeAdminAuditFromRequest(req, {
+        actorUsername: session?.username || "admin",
+        actorRole: session?.role || "admin",
+        action: "senha_removida",
+        entityType: "site_settings",
+        entityId: key,
+        before: null,
+        after: { set: false },
+      });
+      clearSiteAccessCookie(res, key === "payment_password" ? "payment" : "site");
+    }
     res.json({ ok: true });
   } catch (err) {
     console.error("[Settings] Delete error:", err);
