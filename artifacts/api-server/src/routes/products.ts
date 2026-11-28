@@ -10,6 +10,8 @@ import { emptyProductSoldMaps, soldQtyForProduct } from "../lib/product-sales";
 import { customerStockQtyForProduct, customerStockTotals } from "../lib/customer-visible-stock";
 import { promoPriceStillApplies } from "../lib/promo-stock";
 import { parseVariantGroups, type ProductVariantGroup as ProductVariantGroupInput } from "../lib/variant-groups";
+import { parseCatalogIds } from "../lib/site-catalog-access";
+import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
 const ALLOW_INLINE_IMAGE_FALLBACK = String(process.env.ALLOW_INLINE_IMAGE_FALLBACK || "true").toLowerCase() === "true";
@@ -292,8 +294,15 @@ async function snapshotPromoStock(productId: string): Promise<number> {
  * GET /api/products
  * Returns active products from DB, falling back to Google Sheets if DB is empty.
  */
-router.get("/products", async (_req, res) => {
+router.get("/products", async (req, res) => {
   try {
+    const ids = parseCatalogIds(req.query.ids);
+    const access = await visitorCatalogAccess(req);
+    if (!access.full && ids.length === 0) {
+      res.set("Cache-Control", "no-store");
+      res.status(401).json({ error: "SITE_LOCKED", message: "A loja está com acesso por senha." });
+      return;
+    }
     const rows = await db
       .select()
       .from(productsTable)
@@ -333,13 +342,13 @@ router.get("/products", async (_req, res) => {
       if (aSoldOut !== bSoldOut) return aSoldOut - bSoldOut;
       return (Number(b.soldQty) || 0) - (Number(a.soldQty) || 0);
     });
-    const categories = [...new Set(products.map((p) => p.category))];
-    const brands     = [...new Set(products.map((p) => p.brand).filter((b): b is string => Boolean(b)))];
-    
-    // Log successful response
-    console.log(`[API] GET /api/products - Found ${products.length} active products, ${categories.length} categories`);
-    
-    res.json({ products, categories, brands });
+    const visible = access.full ? products : products.filter((product) => ids.includes(product.id));
+    const categories = access.full ? [...new Set(visible.map((p) => p.category))] : [];
+    const brands = access.full
+      ? [...new Set(visible.map((p) => p.brand).filter((b): b is string => Boolean(b)))]
+      : [];
+    if (!access.full) res.set("Cache-Control", "no-store");
+    res.json({ products: visible, categories, brands });
   } catch (err) {
     console.error("[API] GET /api/products - Database error:", err);
     // Return proper error response instead of empty data

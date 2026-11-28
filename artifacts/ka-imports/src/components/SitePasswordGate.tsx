@@ -18,6 +18,7 @@ interface IsProtectedResponse {
   site: boolean;
   payment: boolean;
   release?: SiteReleaseInfo | null;
+  unavailable?: boolean;
 }
 
 const RELEASE_COUNTDOWN_CSS = `
@@ -61,7 +62,7 @@ async function fetchJsonWithTimeout<T>(url: string, init?: RequestInit, timeoutM
 
 async function fetchProtection(): Promise<IsProtectedResponse | null> {
   try {
-    return await fetchJsonWithTimeout<IsProtectedResponse>(`${BASE}/api/is-protected`, { cache: "no-store" });
+    return await fetchJsonWithTimeout<IsProtectedResponse>(`${BASE}/api/is-protected`, { cache: "no-store", credentials: "include" });
   } catch {
     return null;
   }
@@ -71,16 +72,19 @@ async function checkIsProtected(): Promise<IsProtectedResponse> {
   return await fetchProtection() ?? { site: false, payment: false };
 }
 
-async function verifyPassword(type: "site" | "payment", password: string): Promise<boolean> {
+async function verifyPassword(type: "site" | "payment", password: string): Promise<"ok" | "no" | "unavailable"> {
   try {
-    const data = await fetchJsonWithTimeout<{ ok: boolean }>(`${BASE}/api/verify-password`, {
+    const response = await fetch(`${BASE}/api/verify-password`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type, password }),
     });
-    return data.ok;
+    if (response.status === 429 || response.status === 503) return "unavailable";
+    const data = await response.json() as { ok?: boolean };
+    return data.ok ? "ok" : "no";
   } catch {
-    return false;
+    return "unavailable";
   }
 }
 
@@ -144,12 +148,12 @@ function ReleaseCountdown({
     const releaseMs = Date.parse(release.releaseAt);
     const serverMs = Date.parse(release.serverNow);
     if (!Number.isFinite(releaseMs) || !Number.isFinite(serverMs)) return;
-    const monoStart = performance.now();
+    const wallStart = Date.now();
     const initialLeft = releaseMs - serverMs;
     asked.current = false;
 
     const tick = () => {
-      const left = initialLeft - (performance.now() - monoStart);
+      const left = initialLeft - (Date.now() - wallStart);
       const next = Math.max(0, left);
       setRemaining((prev) => {
         if (next === 0) return prev === 0 ? prev : 0;
@@ -167,11 +171,19 @@ function ReleaseCountdown({
       }
     };
 
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      asked.current = false;
+      void onElapsed();
+    };
+
     tick();
     const id = window.setInterval(tick, 250);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(id);
       window.clearTimeout(retryTimer.current);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [release.releaseAt, release.serverNow, onElapsed]);
 
@@ -198,28 +210,32 @@ function PasswordScreen({
   onVerify,
   release,
   onReleaseElapsed,
+  checkFailed,
+  onRetry,
 }: {
   title: string;
   subtitle: string;
-  onVerify: (pw: string) => Promise<boolean>;
+  onVerify: (pw: string) => Promise<"ok" | "no" | "unavailable">;
   release?: SiteReleaseInfo | null;
   onReleaseElapsed?: () => Promise<boolean>;
+  checkFailed?: boolean;
+  onRetry?: () => void;
 }) {
   const [input, setInput] = useState("");
   const [showPw, setShowPw] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<"wrong" | "unavailable" | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
     setLoading(true);
-    const ok = await onVerify(input);
+    const result = await onVerify(input);
     setLoading(false);
-    if (!ok) {
-      setError(true);
+    if (result !== "ok") {
+      setError(result === "unavailable" ? "unavailable" : "wrong");
       setInput("");
-      setTimeout(() => setError(false), 2000);
+      setTimeout(() => setError(null), 2000);
     }
   };
 
@@ -233,6 +249,15 @@ function PasswordScreen({
           <h1 className="text-2xl font-bold text-white">{title}</h1>
           <p className="mt-1 text-center text-sm text-slate-400">{subtitle}</p>
         </div>
+
+        {checkFailed ? (
+          <div className="mb-4 rounded-2xl bg-white/10 p-4 text-center">
+            <p className="text-sm text-slate-200">Não foi possível confirmar se a loja está aberta.</p>
+            <Button type="button" variant="outline" className="mt-3 h-10" onClick={onRetry}>
+              Tentar de novo
+            </Button>
+          </div>
+        ) : null}
 
         {release && onReleaseElapsed ? (
           <ReleaseCountdown release={release} onElapsed={onReleaseElapsed} />
@@ -259,7 +284,8 @@ function PasswordScreen({
               {showPw ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
             </button>
           </div>
-          {error ? <p className="text-center text-sm text-red-400">Senha incorreta. Tente novamente.</p> : null}
+          {error === "wrong" ? <p className="text-center text-sm text-red-400">Senha incorreta. Tente novamente.</p> : null}
+          {error === "unavailable" ? <p className="text-center text-sm text-red-400">Não foi possível verificar agora. Tente de novo.</p> : null}
           <Button type="submit" className="h-12 w-full" disabled={!input.trim() || loading}>
             {loading ? "Verificando..." : "Acessar"}
           </Button>
@@ -281,36 +307,38 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
 
   const isExemptPath = isSitePasswordExemptPath(location);
 
-  const [unlocked, setUnlocked] = useState<boolean>(() => {
-    if (isExemptPath) return true;
-    try { return sessionStorage.getItem(SESSION_KEY) === "1"; } catch { return false; }
-  });
-  const [protected_, setProtected] = useState<boolean | null>(null);
+  const [unlocked, setUnlocked] = useState<boolean>(isExemptPath);
+  const [protected_, setProtected] = useState<boolean | null>(isExemptPath ? false : null);
   const [release, setRelease] = useState<SiteReleaseInfo | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
 
-  const handleReleaseElapsed = useCallback(async () => {
-    const data = await fetchProtection();
-    if (!data) return true;
+  const applyProtection = useCallback((data: IsProtectedResponse | null) => {
+    if (!data || data.unavailable) {
+      setProtected(true);
+      setRelease(null);
+      setCheckFailed(true);
+      return true;
+    }
+    setCheckFailed(false);
     setProtected(data.site);
     setRelease(data.site && data.release ? data.release : null);
     return data.site;
   }, []);
 
+  const handleReleaseElapsed = useCallback(async () => {
+    const data = await fetchProtection();
+    return applyProtection(data);
+  }, [applyProtection]);
+
   useEffect(() => {
-    if (isExemptPath || unlocked) { setProtected(false); setRelease(null); return; }
+    if (isExemptPath || unlocked) { setProtected(false); setRelease(null); setCheckFailed(false); return; }
     let cancelled = false;
     fetchProtection().then((data) => {
       if (cancelled) return;
-      if (!data) {
-        setProtected(false);
-        setRelease(null);
-        return;
-      }
-      setProtected(data.site);
-      setRelease(data.site && data.release ? data.release : null);
+      applyProtection(data);
     });
     return () => { cancelled = true; };
-  }, [isExemptPath, unlocked]);
+  }, [isExemptPath, unlocked, applyProtection]);
 
   const widgetsAllowed = shouldMountStorefrontWidgets({
     location,
@@ -319,22 +347,32 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
   });
 
   let body: ReactNode;
-  if (unlocked || isExemptPath || protected_ === null || !protected_) {
+  if (unlocked || isExemptPath || protected_ === false) {
     body = children;
+  } else if (protected_ === null) {
+    body = (
+      <div className="flex min-h-dvh items-center justify-center bg-slate-900 text-slate-300">
+        <p className="text-sm">Carregando…</p>
+      </div>
+    );
   } else {
     body = (
       <PasswordScreen
         title="Acesso Restrito"
         subtitle="Esta loja está com acesso por senha. Insira a senha para continuar."
         release={release}
+        checkFailed={checkFailed}
+        onRetry={() => { void handleReleaseElapsed(); }}
         onReleaseElapsed={handleReleaseElapsed}
         onVerify={async (pw) => {
-          const ok = await verifyPassword("site", pw);
-          if (ok) {
-            sessionStorage.setItem(SESSION_KEY, "1");
+          const result = await verifyPassword("site", pw);
+          if (result === "ok") {
+            try { sessionStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
             setUnlocked(true);
+            setProtected(false);
           }
-          return ok;
+          if (result === "unavailable") setCheckFailed(true);
+          return result;
         }}
       />
     );
@@ -348,9 +386,7 @@ export function SitePasswordGate({ children }: { children: ReactNode }) {
 }
 
 export function PaymentPasswordGate({ children }: { children: ReactNode }) {
-  const [unlocked, setUnlocked] = useState<boolean>(() => {
-    try { return sessionStorage.getItem(PAYMENT_SESSION_KEY) === "1"; } catch { return false; }
-  });
+  const [unlocked, setUnlocked] = useState(false);
   const [protected_, setProtected] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -369,12 +405,12 @@ export function PaymentPasswordGate({ children }: { children: ReactNode }) {
       title="Link de Pagamento"
       subtitle="Digite a senha para acessar a página de pagamento."
       onVerify={async (pw) => {
-        const ok = await verifyPassword("payment", pw);
-        if (ok) {
-          sessionStorage.setItem(PAYMENT_SESSION_KEY, "1");
+        const result = await verifyPassword("payment", pw);
+        if (result === "ok") {
+          try { sessionStorage.removeItem(PAYMENT_SESSION_KEY); } catch { /* ignore */ }
           setUnlocked(true);
         }
-        return ok;
+        return result;
       }}
     />
   );

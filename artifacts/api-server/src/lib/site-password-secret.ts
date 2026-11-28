@@ -1,0 +1,59 @@
+import crypto from "crypto";
+
+export const SITE_PASSWORD_MIN_LENGTH = 6;
+const SCRYPT_PREFIX = "scrypt";
+const SCRYPT_KEYLEN = 32;
+
+export function sitePasswordIsHashed(stored: string | undefined | null): boolean {
+  return String(stored || "").startsWith(`${SCRYPT_PREFIX}$`);
+}
+
+export function hashSitePassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+  return `${SCRYPT_PREFIX}$${salt.toString("hex")}$${hash.toString("hex")}`;
+}
+
+function digestsMatch(actual: Buffer, expected: Buffer): boolean {
+  if (actual.length === 0 || actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+/**
+ * Compara a senha digitada com o valor gravado.
+ * Hash scrypt usa timingSafeEqual nos bytes do hash.
+ * Texto puro legado compara o SHA-256 dos dois lados e pede regravação.
+ */
+export function matchSitePassword(
+  password: string,
+  stored: string | undefined | null,
+): { ok: boolean; legacy: boolean } {
+  const saved = String(stored || "");
+  if (!saved) return { ok: false, legacy: false };
+  if (sitePasswordIsHashed(saved)) {
+    const parts = saved.split("$");
+    if (parts.length !== 3) return { ok: false, legacy: false };
+    let salt: Buffer;
+    let expected: Buffer;
+    try {
+      salt = Buffer.from(parts[1], "hex");
+      expected = Buffer.from(parts[2], "hex");
+    } catch {
+      return { ok: false, legacy: false };
+    }
+    if (salt.length === 0 || expected.length !== SCRYPT_KEYLEN) return { ok: false, legacy: false };
+    const actual = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+    return { ok: digestsMatch(actual, expected), legacy: false };
+  }
+  const actual = crypto.createHash("sha256").update(password).digest();
+  const expected = crypto.createHash("sha256").update(saved).digest();
+  return { ok: digestsMatch(actual, expected), legacy: true };
+}
+
+export function sitePasswordSaveError(value: unknown): string | null {
+  const text = String(value ?? "");
+  if (text.trim().length < SITE_PASSWORD_MIN_LENGTH) {
+    return `A senha precisa ter pelo menos ${SITE_PASSWORD_MIN_LENGTH} caracteres.`;
+  }
+  return null;
+}

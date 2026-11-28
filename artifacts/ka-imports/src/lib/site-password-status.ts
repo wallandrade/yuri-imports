@@ -5,6 +5,7 @@ export const SITE_RELEASE_SCHEDULED_LABEL = "Liberação automática ligada";
 
 export type SiteProtectionView = {
   site?: boolean;
+  configuredSite?: boolean;
   release?: unknown;
 } | null;
 
@@ -13,8 +14,10 @@ export function sitePasswordCardStatus(
   hasSavedPassword: boolean,
   protection: SiteProtectionView,
 ): "active" | "released" | null {
-  if (protection?.site === true) return "active";
-  if (hasSavedPassword && protection?.site === false) return "released";
+  const locked = typeof protection?.configuredSite === "boolean" ? protection.configuredSite : protection?.site === true;
+  const open = typeof protection?.configuredSite === "boolean" ? protection.configuredSite === false : protection?.site === false;
+  if (locked) return "active";
+  if (hasSavedPassword && open) return "released";
   return null;
 }
 

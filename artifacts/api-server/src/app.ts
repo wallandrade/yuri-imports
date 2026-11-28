@@ -8,6 +8,7 @@ import { adminSessionTokenIsActive } from "./routes/admin-auth";
 import { customerSessionTokenIsActive } from "./middlewares/customer-auth";
 import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout-token-secret";
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
+import { VERIFY_PASSWORD_PATH, verifyPasswordLimiter } from "./lib/site-password-attempts";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ka-imports.com",
@@ -71,6 +72,7 @@ const sensitivePublicWritePaths = new Set([
   "/api/custom-charges",
   "/api/support/orders-by-cpf",
   "/api/support/tickets",
+  VERIFY_PASSWORD_PATH,
 ]);
 
 const sensitivePublicWritePathPatterns = [
@@ -194,6 +196,10 @@ const publicWriteRateRules: Record<string, RateLimitRule> = {
   "/api/support/tickets": {
     windowMs: Number(process.env.RL_PUBLIC_SUPPORT_TICKETS_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_SUPPORT_TICKETS_MAX || 20),
+  },
+  [VERIFY_PASSWORD_PATH]: {
+    windowMs: 10 * 60 * 1000,
+    max: 10,
   },
   "/api/raffles/reservations/:id/refresh-pix": {
     windowMs: Number(process.env.RL_PUBLIC_RAFFLE_REFRESH_WINDOW_MS || 10 * 60 * 1000),
@@ -484,6 +490,21 @@ app.use(async (req, res, next) => {
     adminTokenValid: adminSessionTokenIsActive,
   });
   if (authenticated) {
+    next();
+    return;
+  }
+
+  if (req.path === VERIFY_PASSWORD_PATH) {
+    const decision = verifyPasswordLimiter.take(getIp(req), Date.now());
+    if (!decision.ok) {
+      res.setHeader("Retry-After", String(decision.retryAfterSec));
+      res.status(429).json({
+        error: "RATE_LIMITED",
+        message: "Muitas tentativas. Tente novamente em instantes.",
+        retryAfterSec: decision.retryAfterSec,
+      });
+      return;
+    }
     next();
     return;
   }

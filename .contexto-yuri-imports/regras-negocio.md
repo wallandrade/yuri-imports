@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | A vitrine fechada não entrega o catálogo sem cookie | `GET /api/products` sem ids responde 401. O checkout pede só os ids do carrinho. A senha antiga em texto puro continua valendo e vira scrypt no acerto. Campo vazio não apaga | PIX antigo, compra de esgotado e a senha de baixa iguais. Pagamento, KYC, motoboy e admin seguem sem a senha do site |
 | 2026-11-28 | Senha do site pode abrir sozinha na data | `decideSiteProtection` em `GET /api/is-protected`. Cronômetro em “Acesso Restrito”. O admin grava as três chaves em sequência. Sem chave nova, a senha de hoje continua | PIX antigo, compra de esgotado, senha de baixa, n8n e a cópia 48h iguais. Sem coluna nova. `/admin`, checkout, PIX, KYC, motoboy e corrigir entrega continuam fora |
 | 2026-11-27 | Card Pré-confirmados no painel do admin principal | Fila pendente com foto, cliente, pedido, valor, quem pré-confirmou e quando. Aprovar e Recusar na linha. A vendedora não vê | PIX já pago continua pago. Compra de esgotado, Cell Tech, senha de baixa, n8n, CORS, domínios e a cópia 48h iguais. Sem endpoint novo |
 | 2026-11-27 | Pré-confirmação da vendedora | A fila guarda quem, quando, nota e comprovante. O pedido só vira pago na aprovação do admin principal | PIX já pago continua pago. Compra de esgotado, Cell Tech, anabolizante, senha de baixa e a cópia 48h iguais. Sem n8n e sem WhatsApp novo nessa fila |

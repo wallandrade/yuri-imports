@@ -6,18 +6,40 @@
  * sem montar o host, essa visita não é gasta na tela de senha.
  */
 
-const PAYMENT_PATHS = ["/checkout", "/pix/", "/pix", "/success", "/pagamento", "/payment-link", "/redefinir-senha", "/corrigir-entrega"];
+const PAYMENT_PATHS = ["/checkout", "/pix", "/success", "/pagamento", "/payment-link", "/redefinir-senha", "/corrigir-entrega"];
+
+export function normalizeSitePath(location: string): string {
+  const raw = String(location || "").split("#")[0]?.split("?")[0] || "/";
+  let path = raw;
+  if (raw.startsWith("http://") || raw.startsWith("https://")) {
+    try {
+      path = new URL(raw).pathname;
+    } catch {
+      path = raw;
+    }
+  }
+  if (!path.startsWith("/")) path = `/${path}`;
+  path = path.replace(/\/{2,}/g, "/");
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  return path || "/";
+}
+
+function isPathOrChild(path: string, base: string): boolean {
+  return path === base || path.startsWith(`${base}/`);
+}
 
 export function isPaymentPath(location: string): boolean {
-  return PAYMENT_PATHS.some((p) => location === p || location.startsWith(`${p}/`) || location.startsWith(`${p}?`));
+  const path = normalizeSitePath(location);
+  return PAYMENT_PATHS.some((base) => isPathOrChild(path, base));
 }
 
 /** Rotas que o SitePasswordGate já deixava passar sem esperar a senha do site. */
 export function isSitePasswordExemptPath(location: string): boolean {
-  return location.startsWith("/admin")
-    || location.startsWith("/kyc")
-    || location.startsWith("/motoboy")
-    || isPaymentPath(location);
+  const path = normalizeSitePath(location);
+  return isPathOrChild(path, "/admin")
+    || isPathOrChild(path, "/kyc")
+    || isPathOrChild(path, "/motoboy")
+    || isPaymentPath(path);
 }
 
 export function shouldMountStorefrontWidgets(input: {

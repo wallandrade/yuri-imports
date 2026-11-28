@@ -99,7 +99,8 @@ export function normalizeSiteReleaseAt(value: unknown): { ok: true; value: strin
   if (!match || !parsed) {
     return { ok: false, message: "Data ou hora inválida. Use o horário de Brasília." };
   }
-  return { ok: true, value: `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}` };
+  const seconds = match[6] ? `:${match[6]}` : "";
+  return { ok: true, value: `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}${seconds}` };
 }
 
 export function normalizeSiteReleaseMessage(value: unknown): { ok: true; value: string } | { ok: false; message: string } {

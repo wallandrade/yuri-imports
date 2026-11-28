@@ -18,7 +18,10 @@ test("interprets the release clock as America/Sao_Paulo", () => {
   assert.equal(parseSaoPauloDateTime("2026-02-31T10:00"), null);
   const normalized = normalizeSiteReleaseAt("2026-11-20T21:00:45");
   assert.equal(normalized.ok, true);
-  if (normalized.ok) assert.equal(normalized.value, "2026-11-20T21:00");
+  if (normalized.ok) assert.equal(normalized.value, "2026-11-20T21:00:45");
+  const minute = normalizeSiteReleaseAt("2026-11-20T21:00");
+  assert.equal(minute.ok, true);
+  if (minute.ok) assert.equal(minute.value, "2026-11-20T21:00");
   assert.equal(normalizeSiteReleaseAt("amanha").ok, false);
 });
 

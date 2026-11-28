@@ -2,6 +2,10 @@ import { Router, type IRouter } from "express";
 import { db, productsTable, siteSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { requirePrimaryAdmin } from "./admin-auth";
+import { writeAdminAuditFromRequest } from "../lib/admin-audit";
+import { readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
+import { verifyPasswordLimiter } from "../lib/site-password-attempts";
+import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
 import { getR2MissingConfig, isR2Configured, uploadSiteSettingImageToR2 } from "../lib/r2";
 import {
@@ -173,7 +177,12 @@ router.get("/admin/settings", requirePrimaryAdmin, async (_req, res) => {
     const rows = await db.select().from(siteSettingsTable);
     const out: Record<string, string> = {};
     for (const row of rows) {
-      if (ALLOWED_KEYS.includes(row.key)) out[row.key] = row.value;
+      if (!ALLOWED_KEYS.includes(row.key)) continue;
+      if (row.key === "site_password" || row.key === "payment_password") {
+        if (String(row.value || "").length > 0) out[`${row.key}_set`] = "1";
+        continue;
+      }
+      out[row.key] = row.value;
     }
     res.json(out);
   } catch {
@@ -233,10 +242,22 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
       }
     }
     const blankThemeColor = key === "store_theme_color" && !String(value ?? "").trim();
+    const isGatePassword = key === "site_password" || key === "payment_password";
+    if (isGatePassword && !String(value ?? "").trim()) {
+      res.json({ ok: true, kept: true });
+      return;
+    }
+    if (isGatePassword) {
+      const message = sitePasswordSaveError(value);
+      if (message) {
+        res.status(400).json({ error: "INVALID_VALUE", message });
+        return;
+      }
+    }
     if (!value || blankThemeColor || (key === "store_theme_preset" && String(value).trim() === "default")) {
       await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
     } else {
-      let storedValue = themeColor ?? value;
+      let storedValue = isGatePassword ? hashSitePassword(String(value)) : (themeColor ?? value);
       if ((WHATSAPP_CHANNEL_SETTING_KEYS as readonly string[]).includes(key) && key !== WHATSAPP_SUPPORT_DELIVERY_SETTING) {
         const message = whatsappChannelSaveError(String(value ?? ""));
         if (message) {
@@ -384,6 +405,18 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
         .onDuplicateKeyUpdate({
           set: { value: storedValue, updatedAt: new Date() },
         });
+      if (isGatePassword) {
+        const session = (req as { adminSession?: { username?: string; role?: string } }).adminSession;
+        void writeAdminAuditFromRequest(req, {
+          actorUsername: session?.username || "admin",
+          actorRole: session?.role || "admin",
+          action: "senha_definida",
+          entityType: "site_settings",
+          entityId: key,
+          before: null,
+          after: { set: true },
+        });
+      }
     }
     res.json({ ok: true });
   } catch (err) {
@@ -392,33 +425,78 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
   }
 });
 
+function clientIp(req: { ip?: string; get?: (name: string) => string | undefined }): string {
+  const forwarded = String(req.get?.("x-forwarded-for") || "").split(",")[0]?.trim();
+  return forwarded || req.ip || "unknown";
+}
+
 /** POST /api/verify-password — public endpoint to verify site or payment password */
 router.post("/verify-password", async (req, res) => {
   try {
     const { type, password } = req.body as { type?: string; password?: string };
     if (!type || !password) { res.status(400).json({ ok: false }); return; }
-    const key = type === "payment" ? "payment_password" : "site_password";
+    const kind = type === "payment" ? "payment" : "site";
+    const key = kind === "payment" ? "payment_password" : "site_password";
+    const ip = clientIp(req);
     const row = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
     const stored = row[0]?.value;
     if (!stored) { res.json({ ok: true, protected: false }); return; }
-    res.json({ ok: password === stored, protected: true });
+    const match = matchSitePassword(password, stored);
+    if (!match.ok) {
+      const failure = verifyPasswordLimiter.fail(ip, Date.now());
+      if (failure.blocked) {
+        res.setHeader("Retry-After", String(failure.retryAfterSec));
+        res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
+        return;
+      }
+      res.json({ ok: false, protected: true });
+      return;
+    }
+    verifyPasswordLimiter.succeed(ip);
+    if (match.legacy) {
+      const nextHash = hashSitePassword(password);
+      await db
+        .insert(siteSettingsTable)
+        .values({ key, value: nextHash, updatedAt: new Date() })
+        .onDuplicateKeyUpdate({ set: { value: nextHash, updatedAt: new Date() } });
+    }
+    if (!setSiteAccessCookie(res, kind)) {
+      res.status(503).json({ ok: false, error: "SITE_ACCESS_UNAVAILABLE" });
+      return;
+    }
+    res.json({ ok: true, protected: true });
   } catch {
     res.status(500).json({ ok: false });
   }
 });
 
 /** GET /api/is-protected — check if site/payment is password protected */
-router.get("/is-protected", async (_req, res) => {
+router.get("/is-protected", async (req, res) => {
   try {
     const rows = await db.select().from(siteSettingsTable);
     const settings: Record<string, string> = {};
     for (const row of rows) settings[row.key] = row.value;
     const decision = decideSiteProtection(settings, new Date());
+    const siteOpen = !decision.site || readRequestSiteAccess(req, "site");
+    const paymentOpen = !decision.payment || readRequestSiteAccess(req, "payment");
     res.set("Cache-Control", "no-store");
-    res.json(decision);
+    res.json({
+      site: !siteOpen,
+      payment: !paymentOpen,
+      configuredSite: decision.site,
+      configuredPayment: decision.payment,
+      release: siteOpen ? null : decision.release,
+    });
   } catch {
     res.set("Cache-Control", "no-store");
-    res.json({ site: false, payment: false, release: null });
+    res.json({
+      site: true,
+      payment: false,
+      configuredSite: true,
+      configuredPayment: false,
+      release: null,
+      unavailable: true,
+    });
   }
 });
 
@@ -431,6 +509,18 @@ router.delete("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, as
       return;
     }
     await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+    if (key === "site_password" || key === "payment_password") {
+      const session = (req as { adminSession?: { username?: string; role?: string } }).adminSession;
+      void writeAdminAuditFromRequest(req, {
+        actorUsername: session?.username || "admin",
+        actorRole: session?.role || "admin",
+        action: "senha_removida",
+        entityType: "site_settings",
+        entityId: key,
+        before: null,
+        after: { set: false },
+      });
+    }
     res.json({ ok: true });
   } catch (err) {
     console.error("[Settings] Delete error:", err);

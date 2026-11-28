@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-28 | Senha do site vira cookie httpOnly e a vitrine falha fechada | `GET /api/products` sem ids responde 401 enquanto a senha vale. Checkout pede `?ids=`. Senha nova é scrypt; texto puro legado regrava no acerto. `POST /api/verify-password` tem limite. Falha do `GET /api/is-protected` devolve `site: true` | PIX, webhook, compra de esgotado e a senha de baixa iguais. Pagamento, KYC, motoboy e admin continuam sem a senha do site |
 | 2026-11-28 | Senha do site não sai no GET e a tela não libera só no relógio do celular | `GET /api/is-protected` devolve `site`, `payment` e `release`. A senha fica no POST de verificação. Ao zerar, a tela pergunta de novo. Widgets não montam antes dessa resposta | Falha da consulta ainda abre a vitrine. Senha de baixa, PIX antigo e checkout token iguais |
 | 2026-11-28 | Aviso de backup só para o celular do dono | `BACKUP_ALERT_PHONE` (DDI 55, sem hífen). O número não está no git. Id de grupo não chama a Z-API. Falha da Z-API fica no log, sem token. O texto tira `mysql://` e URL da instância | CORS, checkout token e a senha de baixa iguais. Nenhum aviso novo em grupo de cliente |
 | 2026-11-27 | Card do painel não baixa o comprovante | `GET` com `includeProof=0` não seleciona `proof_url` e a resposta leva `proofUrl: null`. A aba Pré-confirmações continua com o arquivo | CORS e a senha de baixa iguais |
@@ -63,7 +64,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 - `ADMIN_ALLOW_QUERY_TOKEN` nasce desligado. Cookie e Bearer continuam. `true` religa `?token=` só na sessão admin.
 - Senha de admin nova: PBKDF2-SHA256, 120 mil iterações, comparação em tempo constante. Hash SHA-256 já gravado ainda autentica. Troca de senha e seed gravam PBKDF2. O login não reescreve o hash antigo.
 - Baixa Motoboy/Minas: se não houver hash em `site_settings`, só `INVENTORY_EXIT_PASSWORD` semeia. Variável vazia não grava senha. Hash já gravado permanece até alguém definir outra senha.
-- Senha do site: `GET /api/is-protected` não devolve `site_password` nem `payment_password`. `Cache-Control: no-store`. A decisão usa o relógio do servidor em America/Sao_Paulo. Prova social, o modal da relâmpago e o chat de compostos não montam na tela “Acesso Restrito” nem antes da resposta.
+- Senha do site: `GET /api/is-protected` não devolve `site_password` nem `payment_password`. `Cache-Control: no-store`. A decisão usa o relógio do servidor em America/Sao_Paulo. O desbloqueio é o cookie httpOnly `yury_site_unlock` (12 h, assinado com `CHECKOUT_TOKEN_SECRET`). Sem esse cookie, `GET /api/products` sem `ids` responde 401 e não manda preços. `?ids=` devolve só esses produtos, para o checkout. Senha nova tem no mínimo 6 caracteres e é gravada com scrypt. Texto puro antigo confere e é regravado no acerto. Campo vazio no admin não apaga. `GET /api/admin/settings` só diz se a senha existe. `POST /api/verify-password` entra no limite de escrita pública e bloqueia depois de várias falhas. Se essa leitura falha, a resposta é `site: true`. Prova social, o modal da relâmpago e o chat de compostos não montam na tela “Acesso Restrito” nem antes da resposta. A senha de baixa de estoque não usa esse hash.
 
 ## Health
 

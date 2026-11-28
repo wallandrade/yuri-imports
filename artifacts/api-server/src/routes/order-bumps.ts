@@ -1,6 +1,8 @@
 import { Router, type IRouter } from "express";
 import { db, orderBumpsTable } from "@workspace/db";
-import { eq, asc } from "drizzle-orm";
+import { eq, asc, inArray } from "drizzle-orm";
+import { parseCatalogIds } from "../lib/site-catalog-access";
+import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 import crypto from "crypto";
 import { requirePrimaryAdmin } from "./admin-auth";
 
@@ -33,14 +35,23 @@ function mapBump(b: typeof orderBumpsTable.$inferSelect) {
 // ---------------------------------------------------------------------------
 router.get("/order-bumps", async (req, res) => {
   try {
-    const { productId } = req.query as Record<string, string>;
+    const { productId, productIds } = req.query as Record<string, string>;
+    const ids = parseCatalogIds(productIds || productId);
+    const access = await visitorCatalogAccess(req);
+    if (!access.full && ids.length === 0) {
+      res.set("Cache-Control", "no-store");
+      res.json({ bumps: [] });
+      return;
+    }
     const rows = await db
       .select()
       .from(orderBumpsTable)
       .where(
-        productId
-          ? eq(orderBumpsTable.productId, productId)
-          : eq(orderBumpsTable.isActive, true)
+        ids.length === 1
+          ? eq(orderBumpsTable.productId, ids[0])
+          : ids.length > 1
+            ? inArray(orderBumpsTable.productId, ids)
+            : eq(orderBumpsTable.isActive, true)
       )
       .orderBy(asc(orderBumpsTable.sortOrder), asc(orderBumpsTable.createdAt));
 

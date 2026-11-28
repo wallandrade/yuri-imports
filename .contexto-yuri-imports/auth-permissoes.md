@@ -38,7 +38,7 @@ RBAC/admin e auth de cliente **como implementados**. Precedência: código > mem
 ## Site / payment password gate
 
 - FE: `SitePasswordGate` / `PaymentPasswordGate` — barreira de acesso ao site ou ao link de pagamento, **não** é auth de admin nem de cliente.
-- A senha não sai em `GET /api/is-protected`. Quem libera no horário é o servidor (`decideSiteProtection`).
+- A senha não sai em `GET /api/is-protected`. Quem libera no horário é o servidor (`decideSiteProtection`). O visitante entra com o cookie httpOnly `yury_site_unlock`, não com `sessionStorage`. Sem cookie, a lista de produtos não sai.
 - Prova social, promoção relâmpago e o chat de compostos só montam quando `shouldMountStorefrontWidgets` é verdadeiro (rota isenta, sessão `ka_site_unlocked`, ou `GET /api/is-protected` com `site: false`). Na espera e com `site: true` eles ficam desmontados, então o sorteio não grava a visita.
 - Fora da senha do site: `/admin`, `/kyc`, `/motoboy`, `/checkout`, `/pix`, `/success`, `/pagamento`, `/payment-link`, `/redefinir-senha` e `/corrigir-entrega`.
 

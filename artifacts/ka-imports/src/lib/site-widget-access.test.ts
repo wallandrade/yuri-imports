@@ -28,6 +28,22 @@ test("rotas isentas continuam fora da senha do site", () => {
   }
 });
 
+test("prefixo parecido não libera a senha do site", () => {
+  for (const location of [
+    "/admin-x",
+    "/administrator",
+    "/kycfoo",
+    "/motoboy-extra",
+    "/motoboys",
+    "/checkout-foo",
+    "/pixel",
+    "/successful",
+    "/pagamento-extra",
+  ]) {
+    assert.equal(isSitePasswordExemptPath(location), false, location);
+  }
+});
+
 test("vitrine e checkout de seller continuam atrás da senha do site", () => {
   for (const location of ["/", "/produto/1", "/loja/checkout", "/ofertas", "/login", "/rifas/pix/1"]) {
     assert.equal(isSitePasswordExemptPath(location), false, location);

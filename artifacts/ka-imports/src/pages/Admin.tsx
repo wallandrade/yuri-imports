@@ -2967,24 +2967,37 @@ export default function Admin() {
     finally { setProductsLoading(false); }
   }, [handleUnauthorized]);
 
+  const settingsFetchSeq = useRef(0);
+  const settingsFetchAbort = useRef<AbortController | null>(null);
   const fetchSettings = useCallback(async (options?: { adminOnly?: boolean }): Promise<boolean> => {
+    const requestId = settingsFetchSeq.current + 1;
+    settingsFetchSeq.current = requestId;
+    settingsFetchAbort.current?.abort();
+    const controller = new AbortController();
+    settingsFetchAbort.current = controller;
     try {
-      const res = await fetch(`${BASE}/api/admin/settings`, { headers: authHeaders() });
+      const res = await fetch(`${BASE}/api/admin/settings`, { headers: authHeaders(), signal: controller.signal });
+      if (requestId !== settingsFetchSeq.current) return false;
       if (res.status === 401) { handleUnauthorized(); return false; }
       if (res.ok) {
         const data = await res.json() as Record<string, string>;
+        if (requestId !== settingsFetchSeq.current) return false;
         setSettings(data);
         return true;
       }
       if (options?.adminOnly) return false;
 
       // Fallback to public endpoint if admin endpoint is temporarily unavailable.
-      const publicRes = await fetch(`${BASE}/api/settings`);
+      const publicRes = await fetch(`${BASE}/api/settings`, { signal: controller.signal });
+      if (requestId !== settingsFetchSeq.current) return false;
       if (publicRes.ok) {
         const data = await publicRes.json() as Record<string, string>;
+        if (requestId !== settingsFetchSeq.current) return false;
         setSettings(data);
       }
-    } catch { /* ignore */ }
+    } catch {
+      if (requestId !== settingsFetchSeq.current) return false;
+    }
     return false;
   }, [handleUnauthorized]);
 
@@ -21099,11 +21112,12 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
   const savedSiteReleaseEnabled = settings["site_release_enabled"];
   const savedSiteReleaseAt = settings["site_release_at"];
   const savedSiteReleaseMessage = settings["site_release_message"];
-  const sitePasswordSaved = String(settings["site_password"] ?? "").length > 0;
+  const sitePasswordSaved = settings["site_password_set"] === "1" || String(settings["site_password"] ?? "").length > 0;
+  const paymentPasswordSaved = settings["payment_password_set"] === "1" || String(settings["payment_password"] ?? "").length > 0;
   const siteReleaseSyncPaused = useRef(false);
   const siteProtectionRequest = useRef(0);
   const [siteReleaseRevision, setSiteReleaseRevision] = useState(0);
-  const [siteProtection, setSiteProtection] = useState<{ site?: boolean; release?: unknown } | null>(null);
+  const [siteProtection, setSiteProtection] = useState<{ site?: boolean; configuredSite?: boolean; release?: unknown } | null>(null);
 
   const refreshSiteProtection = useCallback(async () => {
     const requestId = siteProtectionRequest.current + 1;
@@ -21113,9 +21127,13 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
       const res = await fetch(`${BASE}/api/is-protected`, { cache: "no-store" });
       if (requestId !== siteProtectionRequest.current) return;
       if (!res.ok) return;
-      const data = await res.json() as { site?: boolean; release?: unknown };
+      const data = await res.json() as { site?: boolean; configuredSite?: boolean; release?: unknown };
       if (requestId !== siteProtectionRequest.current) return;
-      setSiteProtection({ site: data.site === true, release: data.release ?? null });
+      setSiteProtection({
+        site: data.site === true,
+        configuredSite: typeof data.configuredSite === "boolean" ? data.configuredSite : undefined,
+        release: data.release ?? null,
+      });
     } catch {
       if (requestId !== siteProtectionRequest.current) return;
     }
@@ -21998,16 +22016,33 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                   type={showSitePw ? "text" : "password"}
                   value={sitePw}
                   onChange={(e) => setSitePw(e.target.value)}
-                  placeholder="Deixe vazio para acesso livre"
+                  placeholder={sitePasswordSaved ? "Nova senha (vazio mantém a atual)" : "Mínimo de 6 caracteres"}
                   className="w-full h-10 px-3 pr-10 rounded-xl border-2 border-border outline-none focus:border-primary text-sm"
                 />
                 <button type="button" onClick={() => setShowSitePw((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground">
                   {showSitePw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              <Button size="sm" onClick={() => sitePw ? onSave("site_password", sitePw) : onDelete("site_password")}>
+              <Button size="sm" onClick={() => {
+                const next = sitePw.trim();
+                if (!next) {
+                  toast.message(sitePasswordSaved ? "Senha atual mantida." : "Informe uma senha ou deixe a loja aberta.");
+                  return;
+                }
+                if (next.length < 6) {
+                  toast.error("A senha precisa ter pelo menos 6 caracteres.");
+                  return;
+                }
+                void onSave("site_password", next);
+                setSitePw("");
+              }}>
                 Salvar
               </Button>
+              {sitePasswordSaved ? (
+                <Button size="sm" variant="outline" onClick={() => { void onDelete("site_password"); }}>
+                  Remover
+                </Button>
+              ) : null}
             </div>
             {sitePasswordCardStatus(sitePasswordSaved, siteProtection) === "active" && (
               <p className="text-xs text-emerald-600 mt-2 flex items-center gap-1"><CheckCircle className="w-3 h-3" />{SITE_PASSWORD_ACTIVE_LABEL}</p>
@@ -22084,18 +22119,35 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
                   type={showPaymentPw ? "text" : "password"}
                   value={paymentPw}
                   onChange={(e) => setPaymentPw(e.target.value)}
-                  placeholder="Deixe vazio para acesso livre"
+                  placeholder={paymentPasswordSaved ? "Nova senha (vazio mantém a atual)" : "Mínimo de 6 caracteres"}
                   className="w-full h-10 px-3 pr-10 rounded-xl border-2 border-border outline-none focus:border-primary text-sm"
                 />
                 <button type="button" onClick={() => setShowPaymentPw((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground">
                   {showPaymentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              <Button size="sm" onClick={() => paymentPw ? onSave("payment_password", paymentPw) : onDelete("payment_password")}>
+              <Button size="sm" onClick={() => {
+                const next = paymentPw.trim();
+                if (!next) {
+                  toast.message(paymentPasswordSaved ? "Senha atual mantida." : "Informe uma senha ou deixe o link aberto.");
+                  return;
+                }
+                if (next.length < 6) {
+                  toast.error("A senha precisa ter pelo menos 6 caracteres.");
+                  return;
+                }
+                void onSave("payment_password", next);
+                setPaymentPw("");
+              }}>
                 Salvar
               </Button>
+              {paymentPasswordSaved ? (
+                <Button size="sm" variant="outline" onClick={() => { void onDelete("payment_password"); }}>
+                  Remover
+                </Button>
+              ) : null}
             </div>
-            {settings["payment_password"] && (
+            {paymentPasswordSaved && (
               <p className="text-xs text-emerald-600 mt-2 flex items-center gap-1"><CheckCircle className="w-3 h-3" />Proteção ativa</p>
             )}
           </div>
