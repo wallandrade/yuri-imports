@@ -1,3 +1,5 @@
+import { UNVERIFIED_CLIENT_KEY } from "./client-ip";
+
 export const VERIFY_PASSWORD_PATH = "/api/verify-password";
 
 type Bucket = {
@@ -78,3 +80,14 @@ export function createPasswordAttemptLimiter(options?: {
 }
 
 export const verifyPasswordLimiter = createPasswordAttemptLimiter();
+
+/** Quem não passou pela Vercel divide um balde menor, separado do visitante. */
+export const unverifiedPasswordLimiter = createPasswordAttemptLimiter({
+  maxRequests: 5,
+  maxFailures: 3,
+  blockMs: 15 * 60 * 1000,
+});
+
+export function passwordLimiterFor(ip: string): PasswordAttemptLimiter {
+  return ip === UNVERIFIED_CLIENT_KEY ? unverifiedPasswordLimiter : verifyPasswordLimiter;
+}

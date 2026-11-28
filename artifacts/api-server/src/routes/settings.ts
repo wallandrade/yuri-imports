@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { clearSiteAccessCookie, passwordFingerprint, readRequestSiteAccess, setSiteAccessCookie } from "../lib/site-access-cookie";
-import { verifyPasswordLimiter } from "../lib/site-password-attempts";
+import { passwordLimiterFor } from "../lib/site-password-attempts";
 import { resolveClientIp } from "../lib/client-ip";
 import { upgradeLegacyGatePasswords } from "../lib/site-password-migrate";
 import { hashSitePassword, matchSitePassword, sitePasswordSaveError } from "../lib/site-password-secret";
@@ -428,10 +428,9 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
   }
 });
 
-function clientIp(req: { get(name: string): string | undefined; ip?: string }): string {
+function clientIp(req: { get(name: string): string | undefined }): string {
   return resolveClientIp({
     get: (name) => req.get(name),
-    reqIp: req.ip,
     secret: process.env.STOREFRONT_PROXY_SECRET,
   }).ip;
 }
@@ -445,12 +444,13 @@ router.post("/verify-password", async (req, res) => {
     const kind = type === "payment" ? "payment" : "site";
     const key = kind === "payment" ? "payment_password" : "site_password";
     const ip = clientIp(req);
+    const limiter = passwordLimiterFor(ip);
     const row = await db.select().from(siteSettingsTable).where(eq(siteSettingsTable.key, key));
     const stored = row[0]?.value;
     if (!stored) { res.json({ ok: true, protected: false }); return; }
     const match = matchSitePassword(password, stored);
     if (!match.ok) {
-      const failure = verifyPasswordLimiter.fail(ip, Date.now());
+      const failure = limiter.fail(ip, Date.now());
       if (failure.blocked) {
         res.setHeader("Retry-After", String(failure.retryAfterSec));
         res.status(429).json({ ok: false, error: "RATE_LIMITED", retryAfterSec: failure.retryAfterSec });
@@ -459,7 +459,7 @@ router.post("/verify-password", async (req, res) => {
       res.json({ ok: false, protected: true });
       return;
     }
-    verifyPasswordLimiter.succeed(ip);
+    limiter.succeed(ip);
     const storedForCookie = match.legacy ? hashSitePassword(password) : stored;
     if (match.legacy) {
       await db

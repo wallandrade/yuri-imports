@@ -8,7 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
-| 2026-11-28 | O `/api` da Vercel leva um segredo de borda | Os dois `vercel.json` apagam e gravam de novo `x-storefront-proxy-secret` antes do rewrite. O rewrite para a DigitalOcean continua | Sem mudança de domínio. O DNS da loja segue na Cloudflare só como nameserver; o `www` aponta para a Vercel |
+| 2026-11-28 | O `/api` da Vercel leva um segredo de borda | Os dois `vercel.json` mandam `/api` para a DigitalOcean na mesma rota que apaga e grava `x-storefront-proxy-secret`. O fallback da página continua no rewrite | Sem mudança de domínio. O DNS da loja segue na Cloudflare só como nameserver; o `www` aponta para a Vercel |
 | 2026-11-28 | Senha do site com liberação por data | `lib/site-release.ts` decide `GET /api/is-protected`. Chaves `site_release_*` em `site_settings`, fora de `PUBLIC_KEYS`. Sem ALTER | Pedido, PIX e a senha de baixa iguais. Sem `tenant_id` |
 | 2026-11-28 | Jobs de backup da mídia e do atraso | Scripts em `scripts/src/`. O painel do app `yuri-imports` é que cria o agendamento; o repo não tem spec `.do/` | A API e o dump `db-backup-r2` continuam como estavam. Sem tabela nova |
 | 2026-11-28 | Manifest da loja usa os ícones 192 e 512 | `public/manifest.webmanifest` ligado no `index.html`. `favicon-32.png` tem fundo transparente. O Apple Touch (180) usa o verde `#166534`, sem canto branco | CSP, rewrite da Vercel e a logo do cabeçalho iguais. O `sw.js` continua só notificação |
@@ -129,7 +129,7 @@ APPCNPay, DentPeg, webhooks, Cloudflare R2, Brevo, WhatsApp (links), SSE admin, 
 ## Deploy
 
 - **API:** Railway + Nixpacks — serviço `@workspace/api-server` ligado a GitHub **`wallandrade/barbearia`** / branch **`main`** (auto-deploy on push). Start: `railway.json` + `nixpacks.toml`.
-- **FE:** Vercel — `vercel.json` / `artifacts/ka-imports/vercel.json` reescreve `/api/*` → `https://yuri-imports-9483v.ondigitalocean.app/api/:path*`. O browser fala com o mesmo host da loja. O host da API resolve em IPs da Cloudflare da App Platform, e o ingress fica atrás disso. A rota da Vercel grava de novo `x-storefront-proxy-secret` nesse caminho. O `manifest.webmanifest` fica fora desse rewrite e aponta `/icon-192.png` e `/icon-512.png`. `favicon-32.png` é RGBA transparente; `apple-touch-icon.png` é RGB com fundo `#166534`.
+- **FE:** Vercel — `vercel.json` / `artifacts/ka-imports/vercel.json` mandam `/api/(.*)` para `https://yuri-imports-9483v.ondigitalocean.app/api/$1` na mesma rota que grava `x-storefront-proxy-secret`. O browser fala com o mesmo host da loja. O host da API resolve em IPs da Cloudflare da App Platform, e o ingress fica atrás disso. O `manifest.webmanifest` fica fora desse rewrite e aponta `/icon-192.png` e `/icon-512.png`. `favicon-32.png` é RGBA transparente; `apple-touch-icon.png` é RGB com fundo `#166534`.
 - **Jobs de backup:** App Platform `yuri-imports`. Dump `db-backup-r2`, mídia `media-backup-r2`, vigilante `backup-watchdog`. YAML e envs em `docs/DB_BACKUP_R2.md` e `docs/MEDIA_BACKUP_R2.md`. Não há spec `.do/` aplicada pelo repo.
 - Remote **`oficialkaimports`** existe em paralelo (histórico divergente); **não** é o source do Railway deste serviço.
 - Anti-padrão: no Railway, **Redeploy** do deployment antigo (ex. frete grátis) sem puxar a `main` nova — a API fica sem settings novas (ex. `motoboy_eligible_product_ids` → 400 `INVALID_KEY`). Preferir deploy da `main` atual (push novo ou Deploy latest).

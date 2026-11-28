@@ -1,37 +1,35 @@
 import crypto from "crypto";
 
 /**
- * IP do cliente para o limite de taxa.
+ * IP do cliente para o limite de taxa da loja.
  *
- * Cadeia da loja: o browser chama `/api` no mesmo host. A Vercel reescreve para
- * `yuri-imports-9483v.ondigitalocean.app`. O DNS desse host cai na Cloudflare
- * que a App Platform coloca na frente, e só então no ingress da DigitalOcean.
- * `req.ip` com `trust proxy` 1 lê `x-forwarded-for`, e a DO documenta esse
- * header como o IP do ingress, não o do visitante. Por isso o limite juntava
- * todo mundo.
+ * O browser chama `/api` no mesmo host. A rota da Vercel, com dest e o
+ * segredo no mesmo item, encaminha para a App Platform. `req.ip` com
+ * `trust proxy` 1 é o IP do ingress, não o do visitante.
  *
- * `do-connecting-ip` não entra na conta. A página de suporte da DO só diz que
- * a plataforma adiciona o header com o IP do cliente e que `x-forwarded-for`
- * é o IP do ingress. Não diz que o ingress troca o valor quando o cliente
- * manda o header, nem que o container só recebe tráfego pelo ingress.
+ * `do-connecting-ip` não entra. A DO só diz que adiciona o header e que
+ * `x-forwarded-for` é o IP do ingress. Não documenta que o ingress troca
+ * um valor enviado pelo cliente, nem que o container só recebe tráfego
+ * por ali.
  * https://docs.digitalocean.com/support/where-can-i-find-the-client-ip-address-of-a-request-connecting-to-my-app/
- * Sem essa garantia, confiar no header deixa o cliente escolher o balde.
  *
- * O visitante só vale quando a requisição passou pela nossa Vercel. O
- * `vercel.json` apaga e regrava `x-storefront-proxy-secret` na borda. A
- * comparação é em tempo constante e o segredo precisa ter 32 caracteres.
- * Aí o IP sai de `x-vercel-forwarded-for` (a Vercel sobrescreve; não é o
- * `x-forwarded-for` que a DO troca). Sem o segredo, ou com header forjado,
- * todo mundo cai na mesma chave `direct-unverified`. Não dá para abrir um
- * balde novo inventando `x-forwarded-for`, `x-real-ip` ou `do-connecting-ip`.
+ * Com `x-storefront-proxy-secret` válido, o visitante é `x-real-ip`.
+ * Se esse header vier em lista, ou se só houver `x-forwarded-for`, vale o
+ * último IP, o salto que a Vercel acrescenta. O primeiro IP fica com quem
+ * chamou e não entra na conta. `x-vercel-forwarded-for` não entra: a página
+ * de rewrite para origem externa garante `x-real-ip` e `x-forwarded-for`.
+ * https://vercel.com/docs/routing/rewrites
+ * https://vercel.com/docs/headers/request-headers
  *
- * Fontes da Vercel: https://vercel.com/docs/headers/request-headers
- * e https://vercel.com/docs/project-configuration#transform-object-definition
+ * Sem o segredo, a chave é `direct-unverified`. Header forjado não abre
+ * outro balde. Esse balde tem teto próprio, mais baixo, e não inclui
+ * webhook, Z-API nem chamada de servidor.
  */
 
 export const STOREFRONT_PROXY_SECRET_HEADER = "x-storefront-proxy-secret";
 export const STOREFRONT_PROXY_SECRET_MIN = 32;
 export const UNVERIFIED_CLIENT_KEY = "direct-unverified";
+export const UNVERIFIED_RATE_MAX = 5;
 
 const IPV4 = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
@@ -40,21 +38,17 @@ export type ClientIpSource = "vercel" | "unverified";
 export type ClientIpDecision = {
   ip: string;
   source: ClientIpSource;
-  reqIp: string;
-  doConnectingIp: string;
 };
 
 export type ClientIpLookup = {
   get(name: string): string | undefined;
-  reqIp?: string | null;
   secret?: string | null;
 };
 
-function logToken(value: string | null | undefined): string {
-  const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  if (!clean) return "absent";
-  return clean.slice(0, 64);
-}
+export type RateLimitRule = {
+  windowMs: number;
+  max: number;
+};
 
 function isIp(value: string): boolean {
   if (IPV4.test(value)) return true;
@@ -64,12 +58,20 @@ function isIp(value: string): boolean {
   return groups.length >= 3 && groups.length <= 8;
 }
 
-function firstIp(value: string | undefined): string | null {
+function listedIps(value: string | undefined): string[] {
+  const found: string[] = [];
   for (const part of String(value ?? "").split(",")) {
     const text = part.trim().replace(/^\[|\]$/g, "").replace(/^::ffff:/i, "");
-    if (isIp(text)) return text;
+    if (isIp(text)) found.push(text);
   }
-  return null;
+  return found;
+}
+
+/** Um IP só, ou o último de uma lista. Nunca o primeiro quando há mais de um. */
+function lastHop(value: string | undefined): string | null {
+  const ips = listedIps(value);
+  if (ips.length === 0) return null;
+  return ips[ips.length - 1];
 }
 
 function secretsMatch(presented: string, expected: string): boolean {
@@ -80,17 +82,32 @@ function secretsMatch(presented: string, expected: string): boolean {
 }
 
 export function resolveClientIp(input: ClientIpLookup): ClientIpDecision {
-  const reqIp = logToken(input.reqIp);
-  const doConnectingIp = logToken(input.get("do-connecting-ip"));
   const secret = String(input.secret ?? "");
   const presented = String(input.get(STOREFRONT_PROXY_SECRET_HEADER) ?? "");
-  const visitor = secretsMatch(presented, secret)
-    ? firstIp(input.get("x-vercel-forwarded-for"))
-    : null;
-  if (visitor) {
-    return { ip: visitor, source: "vercel", reqIp, doConnectingIp };
+  if (!secretsMatch(presented, secret)) {
+    return { ip: UNVERIFIED_CLIENT_KEY, source: "unverified" };
   }
-  return { ip: UNVERIFIED_CLIENT_KEY, source: "unverified", reqIp, doConnectingIp };
+  const visitor = lastHop(input.get("x-real-ip")) ?? lastHop(input.get("x-forwarded-for"));
+  if (!visitor) return { ip: UNVERIFIED_CLIENT_KEY, source: "unverified" };
+  return { ip: visitor, source: "vercel" };
+}
+
+/** Teto menor quando o cliente não passou pela Vercel. O visitante confirmado fica na regra da rota. */
+export function limitForSource(rule: RateLimitRule, source: ClientIpSource): RateLimitRule {
+  if (source !== "unverified") return rule;
+  return { windowMs: rule.windowMs, max: Math.min(rule.max, UNVERIFIED_RATE_MAX) };
+}
+
+/** HMAC truncado. O log não leva o IP. Sem segredo de 32 caracteres, não há hash. */
+export function clientIpLogFields(
+  ip: string,
+  source: ClientIpSource,
+  secret: string | null | undefined,
+): { source: ClientIpSource; ipHash: string | null } {
+  const key = String(secret ?? "").trim();
+  if (key.length < STOREFRONT_PROXY_SECRET_MIN) return { source, ipHash: null };
+  const ipHash = crypto.createHmac("sha256", key).update(ip).digest("hex").slice(0, 12);
+  return { source, ipHash };
 }
 
 export function shouldSampleClientIp(count: number): boolean {

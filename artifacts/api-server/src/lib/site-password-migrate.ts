@@ -1,15 +1,16 @@
 import { db, siteSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { planLegacyPasswordUpgrade } from "./site-password-secret";
+import { markPlaintextPasswordsRejected, planLegacyPasswordUpgrade } from "./site-password-secret";
 
 const GATE_PASSWORD_KEYS = ["site_password", "payment_password"] as const;
 const UPGRADE_EVERY_MS = 60_000;
 
 /**
  * Regrava senha de site e de pagamento que ainda está em texto puro.
- * Idempotente. Não escreve o valor no log. Não passa a recusar texto puro:
- * no deploy gradual uma instância antiga pode gravar a senha de novo, e a
- * próxima passagem converte. Se o banco falhar, o texto puro continua aceito.
+ * Idempotente. Não escreve o valor no log. Depois de uma passagem que
+ * alcança o banco, texto puro deixa de ser aceito. A varredura de 60s
+ * continua e converte o que uma instância antiga gravar de novo. Se o
+ * banco falhar, o texto puro ainda entra, para não trancar o dono.
  */
 export async function upgradeLegacyGatePasswords(): Promise<{ ok: boolean; upgraded: string[] }> {
   const upgraded: string[] = [];
@@ -26,6 +27,7 @@ export async function upgradeLegacyGatePasswords(): Promise<{ ok: boolean; upgra
         .where(eq(siteSettingsTable.key, key));
       upgraded.push(key);
     }
+    markPlaintextPasswordsRejected();
     return { ok: true, upgraded };
   } catch {
     return { ok: false, upgraded };

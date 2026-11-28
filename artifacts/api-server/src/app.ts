@@ -8,8 +8,9 @@ import { adminSessionTokenIsActive } from "./routes/admin-auth";
 import { customerSessionTokenIsActive } from "./middlewares/customer-auth";
 import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout-token-secret";
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
-import { VERIFY_PASSWORD_PATH, verifyPasswordLimiter } from "./lib/site-password-attempts";
-import { resolveClientIp, shouldSampleClientIp } from "./lib/client-ip";
+import { VERIFY_PASSWORD_PATH, passwordLimiterFor } from "./lib/site-password-attempts";
+import { clientIpLogFields, limitForSource, resolveClientIp, shouldSampleClientIp } from "./lib/client-ip";
+import { isServerToServerPath } from "./lib/server-to-server-paths";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ka-imports.com",
@@ -287,11 +288,11 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
 
   const checkoutToken = req.get("x-checkout-token") || "";
   if (!checkoutToken || !verifyCheckoutToken(checkoutToken, req.get("user-agent") || "")) {
+    const who = clientDecision(req);
     console.warn("[SECURITY] Missing/invalid checkout token", {
       path: req.path,
-      ip: getIp(req),
+      ...clientIpLogFields(who.ip, who.source, process.env.STOREFRONT_PROXY_SECRET),
       origin: req.get("origin"),
-      ua: req.get("user-agent"),
     });
     res.status(403).json({
       error: "INVALID_CHECKOUT_TOKEN",
@@ -302,32 +303,25 @@ function verifyCheckoutTokenOrReject(req: express.Request, res: express.Response
   return true;
 }
 
-function getIp(req: express.Request): string {
+function clientDecision(req: express.Request) {
   return resolveClientIp({
     get: (name) => req.get(name),
-    reqIp: req.ip,
     secret: process.env.STOREFRONT_PROXY_SECRET,
-  }).ip;
+  });
 }
 
 let clientIpSamples = 0;
 
 function noteClientIp(req: express.Request): void {
-  if (!req.path.startsWith("/api")) return;
+  if (!req.path.startsWith("/api") || isServerToServerPath(req.path)) return;
   clientIpSamples += 1;
   if (!shouldSampleClientIp(clientIpSamples)) return;
-  const decision = resolveClientIp({
-    get: (name) => req.get(name),
-    reqIp: req.ip,
-    secret: process.env.STOREFRONT_PROXY_SECRET,
-  });
-  console.info("[client-ip]", {
-    path: req.path,
-    reqIp: decision.reqIp,
-    doConnectingIp: decision.doConnectingIp,
-    chosen: decision.ip,
-    source: decision.source,
-  });
+  const decision = clientDecision(req);
+  console.info("[client-ip]", clientIpLogFields(
+    decision.ip,
+    decision.source,
+    process.env.STOREFRONT_PROXY_SECRET,
+  ));
 }
 
 function cleanupExpiredRateBuckets(now: number): void {
@@ -490,13 +484,13 @@ app.use((req, res, next) => {
   const hasSuspiciousReferer = Boolean(refererOrigin && !isOriginAllowed(refererOrigin));
 
   if (hasSuspiciousOrigin || hasSuspiciousReferer) {
+    const who = clientDecision(req);
     const logPayload = {
       path: req.path,
       origin,
       referer,
       refererOrigin,
-      ip: req.ip,
-      ua: req.get("user-agent"),
+      ...clientIpLogFields(who.ip, who.source, process.env.STOREFRONT_PROXY_SECRET),
     };
 
     if (SECURITY_ORIGIN_ENFORCE) {
@@ -514,6 +508,10 @@ app.use((req, res, next) => {
 // Emergency anti-abuse limiter for public write endpoints.
 app.use(async (req, res, next) => {
   try {
+  if (isServerToServerPath(req.path)) {
+    next();
+    return;
+  }
   if (!isSensitivePublicWritePath(req.path) || req.method !== "POST") {
     next();
     return;
@@ -531,7 +529,8 @@ app.use(async (req, res, next) => {
   }
 
   if (req.path === VERIFY_PASSWORD_PATH) {
-    const decision = verifyPasswordLimiter.take(getIp(req), Date.now());
+    const who = clientDecision(req);
+    const decision = passwordLimiterFor(who.ip).take(who.ip, Date.now());
     if (!decision.ok) {
       res.setHeader("Retry-After", String(decision.retryAfterSec));
       res.status(429).json({
@@ -561,7 +560,9 @@ app.use(async (req, res, next) => {
 
   if (!verifyCheckoutTokenOrReject(req, res)) return;
 
-  const rule = resolvePublicWriteRule(req.path);
+  const baseRule = resolvePublicWriteRule(req.path);
+  const who = clientDecision(req);
+  const rule = baseRule ? limitForSource(baseRule, who.source) : undefined;
   if (!rule || rule.max <= 0 || rule.windowMs <= 0) {
     next();
     return;
@@ -570,8 +571,7 @@ app.use(async (req, res, next) => {
   const now = Date.now();
   cleanupExpiredRateBuckets(now);
 
-  const ip = getIp(req);
-  const bucketKey = `${req.path}|${ip}`;
+  const bucketKey = `${req.path}|${who.ip}`;
   const current = rateBuckets.get(bucketKey);
 
   if (!current || current.resetAt <= now) {
@@ -585,11 +585,10 @@ app.use(async (req, res, next) => {
     res.setHeader("Retry-After", String(retryAfterSec));
     console.warn("[SECURITY] Rate limit exceeded", {
       path: req.path,
-      ip,
+      ...clientIpLogFields(who.ip, who.source, process.env.STOREFRONT_PROXY_SECRET),
       count: current.count,
       max: rule.max,
       retryAfterSec,
-      ua: req.get("user-agent"),
     });
     res.status(429).json({
       error: "RATE_LIMITED",
@@ -608,6 +607,10 @@ app.use(async (req, res, next) => {
 
 // Protection for sensitive public read endpoints that expose customer-linked records.
 app.use((req, res, next) => {
+  if (isServerToServerPath(req.path)) {
+    next();
+    return;
+  }
   if (req.method !== "GET" || !isSensitivePublicReadPath(req.path)) {
     next();
     return;
@@ -615,7 +618,9 @@ app.use((req, res, next) => {
 
   if (!verifyCheckoutTokenOrReject(req, res)) return;
 
-  const rule = resolvePublicReadRule(req.path);
+  const baseRule = resolvePublicReadRule(req.path);
+  const who = clientDecision(req);
+  const rule = baseRule ? limitForSource(baseRule, who.source) : undefined;
   if (!rule || rule.max <= 0 || rule.windowMs <= 0) {
     next();
     return;
@@ -627,8 +632,7 @@ app.use((req, res, next) => {
     if (bucket.resetAt <= now) readRateBuckets.delete(key);
   }
 
-  const ip = getIp(req);
-  const bucketKey = `${req.path}|${ip}`;
+  const bucketKey = `${req.path}|${who.ip}`;
   const current = readRateBuckets.get(bucketKey);
 
   if (!current || current.resetAt <= now) {
