@@ -3,12 +3,22 @@ import { FileText, Loader2 } from "lucide-react";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
+function openPdfTab(url: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 type LoadedProof = { url: string; kind: "image" | "pdf" };
 
 /**
  * Abre o comprovante com o token do admin. A miniatura não usa URL pública.
- * PDF vai para outra aba no mesmo toque. O endereço blob não é revogado,
- * senão a aba fica em branco quando o card sai da tela.
+ * Foto fica nesta tela. PDF só abre outra aba depois que o tipo é conhecido.
+ * O endereço blob do PDF não é revogado, senão a aba fica em branco.
  */
 export function PreconfirmProofView({
   proofPath,
@@ -37,21 +47,18 @@ export function PreconfirmProofView({
       return;
     }
     if (proof?.kind === "pdf") {
-      window.open(proof.url, "_blank");
+      openPdfTab(proof.url);
       return;
     }
-    const popup = window.open("about:blank", "_blank");
     setLoading(true);
     setError("");
     try {
       const res = await fetch(`${BASE}${proofPath}`, { headers: headers() });
       if (res.status === 401 || res.status === 403) {
-        popup?.close();
         setError("Sem permissão para ver o comprovante.");
         return;
       }
       if (!res.ok) {
-        popup?.close();
         setError("Não foi possível abrir o comprovante.");
         return;
       }
@@ -61,18 +68,11 @@ export function PreconfirmProofView({
       const url = URL.createObjectURL(blob);
       setProof({ url, kind });
       if (kind === "image") {
-        popup?.close();
         setOpen(true);
         return;
       }
-      if (popup && !popup.closed) {
-        popup.location.href = url;
-        try { popup.opener = null; } catch { /* a aba já seguiu sozinha */ }
-        return;
-      }
-      window.open(url, "_blank");
+      openPdfTab(url);
     } catch {
-      popup?.close();
       setError("Não foi possível abrir o comprovante.");
     } finally {
       setLoading(false);
