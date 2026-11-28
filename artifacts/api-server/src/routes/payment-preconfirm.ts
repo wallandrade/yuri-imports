@@ -30,7 +30,6 @@ import {
   openPaymentProof,
   orderProofFromPreconfirm,
   paymentProofReadSecrets,
-  paymentProofSecretFromEnv,
   paymentProofSendAccess,
   paymentProofViewAccess,
   persistPaymentProof,
@@ -251,7 +250,8 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       const saved = await persistPaymentProof({
         orderId,
         raw: proofUrl,
-        secret: paymentProofSecretFromEnv(process.env),
+        secret: process.env.PAYMENT_PROOF_SECRET || "",
+        legacySecret: process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || "",
         store: proofStore(),
       });
       if (!saved.ok) {

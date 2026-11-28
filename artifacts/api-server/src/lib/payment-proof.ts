@@ -98,10 +98,17 @@ export function paymentProofExtension(mime: string): string {
 
 export const PAYMENT_PROOF_SECRET_MIN = 32;
 
+/** Chave própria já com trim. Vazia se for curta ou igual à chave do R2. */
+export function paymentProofEncryptSecret(secret: string, legacy = ""): string {
+  const value = String(secret || "").trim();
+  const previous = String(legacy || "").trim();
+  if (value.length < PAYMENT_PROOF_SECRET_MIN || (previous && value === previous)) return "";
+  return value;
+}
+
 /** Só a chave própria, e só se tiver tamanho. A chave do R2 não cifra arquivo novo. */
 export function paymentProofSecretFromEnv(env: Record<string, string | undefined>): string {
-  const secret = String(env.PAYMENT_PROOF_SECRET || "").trim();
-  return secret.length >= PAYMENT_PROOF_SECRET_MIN ? secret : "";
+  return paymentProofEncryptSecret(env.PAYMENT_PROOF_SECRET || "", env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || "");
 }
 
 /** Leitura: a chave própria primeiro. A do R2 só tenta abrir o que já foi gravado com ela. */
@@ -209,15 +216,17 @@ export async function persistPaymentProof(input: {
   orderId: string;
   raw: string;
   secret: string;
+  legacySecret?: string;
   store: ProofBlobStore | null;
   randomId?: string;
 }): Promise<{ ok: true; reference: string; mime: PaymentProofMime; orderStatusUnchanged: true } | ProofFailure> {
   const parsed = inspectPaymentProof(input.raw);
   if (!parsed.ok) return parsed;
-  if (String(input.secret || "").trim().length < PAYMENT_PROOF_SECRET_MIN) {
+  const secret = paymentProofEncryptSecret(input.secret, input.legacySecret || "");
+  if (!secret) {
     return fail(503, "STORAGE_UNAVAILABLE", "Não foi possível guardar o comprovante.");
   }
-  const sealed = sealPaymentProof(parsed.buffer, parsed.mime, input.secret);
+  const sealed = sealPaymentProof(parsed.buffer, parsed.mime, secret);
   const id = input.randomId && /^[a-f0-9]{32}$/.test(input.randomId)
     ? input.randomId
     : crypto.randomBytes(16).toString("hex");

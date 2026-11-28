@@ -15,6 +15,7 @@ import {
   orderProofFromPreconfirm,
   paymentProofReadSecrets,
   paymentProofSecretFromEnv,
+  warnPaymentProofSecretAtBoot,
   paymentProofSendAccess,
   paymentProofViewAccess,
   persistPaymentProof,
@@ -366,6 +367,77 @@ test("secret ausente ou curto recusa o upload e o novo não usa a chave do R2", 
   assert.equal(onlyR2.ok, false);
   const withOwn = await openPaymentProof({ reference: saved.reference, secret: SECRET, store: kept.store });
   assert.equal(withOwn.ok, true);
+});
+
+test("chave igual à do R2 é recusada para cifrar", async () => {
+  const same = "a".repeat(32);
+  const env = { PAYMENT_PROOF_SECRET: same, CLOUDFLARE_R2_SECRET_ACCESS_KEY: same };
+  assert.equal(paymentProofSecretFromEnv(env), "");
+  assert.deepEqual(paymentProofReadSecrets(env), [same]);
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map((item) => String(item)).join(" "));
+  };
+  try {
+    warnPaymentProofSecretAtBoot(env);
+  } finally {
+    console.warn = original;
+  }
+  assert.equal(warnings.some((line) => line.includes(same)), false);
+  assert.equal(warnings.length > 0, true);
+
+  const kept = memoryStore();
+  const refused = await persistPaymentProof({
+    orderId: "p",
+    raw: dataUrl("image/jpeg", jpeg()),
+    secret: same,
+    legacySecret: same,
+    store: kept.store,
+  });
+  assert.equal(refused.ok, false);
+  if (refused.ok) return;
+  assert.equal(refused.status, 503);
+  assert.equal(refused.message, "Não foi possível guardar o comprovante.");
+  assert.equal(refused.message.includes(same), false);
+  assert.equal(kept.files.size, 0);
+});
+
+test("chave igual à do R2 com espaços em volta é recusada", async () => {
+  const same = "b".repeat(32);
+  const env = {
+    PAYMENT_PROOF_SECRET: `  ${same}  `,
+    CLOUDFLARE_R2_SECRET_ACCESS_KEY: `\n${same}\n`,
+  };
+  assert.equal(paymentProofSecretFromEnv(env), "");
+  const kept = memoryStore();
+  const refused = await persistPaymentProof({
+    orderId: "p",
+    raw: dataUrl("image/jpeg", jpeg()),
+    secret: `  ${same}  `,
+    legacySecret: ` ${same} `,
+    store: kept.store,
+  });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.message, "Não foi possível guardar o comprovante.");
+  assert.equal(kept.files.size, 0);
+});
+
+test("chave de 32 caracteres que fica curta depois do trim é recusada", async () => {
+  const padded = `  ${"c".repeat(28)}  `;
+  assert.equal(padded.length, 32);
+  assert.equal(padded.trim().length < 32, true);
+  assert.equal(paymentProofSecretFromEnv({ PAYMENT_PROOF_SECRET: padded }), "");
+  const kept = memoryStore();
+  const refused = await persistPaymentProof({
+    orderId: "p",
+    raw: dataUrl("image/jpeg", jpeg()),
+    secret: padded,
+    store: kept.store,
+  });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.message, "Não foi possível guardar o comprovante.");
+  assert.equal(kept.files.size, 0);
 });
 
 test("comprovante antigo cifrado com a chave do R2 ainda abre", async () => {
