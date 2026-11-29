@@ -1,5 +1,8 @@
-/** Slugs that receive organic (no-seller-link) storefront traffic, in rotation order. */
-export const HOME_SELLER_ROTATION_SLUGS = ["poly", "yuri"] as const;
+/**
+ * Compra orgânica da home (sem link de vendedor), um vendedor por pedido.
+ * Ordem: poly, yuri, Larissa. O slug da Larissa é `123` (código do link), não o nome.
+ */
+export const HOME_SELLER_ROTATION_SLUGS = ["poly", "yuri", "123"] as const;
 
 export const HOME_SELLER_ROTATION_COUNTER_KEY = "home_seller_rotation_index";
 

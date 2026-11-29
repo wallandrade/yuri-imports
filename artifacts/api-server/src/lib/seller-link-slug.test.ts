@@ -56,3 +56,14 @@ test("vendedor antigo sem nome salvo não mostra código", () => {
   assert.equal(sellerManualCode("bruna", "Bruna"), null);
   assert.equal(sellerManualCode("vd12", "Bruna"), "vd12");
 });
+
+test("nome Larissa com código 123 mostra o slug 123", () => {
+  const resolved = resolveSellerLinkSlug("Larissa", "123");
+  assert.equal(resolved.ok, true);
+  if (!resolved.ok) return;
+  assert.equal(resolved.slug, "123");
+  assert.equal(resolved.displayName, "Larissa");
+  assert.equal(resolved.manualCode, "123");
+  assert.equal(sellerManualCode("123", "Larissa"), "123");
+  assert.equal(sellerManualCode("larissa", "Larissa"), null);
+});
