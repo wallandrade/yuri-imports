@@ -1,6 +1,6 @@
 # Segurança e performance — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-11-29
 
 Controles de segurança/performance **no código** (`artifacts/api-server/src/app.ts` e afins).
 
@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-29 | A lista de contas de anúncio sai mascarada | `GET /api/admin/meta-ads` devolve `accountIdsMasked` (4 finais). A conta compartilhada não pode ser nenhuma de `META_ADS_ACCOUNT_ID`. O token e o id inteiro continuam fora da resposta | Checkout token e o pixel do afiliado iguais |
 | 2026-11-28 | Comprovante novo exige `PAYMENT_PROOF_SECRET` | 32 caracteres aleatórios ou mais, depois do trim. Sem ela, se for curta, ou se for igual à chave do R2, o upload do arquivo responde erro e o pedido não muda. O aviso no boot não mostra o valor. `CLOUDFLARE_R2_SECRET_ACCESS_KEY` só decifra comprovante já gravado com essa chave | Cifra continua SHA-256. PDF, permissão de ver, rate limit e retenção iguais |
 | 2026-11-28 | Comprovante da pré-confirmação não fica público | Tipo e tamanho são conferidos pelos bytes. O arquivo vai cifrado para `uploads/payment-proofs/` no R2, ou cifrado na própria fila se o R2 falhar. A lista não devolve o arquivo. Qualquer login do admin abre. `Cache-Control: private, no-store` | CORS e a senha de baixa iguais. Aprovar continua só com o admin principal |
 | 2026-11-28 | Cookie da senha relê o hash se a gravação falhar | Se outra passagem já gravou o scrypt, o cookie usa esse valor. Se a releitura também falhar, usa o texto que conferiu e não responde 500 | Sem IP em claro |
@@ -74,6 +75,11 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 - Senha de admin nova: PBKDF2-SHA256, 120 mil iterações, comparação em tempo constante. Hash SHA-256 já gravado ainda autentica. Troca de senha e seed gravam PBKDF2. O login não reescreve o hash antigo.
 - Baixa Motoboy/Minas: se não houver hash em `site_settings`, só `INVENTORY_EXIT_PASSWORD` semeia. Variável vazia não grava senha. Hash já gravado permanece até alguém definir outra senha.
 - Senha do site: `GET /api/is-protected` não devolve `site_password` nem `payment_password`. `Cache-Control: no-store`. A decisão usa o relógio do servidor em America/Sao_Paulo. O desbloqueio é o cookie httpOnly `yury_site_unlock` (12 h), assinado com `SITE_ACCESS_COOKIE_SECRET` (mínimo 32). O token traz a impressão do hash; senha trocada ou removida invalida o cookie. Sem esse env a vitrine com senha não abre e o checkout continua, porque o token dos ids usa `CHECKOUT_TOKEN_SECRET`. Sem cookie, `GET /api/products`, `order-bumps` e a lista/detalhe de rifa respondem 401. O checkout manda `x-catalog-grant`, que só vale para os ids do carrinho. Senha nova tem no mínimo 10 caracteres e é gravada com scrypt. Texto puro é regravado na subida, na leitura da senha e de minuto em minuto. Depois que essa passagem alcança o banco, texto puro deixa de ser aceito. A varredura seguinte converte o que uma instância antiga gravar de novo. Se o banco não responder, o texto puro ainda entra, para não trancar o dono. Campo vazio no admin não apaga. `GET /api/admin/settings` só diz se a senha existe. `POST /api/verify-password` entra no limite. A chave não é `req.ip`: com `trust proxy` 1 esse valor é o IP do ingress da DigitalOcean. O visitante só conta quando `x-storefront-proxy-secret` confere com `STOREFRONT_PROXY_SECRET`. O IP é `x-real-ip` ou, se vier em lista, o último de `x-forwarded-for`. O primeiro IP não entra. Sem essa prova, senha, PIX do checkout e catalog-grant usam a chave `direct-unverified`, com teto de 5 na janela. Webhook de PIX antigo, callback, Z-API, SuperFrete e EnvioEcom não entram nesse balde e o limite da loja não responde 429. `do-connecting-ip` não é a chave. O log `[client-ip]` leva só `source` e um HMAC de 12 caracteres. Sem IP em claro. O contador fica na memória do processo: reinício zera e outra instância não compartilha. O PIX continua em 40 pedidos a cada 10 minutos por cliente. O grant do catálogo é 120 no mesmo intervalo, e o checkout reusa o token do mesmo carrinho. Se essa leitura falha, `site` e `payment` voltam `true`. A senha de baixa de estoque não usa esse hash.
+
+## Meta Ads
+
+- `GET /api/admin/meta-ads` (admin primário) devolve as contas mascaradas (`accountIdsMasked`, só os 4 finais) e a primeira em `accountIdMasked`. O token e o id inteiro não saem. O log tira `access_token=`.
+- `GET /api/integrations/meta-ads/spend` exige `META_ADS_SHARE_TOKEN` (mínimo 16), Bearer ou `X-Api-Key`. A conta compartilhada não pode ser nenhuma de `META_ADS_ACCOUNT_ID`; se for, responde 503. A resposta não leva o token da Meta nem o id inteiro.
 
 ## Health
 
