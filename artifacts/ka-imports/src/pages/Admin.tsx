@@ -17181,16 +17181,21 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
               const storeUrl      = `${siteOrigin}/${slug}`;
               const paymentUrl    = `${siteOrigin}/pagamento?seller=${slug}`;
               return (
-                <div key={slug} className="flex items-center gap-3 bg-muted/30 rounded-xl px-4 py-2.5">
-                  <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-sm shrink-0">
-                    {title[0]?.toUpperCase()}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className={`font-semibold text-sm ${seller.displayName ? "" : "capitalize"}`}>{title}</p>
-                    {seller.manualCode ? <p className="text-xs text-muted-foreground">Código: {seller.manualCode}</p> : null}
-                    <p className="text-xs font-mono text-muted-foreground truncate">{storeUrl}</p>
-                    <p className="text-xs font-mono text-violet-600 truncate">{paymentUrl}</p>
-                    {whatsapp && <p className="text-xs text-green-600">WA: +{whatsapp}</p>}
+                <div key={slug} className="flex flex-col gap-2 min-w-0 overflow-hidden bg-muted/30 rounded-xl px-3 py-2.5 sm:px-4 md:flex-row md:items-center md:gap-3">
+                  <div className="min-w-0 md:flex-1">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-sm shrink-0">
+                        {title[0]?.toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className={`font-semibold text-sm ${seller.displayName ? "" : "capitalize"}`}>{title}</p>
+                        {seller.manualCode ? <p className="text-xs text-muted-foreground">Código: {seller.manualCode}</p> : null}
+                        <p className="text-xs font-mono text-muted-foreground truncate">{storeUrl}</p>
+                        <p className="text-xs font-mono text-violet-600 truncate">{paymentUrl}</p>
+                      </div>
+                    </div>
+                    <div className="mt-1.5 min-w-0">
+                    {whatsapp && <p className="text-xs text-green-600 break-all">WA: +{whatsapp}</p>}
                     {editingCommissionSlug === slug ? (
                       <div className="mt-1 flex flex-wrap items-center gap-2">
                         <button
@@ -17240,8 +17245,9 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                         Comissão: {hasCommission ? `${Number(commissionRate || 0).toFixed(2)}%` : "sem comissão"}
                       </p>
                     )}
+                    </div>
                   </div>
-                  <div className="flex gap-1.5 shrink-0">
+                  <div className="flex flex-wrap gap-1.5 min-w-0 w-full md:w-auto md:shrink-0 md:justify-end">
                     <Button size="sm" variant="outline" className="gap-1 h-7 text-xs" onClick={() => copySeller(slug)} title="Copiar link da loja">
                       {copiedSeller === slug ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
                       {copiedSeller === slug ? "Copiado!" : "Loja"}

@@ -1,6 +1,6 @@
 # Regras de negócio — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-11-29
 
 Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no app/domínio frequentemente **Yury**). Não especula features futuras.
 
@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-29 | Larissa entra no rodízio da home | Compra sem link de vendedor alterna poly → yuri → 123, um pedido por vez. O slug dela é `123` | Link `/poly`, `/yuri` e `/123` continua direto. O contador não zera. PIX antigo, esgotado e n8n iguais |
 | 2026-11-28 | Comprovante da pré-confirmação fica privado e aparece na aprovação | A vendedora anexa JPG/PNG/PDF. O admin principal vê e abre na fila, com a sessão. Não marca pago nessa hora | PIX já pago continua pago. Compra de esgotado, senha de baixa, n8n e a cópia 48h iguais. Sem coluna nova |
 | 2026-11-28 | A vitrine fechada não entrega o catálogo sem cookie | `GET /api/products` sem ids responde 401. O checkout pede só os ids do carrinho. A senha antiga em texto puro continua valendo e vira scrypt no acerto. Campo vazio não apaga | PIX antigo, compra de esgotado e a senha de baixa iguais. Pagamento, KYC, motoboy e admin seguem sem a senha do site |
 | 2026-11-28 | Senha do site pode abrir sozinha na data | `decideSiteProtection` em `GET /api/is-protected`. Cronômetro em “Acesso Restrito”. O admin grava as três chaves em sequência. Sem chave nova, a senha de hoje continua | PIX antigo, compra de esgotado, senha de baixa, n8n e a cópia 48h iguais. Sem coluna nova. `/admin`, checkout, PIX, KYC, motoboy e corrigir entrega continuam fora |
@@ -545,7 +546,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 - **Link de divulgação:** no Admin, o nome continua obrigatório. Código manual é opcional. Preenchido, o link (`/{código}` e `/pagamento?seller={código}`) e a venda usam o código. Vazio, o link segue o nome normalizado, como antes. Vendedor antigo sem `display_name` continua no slug atual.
 - Lotes de comissão: `seller_commission_batches` + rotas `commissions.ts`.
 - Admin não-primário escopado por seller via `ADMIN_SELLER_SCOPE_MAP` (não há `tenant_id`).
-- **Atribuição no checkout:** URL `/{seller}` (ex. `/poly`, `/yuri`) grava e envia aquele `sellerCode`. Compra em `/` ou `/checkout` **sem** vendedor na URL: API (`resolveCheckoutSeller`) alterna poly/yuri (contador `home_seller_rotation_index` em `site_settings`); WhatsApp do PIX usa o número desse vendedor. Carrinho usa o slug da URL, não o localStorage antigo.
+- **Atribuição no checkout:** URL `/{seller}` (ex. `/poly`, `/yuri`, `/123`) grava e envia aquele `sellerCode` e não gasta a vez do rodízio. Compra em `/` ou `/checkout` **sem** vendedor na URL: API (`resolveCheckoutSeller`) alterna **poly → yuri → 123**, um pedido por vez (contador `home_seller_rotation_index` em `site_settings`). O slug `123` é a Larissa: no admin o nome é Larissa e o código mostrado é `123` (`sellerManualCode`). O contador que já existe segue do valor atual; não volta para 1 quando entra o terceiro. WhatsApp do PIX usa o número do vendedor da vez. `peekHomeRotationSeller` e `GET /api/sellers/home-next` só olham o próximo, sem incrementar. Carrinho usa o slug da URL, não o localStorage antigo.
 - **Troca depois da venda:** no card do pedido, só o admin principal vê **Trocar vendedor**. `PATCH /api/admin/orders/:id/seller` grava o `sellerCode` novo e o snapshot com a taxa atual desse vendedor (`hasCommission` falso = 0). A comissão pendente (lista e DRE) passa a ser dele. Cobrança de diferença ligada ao pedido acompanha. Se o pedido está num lote **aberto**, sai do lote e o total do lote é recalculado; lote que fica vazio é apagado. Comissão já paga (`sellerCommissionPaidAt` ou lote `paid`) responde 409 e o vendedor não muda. Avisos de WhatsApp que ainda não saíram usam a linha do vendedor novo.
 
 ## Afiliados

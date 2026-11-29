@@ -93,8 +93,8 @@ async function readRotationCounter(): Promise<number> {
 }
 
 /**
- * Link `/poly` ou `/yuri` (sellerCode no body) → esse vendedor.
- * Compra na home `/` sem vendedor → rodízio poly/yuri.
+ * Link `/poly`, `/yuri` ou `/123` (sellerCode no body) → esse vendedor, sem gastar a vez.
+ * Compra na home `/` sem vendedor → rodízio poly → yuri → 123, um pedido por vez.
  */
 export async function resolveCheckoutSeller(requested: unknown): Promise<ResolvedCheckoutSeller> {
   const requestedSlug = normalizeCheckoutSellerCode(requested);
