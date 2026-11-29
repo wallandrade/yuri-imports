@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-11-29 | Id inválido da Meta não volta na resposta | `configMessage` é frase fixa. O POST 502 de falha parcial manda só contagem e dias de sobreposição, sem token e sem id inteiro | Checkout token e o pixel do afiliado iguais |
 | 2026-11-29 | A lista de contas de anúncio sai mascarada | `GET /api/admin/meta-ads` devolve `accountIdsMasked` (4 finais). A conta compartilhada não pode ser nenhuma de `META_ADS_ACCOUNT_ID`. O token e o id inteiro continuam fora da resposta | Checkout token e o pixel do afiliado iguais |
 | 2026-11-28 | Comprovante novo exige `PAYMENT_PROOF_SECRET` | 32 caracteres aleatórios ou mais, depois do trim. Sem ela, se for curta, ou se for igual à chave do R2, o upload do arquivo responde erro e o pedido não muda. O aviso no boot não mostra o valor. `CLOUDFLARE_R2_SECRET_ACCESS_KEY` só decifra comprovante já gravado com essa chave | Cifra continua SHA-256. PDF, permissão de ver, rate limit e retenção iguais |
 | 2026-11-28 | Comprovante da pré-confirmação não fica público | Tipo e tamanho são conferidos pelos bytes. O arquivo vai cifrado para `uploads/payment-proofs/` no R2, ou cifrado na própria fila se o R2 falhar. A lista não devolve o arquivo. Qualquer login do admin abre. `Cache-Control: private, no-store` | CORS e a senha de baixa iguais. Aprovar continua só com o admin principal |
@@ -78,7 +79,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 ## Meta Ads
 
-- `GET /api/admin/meta-ads` (admin primário) devolve as contas mascaradas (`accountIdsMasked`, só os 4 finais) e a primeira em `accountIdMasked`. O token e o id inteiro não saem. O log tira `access_token=`.
+- `GET /api/admin/meta-ads` (admin primário) devolve as contas mascaradas (`accountIdsMasked`, só os 4 finais) e a primeira em `accountIdMasked`. O token e o id inteiro não saem. `configMessage`, quando a lista tem um id inválido, é uma frase fixa e não repete o valor digitado. O log tira `access_token=`.
 - `GET /api/integrations/meta-ads/spend` exige `META_ADS_SHARE_TOKEN` (mínimo 16), Bearer ou `X-Api-Key`. A conta compartilhada não pode ser nenhuma de `META_ADS_ACCOUNT_ID`; se for, responde 503. A resposta não leva o token da Meta nem o id inteiro.
 
 ## Health

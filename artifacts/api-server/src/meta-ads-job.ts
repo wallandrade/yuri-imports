@@ -9,7 +9,7 @@
  * Vendedor: META_ADS_SELLER_CODE (vazio = sem vendedor, entra na visão geral)
  */
 
-import { maskMetaAdAccountId, readMetaAdsSettings } from "./lib/meta-ads";
+import { maskMetaAdAccountId, metaAdsConfigMessage, readMetaAdsSettings } from "./lib/meta-ads";
 import { runMetaAdsSync } from "./lib/meta-ads-sync";
 
 const START_DELAY_MS = 60 * 1000;
@@ -17,6 +17,11 @@ const START_DELAY_MS = 60 * 1000;
 export function startMetaAdsSyncJob(): void {
   const settings = readMetaAdsSettings(process.env);
   if (!settings.configured || settings.accountIds.length === 0) {
+    const invalid = metaAdsConfigMessage(settings.invalidAccountEntries);
+    if (invalid) {
+      console.log(`[Meta Ads] desligado. ${invalid}`);
+      return;
+    }
     const hinted = String(process.env.META_ADS_ACCOUNT_ID ?? "").trim() || String(process.env.META_ADS_ACCESS_TOKEN ?? "").trim();
     if (hinted) {
       console.log("[Meta Ads] desligado. Confira META_ADS_ACCOUNT_ID e META_ADS_ACCESS_TOKEN.");

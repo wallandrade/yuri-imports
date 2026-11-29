@@ -85,6 +85,13 @@ export function parseMetaAdAccountIds(value: unknown): { ids: string[]; invalid:
   return { ids, invalid };
 }
 
+export const META_ADS_INVALID_ACCOUNT_MESSAGE =
+  "META_ADS_ACCOUNT_ID tem um id inválido. Use só números, separados por vírgula.";
+
+export function metaAdsConfigMessage(invalidAccountEntries: number): string | null {
+  return invalidAccountEntries > 0 ? META_ADS_INVALID_ACCOUNT_MESSAGE : null;
+}
+
 export function maskMetaAdAccountId(accountId: string): string {
   const tail = accountId.slice(-4);
   return `act_••••${tail}`;

@@ -24,6 +24,7 @@ import {
   parseMetaInsightRows,
   parseMetaInsightsPage,
   planMetaAdsDays,
+  metaAdsConfigMessage,
   readMetaAdsSettings,
   redactMetaSecret,
   safeMetaNextUrl,
@@ -71,6 +72,7 @@ export function getMetaAdsPublicStatus() {
     autoSync: settings.autoSync,
     accountIdMasked: settings.accountId ? maskMetaAdAccountId(settings.accountId) : null,
     accountIdsMasked: settings.accountIds.map(maskMetaAdAccountId),
+    configMessage: metaAdsConfigMessage(settings.invalidAccountEntries),
     sellerCode: settings.sellerCode,
     lookbackDays: settings.lookbackDays,
     lastSync,
@@ -240,9 +242,8 @@ export async function runMetaAdsSync(fetchImpl: typeof fetch = fetch): Promise<M
     return {
       ok: false,
       code: "NOT_CONFIGURED",
-      message: settings.invalidAccountEntries > 0
-        ? "META_ADS_ACCOUNT_ID tem um id inválido. Use só números, separados por vírgula."
-        : "Conta de anúncio não configurada no servidor.",
+      message: metaAdsConfigMessage(settings.invalidAccountEntries)
+        ?? "Conta de anúncio não configurada no servidor.",
       ...empty,
     };
   }

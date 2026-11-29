@@ -16,6 +16,7 @@ import {
   metaGraphErrorMessage,
   metaShareTokenMatches,
   normalizeMetaAdAccountId,
+  metaAdsConfigMessage,
   parseMetaAdAccountIds,
   parseMetaInsightRows,
   parseSpendAmount,
@@ -279,6 +280,8 @@ test("META_ADS_ACCOUNT_ID aceita várias contas separadas por vírgula", () => {
   assert.equal(broken.configured, false);
   assert.deepEqual(broken.accountIds, []);
   assert.equal(broken.invalidAccountEntries, 1);
+  assert.equal(metaAdsConfigMessage(broken.invalidAccountEntries), "META_ADS_ACCOUNT_ID tem um id inválido. Use só números, separados por vírgula.");
+  assert.equal(metaAdsConfigMessage(0), null);
 
   assert.deepEqual(parseMetaAdAccountIds(""), { ids: [], invalid: 0 });
 });

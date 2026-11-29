@@ -384,7 +384,13 @@ router.post("/admin/meta-ads/sync", requirePrimaryAdmin, async (_req, res) => {
     return;
   }
   if (!result.ok) {
-    res.status(502).json({ error: "META_ADS_ERROR", message: result.message });
+    res.status(502).json({
+      error: "META_ADS_ERROR",
+      message: result.message,
+      written: result.written,
+      removed: result.removed,
+      manualOverlapDays: result.manualOverlapDays,
+    });
     return;
   }
   res.json(result);

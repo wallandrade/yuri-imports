@@ -55,6 +55,7 @@ type MetaAdsStatus = {
   autoSync: boolean;
   accountIdMasked: string | null;
   accountIdsMasked?: string[];
+  configMessage?: string | null;
   lookbackDays: number;
   lastSync: {
     at: string;
@@ -294,10 +295,23 @@ export function AdminMarketingExpensesPanel({
         onUnauthorized();
         return;
       }
-      const data = await res.json().catch(() => null) as { message?: string; manualOverlapDays?: string[] } | null;
+      const data = await res.json().catch(() => null) as {
+        message?: string;
+        manualOverlapDays?: string[];
+        written?: number;
+        removed?: number;
+      } | null;
       if (!res.ok) {
         toast.error(data?.message || "Não foi possível ler o gasto do Facebook.");
         await loadMetaStatus();
+        const changed = (data?.written ?? 0) > 0 || (data?.removed ?? 0) > 0;
+        if (changed) {
+          const overlap = data?.manualOverlapDays ?? [];
+          if (overlap.length > 0) {
+            toast.error(`Há lançamento manual de Facebook em ${overlap.join(", ")}. Os dois entram no líquido.`);
+          }
+          refreshAfterChange();
+        }
         return;
       }
       const overlap = data?.manualOverlapDays ?? [];
@@ -448,8 +462,9 @@ export function AdminMarketingExpensesPanel({
             </Button>
           </>
         ) : (
-          <p className="text-sm text-rose-800/80">
-            Para o gasto da conta de anúncio entrar sozinho, configure no servidor META_ADS_ACCOUNT_ID e META_ADS_ACCESS_TOKEN.
+          <p className={`text-sm ${metaStatus?.configMessage ? "text-red-700" : "text-rose-800/80"}`}>
+            {metaStatus?.configMessage
+              || "Para o gasto da conta de anúncio entrar sozinho, configure no servidor META_ADS_ACCOUNT_ID e META_ADS_ACCESS_TOKEN."}
           </p>
         )}
       </div>
