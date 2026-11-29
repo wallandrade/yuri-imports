@@ -1,5 +1,6 @@
 /**
- * Puxa o gasto da conta de anúncio do Facebook e grava em marketing_expenses.
+ * Puxa o gasto das contas de anúncio do Facebook e grava em marketing_expenses.
+ * META_ADS_ACCOUNT_ID aceita uma conta ou várias separadas por vírgula.
  * Sem token ou sem conta, não roda.
  *
  * Desligar: META_ADS_AUTO_SYNC=0
@@ -15,7 +16,7 @@ const START_DELAY_MS = 60 * 1000;
 
 export function startMetaAdsSyncJob(): void {
   const settings = readMetaAdsSettings(process.env);
-  if (!settings.configured || !settings.accountId) {
+  if (!settings.configured || settings.accountIds.length === 0) {
     const hinted = String(process.env.META_ADS_ACCOUNT_ID ?? "").trim() || String(process.env.META_ADS_ACCESS_TOKEN ?? "").trim();
     if (hinted) {
       console.log("[Meta Ads] desligado. Confira META_ADS_ACCOUNT_ID e META_ADS_ACCESS_TOKEN.");
@@ -29,7 +30,7 @@ export function startMetaAdsSyncJob(): void {
 
   const minutes = Math.round(settings.intervalMs / 60_000);
   console.log(
-    `[Meta Ads] gasto automático a cada ${minutes} min, conta ${maskMetaAdAccountId(settings.accountId)}, últimos ${settings.lookbackDays} dias.`,
+    `[Meta Ads] gasto automático a cada ${minutes} min, ${settings.accountIds.length > 1 ? "contas" : "conta"} ${settings.accountIds.map(maskMetaAdAccountId).join(", ")}, últimos ${settings.lookbackDays} dias.`,
   );
 
   setTimeout(() => {

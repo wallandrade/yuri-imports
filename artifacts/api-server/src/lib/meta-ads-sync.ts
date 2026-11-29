@@ -27,8 +27,12 @@ import {
   readMetaAdsSettings,
   redactMetaSecret,
   safeMetaNextUrl,
+  summarizeMetaAdsAccountResults,
+  type MetaAdsAccountSyncResult,
   type MetaAdsSettings,
 } from "./meta-ads";
+
+export type { MetaAdsAccountSyncResult };
 
 const MAX_PAGES = 4;
 
@@ -40,7 +44,10 @@ export type MetaAdsSyncResult = {
   removed: number;
   unchanged: number;
   manualOverlapDays: string[];
+  /** Primeira conta (compatibilidade com o painel antigo). */
   accountIdMasked: string | null;
+  accountIdsMasked: string[];
+  accounts: MetaAdsAccountSyncResult[];
 };
 
 export type MetaAdsLastSync = {
@@ -51,6 +58,7 @@ export type MetaAdsLastSync = {
   removed: number;
   unchanged: number;
   manualOverlapDays: string[];
+  accounts: MetaAdsAccountSyncResult[];
 };
 
 let lastSync: MetaAdsLastSync | null = null;
@@ -62,6 +70,7 @@ export function getMetaAdsPublicStatus() {
     configured: settings.configured,
     autoSync: settings.autoSync,
     accountIdMasked: settings.accountId ? maskMetaAdAccountId(settings.accountId) : null,
+    accountIdsMasked: settings.accountIds.map(maskMetaAdAccountId),
     sellerCode: settings.sellerCode,
     lookbackDays: settings.lookbackDays,
     lastSync,
@@ -85,13 +94,13 @@ async function readMetaJson(url: string, fetchImpl: typeof fetch): Promise<unkno
 }
 
 async function readInsights(
-  settings: MetaAdsSettings,
+  accountId: string,
+  token: string,
   since: string,
   until: string,
   fetchImpl: typeof fetch,
 ): Promise<Array<{ day: string; amount: number }>> {
-  if (!settings.accountId) return [];
-  let url: string | null = metaInsightsUrl(settings.accountId, settings.token, since, until);
+  let url: string | null = metaInsightsUrl(accountId, token, since, until);
   const rows: unknown[] = [];
   for (let page = 0; page < MAX_PAGES && url; page += 1) {
     const body = await readMetaJson(url, fetchImpl);
@@ -102,37 +111,14 @@ async function readInsights(
   return parseMetaInsightRows(rows);
 }
 
-export async function runMetaAdsSync(fetchImpl: typeof fetch = fetch): Promise<MetaAdsSyncResult> {
-  const settings = readMetaAdsSettings(process.env);
-  const accountIdMasked = settings.accountId ? maskMetaAdAccountId(settings.accountId) : null;
-  if (!settings.configured || !settings.accountId) {
-    return {
-      ok: false,
-      code: "NOT_CONFIGURED",
-      message: "Conta de anúncio não configurada no servidor.",
-      written: 0,
-      removed: 0,
-      unchanged: 0,
-      manualOverlapDays: [],
-      accountIdMasked,
-    };
-  }
-  if (running) {
-    return {
-      ok: false,
-      code: "BUSY",
-      message: "A sincronização já está em andamento.",
-      written: 0,
-      removed: 0,
-      unchanged: 0,
-      manualOverlapDays: [],
-      accountIdMasked,
-    };
-  }
-
-  running = true;
+async function syncOneAccount(
+  settings: MetaAdsSettings,
+  accountId: string,
+  fetchImpl: typeof fetch,
+): Promise<MetaAdsAccountSyncResult> {
+  const accountIdMasked = maskMetaAdAccountId(accountId);
   try {
-    const account = parseMetaAdAccount(await readMetaJson(metaAdAccountUrl(settings.accountId, settings.token), fetchImpl));
+    const account = parseMetaAdAccount(await readMetaJson(metaAdAccountUrl(accountId, settings.token), fetchImpl));
     if (!metaCurrencyOk(account.currency)) {
       throw new MetaAdsRequestError(`A conta está em ${account.currency}. O painel só grava gasto em BRL.`);
     }
@@ -142,9 +128,10 @@ export async function runMetaAdsSync(fetchImpl: typeof fetch = fetch): Promise<M
 
     const today = brazilCalendarDay(new Date());
     const window = metaAdsSyncWindow(today, settings.lookbackDays);
-    const spends = await readInsights(settings, window.since, window.until, fetchImpl);
-    const plan = planMetaAdsDays(settings.accountId, window.since, window.until, spends);
-    const note = metaAdsNote(settings.accountId, account.name);
+    const spends = await readInsights(accountId, settings.token, window.since, window.until, fetchImpl);
+    // Ids meta-ads-{conta}-{dia}: cada conta tem as suas linhas, e as contas somam no painel.
+    const plan = planMetaAdsDays(accountId, window.since, window.until, spends);
+    const note = metaAdsNote(accountId, account.name);
 
     const manualRows = await db
       .select({
@@ -191,6 +178,7 @@ export async function runMetaAdsSync(fetchImpl: typeof fetch = fetch): Promise<M
         continue;
       }
       if (action === "delete") {
+        // Só a linha desta conta neste dia.
         await db.delete(marketingExpensesTable).where(eq(marketingExpensesTable.id, day.id));
         removed += 1;
         continue;
@@ -225,48 +213,58 @@ export async function runMetaAdsSync(fetchImpl: typeof fetch = fetch): Promise<M
       written += 1;
     }
 
-    const result: MetaAdsSyncResult = {
-      ok: true,
-      message: null,
-      written,
-      removed,
-      unchanged,
-      manualOverlapDays,
-      accountIdMasked,
-    };
-    lastSync = { at: now.toISOString(), ok: true, message: null, written, removed, unchanged, manualOverlapDays };
     if (written > 0 || removed > 0) {
       console.log(`[Meta Ads] ${accountIdMasked}: ${written} dia(s) gravado(s), ${removed} zerado(s), ${unchanged} igual(is).`);
+    } else {
+      console.log(`[Meta Ads] ${accountIdMasked}: sem mudança (${unchanged} dia(s) igual(is)).`);
     }
     if (manualOverlapDays.length > 0) {
       console.warn(`[Meta Ads] lançamento manual de Facebook nos dias ${manualOverlapDays.join(", ")}. Os dois entram no líquido.`);
     }
-    return result;
+    return { accountIdMasked, ok: true, message: null, written, removed, unchanged, manualOverlapDays };
   } catch (err) {
     const message = err instanceof MetaAdsRequestError
       ? err.message
       : "Não foi possível ler o gasto na Meta.";
-    console.error("[Meta Ads]", redactMetaSecret(err instanceof Error ? err.message : message));
-    const result: MetaAdsSyncResult = {
+    console.error(`[Meta Ads] ${accountIdMasked}:`, redactMetaSecret(err instanceof Error ? err.message : message));
+    return { accountIdMasked, ok: false, message, written: 0, removed: 0, unchanged: 0, manualOverlapDays: [] };
+  }
+}
+
+export async function runMetaAdsSync(fetchImpl: typeof fetch = fetch): Promise<MetaAdsSyncResult> {
+  const settings = readMetaAdsSettings(process.env);
+  const accountIdsMasked = settings.accountIds.map(maskMetaAdAccountId);
+  const accountIdMasked = accountIdsMasked[0] ?? null;
+  const empty = { written: 0, removed: 0, unchanged: 0, manualOverlapDays: [] as string[], accountIdMasked, accountIdsMasked, accounts: [] };
+  if (!settings.configured || settings.accountIds.length === 0) {
+    return {
       ok: false,
-      code: "META_ERROR",
-      message,
-      written: 0,
-      removed: 0,
-      unchanged: 0,
-      manualOverlapDays: [],
+      code: "NOT_CONFIGURED",
+      message: settings.invalidAccountEntries > 0
+        ? "META_ADS_ACCOUNT_ID tem um id inválido. Use só números, separados por vírgula."
+        : "Conta de anúncio não configurada no servidor.",
+      ...empty,
+    };
+  }
+  if (running) {
+    return { ok: false, code: "BUSY", message: "A sincronização já está em andamento.", ...empty };
+  }
+
+  running = true;
+  try {
+    const accounts: MetaAdsAccountSyncResult[] = [];
+    for (const accountId of settings.accountIds) {
+      accounts.push(await syncOneAccount(settings, accountId, fetchImpl));
+    }
+    const summary = summarizeMetaAdsAccountResults(accounts);
+    lastSync = { at: new Date().toISOString(), ...summary, accounts };
+    return {
+      ...summary,
+      ...(summary.ok ? {} : { code: "META_ERROR" as const }),
       accountIdMasked,
+      accountIdsMasked,
+      accounts,
     };
-    lastSync = {
-      at: new Date().toISOString(),
-      ok: false,
-      message,
-      written: 0,
-      removed: 0,
-      unchanged: 0,
-      manualOverlapDays: [],
-    };
-    return result;
   } finally {
     running = false;
   }

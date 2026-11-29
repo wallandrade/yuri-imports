@@ -44,7 +44,7 @@ export async function readSharedMetaSpend(input: {
   const settings = readMetaAdsShareSettings(input.env);
   if (!settings.enabled || !settings.accountId) {
     const message = settings.sameAsStoreAccount
-      ? "A conta compartilhada é a mesma da loja. Use outra conta de anúncio."
+      ? "A conta compartilhada é uma das contas da loja. Use outra conta de anúncio."
       : "Defina META_ADS_SHARE_TOKEN, META_ADS_SHARE_ACCOUNT_ID e META_ADS_ACCESS_TOKEN na API.";
     return { status: 503, body: { error: "SYNC_DISABLED", message } };
   }

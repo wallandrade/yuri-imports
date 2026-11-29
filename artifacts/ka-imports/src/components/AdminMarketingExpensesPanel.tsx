@@ -54,6 +54,7 @@ type MetaAdsStatus = {
   configured: boolean;
   autoSync: boolean;
   accountIdMasked: string | null;
+  accountIdsMasked?: string[];
   lookbackDays: number;
   lastSync: {
     at: string;
@@ -273,6 +274,15 @@ export function AdminMarketingExpensesPanel({
     onChanged();
   };
 
+  const metaAccountList = metaStatus?.accountIdsMasked?.length
+    ? metaStatus.accountIdsMasked
+    : metaStatus?.accountIdMasked
+      ? [metaStatus.accountIdMasked]
+      : [];
+  const metaAccountsLabel = metaAccountList.length > 1
+    ? `Contas ${metaAccountList.join(", ")} (somadas)`
+    : `Conta ${metaAccountList[0] ?? ""}`;
+
   const syncMetaAds = async () => {
     setMetaSyncing(true);
     try {
@@ -416,8 +426,8 @@ export function AdminMarketingExpensesPanel({
           <>
             <p className="text-sm text-rose-950">
               {metaStatus.autoSync
-                ? `Conta ${metaStatus.accountIdMasked}. O gasto dos últimos ${metaStatus.lookbackDays} dias entra sozinho no canal Facebook.`
-                : `Conta ${metaStatus.accountIdMasked}. O automático está desligado. O botão lê os últimos ${metaStatus.lookbackDays} dias.`}
+                ? `${metaAccountsLabel}. O gasto dos últimos ${metaStatus.lookbackDays} dias entra sozinho no canal Facebook.`
+                : `${metaAccountsLabel}. O automático está desligado. O botão lê os últimos ${metaStatus.lookbackDays} dias.`}
             </p>
             {metaStatus.lastSync?.ok === false && metaStatus.lastSync.message ? (
               <p className="text-xs text-red-700">{metaStatus.lastSync.message}</p>

@@ -1,6 +1,7 @@
 /**
  * Gasto diário de uma conta de anúncio da Meta (Facebook Ads).
- * A loja grava uma conta (META_ADS_ACCOUNT_ID) em marketing_expenses.
+ * A loja grava uma ou mais contas (META_ADS_ACCOUNT_ID, lista separada por vírgula)
+ * em marketing_expenses. Cada conta gera suas próprias linhas por dia.
  * Outra conta (META_ADS_SHARE_ACCOUNT_ID) só sai na API compartilhada.
  */
 
@@ -41,7 +42,12 @@ export type MetaAdsSettings = {
   configured: boolean;
   autoSync: boolean;
   token: string;
+  /** Primeira conta da lista (compatibilidade). */
   accountId: string | null;
+  /** Todas as contas da loja, sem repetição, na ordem do env. */
+  accountIds: string[];
+  /** Algum item da lista não é um id válido. */
+  invalidAccountEntries: number;
   sellerCode: string | null;
   lookbackDays: number;
   intervalMs: number;
@@ -58,6 +64,25 @@ export function metaAdsExpenseId(accountId: string, day: string): string {
 export function normalizeMetaAdAccountId(value: unknown): string | null {
   const raw = String(value ?? "").trim().replace(/^act_/i, "");
   return /^\d{5,20}$/.test(raw) ? raw : null;
+}
+
+/**
+ * Lê META_ADS_ACCOUNT_ID como lista (vírgula, ponto e vírgula ou espaço).
+ * Um valor só continua valendo.
+ */
+export function parseMetaAdAccountIds(value: unknown): { ids: string[]; invalid: number } {
+  const parts = String(value ?? "").split(/[\s,;]+/).map((part) => part.trim()).filter(Boolean);
+  const ids: string[] = [];
+  let invalid = 0;
+  for (const part of parts) {
+    const id = normalizeMetaAdAccountId(part);
+    if (!id) {
+      invalid += 1;
+      continue;
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return { ids, invalid };
 }
 
 export function maskMetaAdAccountId(accountId: string): string {
@@ -107,11 +132,12 @@ function flagOff(value: unknown): boolean {
 
 export function readMetaAdsSettings(env: NodeJS.ProcessEnv): MetaAdsSettings {
   const token = String(env.META_ADS_ACCESS_TOKEN ?? "").trim();
-  const accountId = normalizeMetaAdAccountId(env.META_ADS_ACCOUNT_ID);
+  const parsedIds = parseMetaAdAccountIds(env.META_ADS_ACCOUNT_ID);
   const sellerRaw = String(env.META_ADS_SELLER_CODE ?? "").trim().toLowerCase();
   const lookbackParsed = Number(env.META_ADS_LOOKBACK_DAYS);
   const intervalParsed = Number(env.META_ADS_SYNC_INTERVAL_MS);
-  const configured = token.length >= MIN_TOKEN_LENGTH && Boolean(accountId);
+  // Item inválido na lista desliga tudo: melhor avisar do que somar conta faltando.
+  const configured = token.length >= MIN_TOKEN_LENGTH && parsedIds.ids.length > 0 && parsedIds.invalid === 0;
   const intervalMs = Number.isFinite(intervalParsed) && intervalParsed >= META_ADS_MIN_INTERVAL_MS
     ? Math.floor(intervalParsed)
     : META_ADS_DEFAULT_INTERVAL_MS;
@@ -119,7 +145,9 @@ export function readMetaAdsSettings(env: NodeJS.ProcessEnv): MetaAdsSettings {
     configured,
     autoSync: configured && !flagOff(env.META_ADS_AUTO_SYNC),
     token: configured ? token : "",
-    accountId: configured ? accountId : null,
+    accountId: configured ? parsedIds.ids[0] : null,
+    accountIds: configured ? parsedIds.ids : [],
+    invalidAccountEntries: parsedIds.invalid,
     sellerCode: sellerRaw || null,
     lookbackDays: clampLookback(lookbackParsed),
     intervalMs,
@@ -305,6 +333,43 @@ export function manualFacebookOverlaps(
   return overlaps;
 }
 
+export type MetaAdsAccountSyncResult = {
+  accountIdMasked: string;
+  ok: boolean;
+  message: string | null;
+  written: number;
+  removed: number;
+  unchanged: number;
+  manualOverlapDays: string[];
+};
+
+/**
+ * Junta o resultado de cada conta. Uma conta com erro não apaga o que as outras gravaram,
+ * mas o resultado geral fica ok=false e a mensagem diz qual conta falhou.
+ */
+export function summarizeMetaAdsAccountResults(accounts: MetaAdsAccountSyncResult[]): {
+  ok: boolean;
+  message: string | null;
+  written: number;
+  removed: number;
+  unchanged: number;
+  manualOverlapDays: string[];
+} {
+  const failed = accounts.filter((account) => !account.ok);
+  const overlap = new Set<string>();
+  for (const account of accounts) for (const day of account.manualOverlapDays) overlap.add(day);
+  return {
+    ok: accounts.length > 0 && failed.length === 0,
+    message: failed.length > 0
+      ? failed.map((account) => `${account.accountIdMasked}: ${account.message ?? "erro"}`).join(" | ")
+      : null,
+    written: accounts.reduce((sum, account) => sum + account.written, 0),
+    removed: accounts.reduce((sum, account) => sum + account.removed, 0),
+    unchanged: accounts.reduce((sum, account) => sum + account.unchanged, 0),
+    manualOverlapDays: Array.from(overlap).sort(),
+  };
+}
+
 const MIN_SHARE_TOKEN_LENGTH = 16;
 const SHARE_MAX_DAYS = 31;
 
@@ -321,9 +386,9 @@ export function readMetaAdsShareSettings(env: NodeJS.ProcessEnv): MetaAdsShareSe
   const shareToken = String(env.META_ADS_SHARE_TOKEN ?? "").trim();
   const accountId = normalizeMetaAdAccountId(env.META_ADS_SHARE_ACCOUNT_ID);
   const facebookToken = String(env.META_ADS_ACCESS_TOKEN ?? "").trim();
-  const storeAccountId = normalizeMetaAdAccountId(env.META_ADS_ACCOUNT_ID);
+  const storeAccountIds = parseMetaAdAccountIds(env.META_ADS_ACCOUNT_ID).ids;
   const lookbackParsed = Number(env.META_ADS_LOOKBACK_DAYS);
-  const sameAsStoreAccount = Boolean(accountId && storeAccountId && accountId === storeAccountId);
+  const sameAsStoreAccount = Boolean(accountId && storeAccountIds.includes(accountId));
   const enabled = shareToken.length >= MIN_SHARE_TOKEN_LENGTH
     && Boolean(accountId)
     && facebookToken.length >= MIN_TOKEN_LENGTH
