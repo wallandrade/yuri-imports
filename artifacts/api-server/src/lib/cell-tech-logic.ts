@@ -239,6 +239,35 @@ export function monthlyReportDue(clock: CellTechClock, alreadySent: boolean): bo
   return !alreadySent && clock.day === 1 && reportWindowOpen(clock);
 }
 
+/**
+ * Mês fechado no dia 1, dentro da janela das 8h às 19h.
+ * Se a API falhar, os dias 2 e 3 continuam verdadeiros, na mesma janela.
+ */
+export function monthCloseDue(clock: CellTechClock): boolean {
+  return clock.day >= 1 && clock.day <= 3 && cellTechAutomaticGroupSendOpen(clock);
+}
+
+/** Marca única do mês que fechou. No dia 1 de dezembro de 2026 fica `2026-11:mes`. */
+export function monthClosePeriodKey(dayKey: string): string {
+  return `${previousMonthKey(dayKey)}:mes`;
+}
+
+export function monthCloseShouldSend(clock: CellTechClock, alreadySent: boolean): boolean {
+  return monthCloseDue(clock) && !alreadySent;
+}
+
+/** Semana no sábado e mês nos dias 1 a 3. Os dois não olham se algum caixa fechou. */
+export function cellTechAutomaticCloses(input: {
+  clock: CellTechClock;
+  monthSent: boolean;
+  weekSent: boolean;
+}): { week: boolean; month: boolean } {
+  return {
+    week: isSaturday(input.clock.dayKey) && cellTechAutomaticGroupSendOpen(input.clock) && !input.weekSent,
+    month: monthCloseShouldSend(input.clock, input.monthSent),
+  };
+}
+
 export function isLastDayOfMonth(dayKey: string): boolean {
   const [year, month, day] = dayKey.split("-").map(Number);
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -1080,6 +1109,243 @@ function costOf(bucket: Record<string, unknown> | null): number | null {
   return moneyFrom(bucket, COST_KEYS) ?? moneyMatching(bucket, /custo/i, /medio|unit|percent|porcent/i);
 }
 
+export type CellTechDreMonth = {
+  receita: number | null;
+  comissoes: number | null;
+  custo: number | null;
+  despesas: number | null;
+  taxas: number | null;
+  lucro: number | null;
+};
+
+const DRE_EMPTY: CellTechDreMonth = {
+  receita: null,
+  comissoes: null,
+  custo: null,
+  despesas: null,
+  taxas: null,
+  lucro: null,
+};
+
+type DreLineSpec = {
+  field: keyof CellTechDreMonth;
+  names: readonly string[];
+  id: string;
+  parentId?: string;
+  parentNames?: readonly string[];
+};
+
+const DRE_LINES: readonly DreLineSpec[] = [
+  { field: "receita", names: ["receita bruta"], id: "203004" },
+  { field: "comissoes", names: ["comissoes sobre vendas"], id: "203008", parentId: "203006", parentNames: ["deducoes"] },
+  { field: "custo", names: ["custo dos produtos vendidos"], id: "203012", parentId: "203011", parentNames: ["custos operacionais"] },
+  { field: "despesas", names: ["despesas administrativas"], id: "203014", parentId: "203013", parentNames: ["despesas operacionais"] },
+  { field: "taxas", names: ["taxas tarifas bancarias", "taxas e tarifas bancarias"], id: "203026", parentId: "203022", parentNames: ["despesas financeiras"] },
+  { field: "lucro", names: ["lucro prejuizo", "lucro ou prejuizo"], id: "203031" },
+];
+
+type DreItem = {
+  id: string;
+  nomeKey: string;
+  pai: string;
+  nivel: number | null;
+  months: Record<string, number>;
+};
+
+/** Nome do DRE sem acento, em minúsculo. O id da linha só apoia a busca. */
+export function normalizeDreName(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLocaleLowerCase("pt-BR")
+    .replace(/[^a-z0-9]+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function dreData(body: unknown): Record<string, unknown> | null {
+  const root = asRecord(body);
+  if (!root) return null;
+  const data = asRecord(root.data);
+  return data ?? root;
+}
+
+function dreId(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) return String(Math.trunc(value));
+  const text = String(value ?? "").trim();
+  if (!text || text === "0" || text.toLowerCase() === "null") return "";
+  return text;
+}
+
+function dreNivel(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  const text = String(value ?? "").trim();
+  if (!/^\d+$/.test(text)) return null;
+  const nivel = Number(text);
+  return nivel > 0 ? nivel : null;
+}
+
+function dreMonths(value: unknown): Record<string, number> {
+  const record = asRecord(value);
+  if (!record) return {};
+  const months: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(record)) {
+    if (!/^\d{4}-\d{2}$/.test(key)) continue;
+    const amount = parseGestaoMoney(raw);
+    if (amount == null) continue;
+    months[key] = roundMoney(amount);
+  }
+  return months;
+}
+
+function dreItems(body: unknown): DreItem[] {
+  const data = dreData(body);
+  const raw = data?.itens ?? data?.items;
+  if (!Array.isArray(raw)) return [];
+  const items: DreItem[] = [];
+  for (const entry of raw) {
+    const row = asRecord(entry);
+    if (!row) continue;
+    const nome = String(row.nome ?? row.name ?? "").trim();
+    const id = dreId(row.id);
+    if (!id && !nome) continue;
+    items.push({
+      id,
+      nomeKey: normalizeDreName(nome),
+      pai: dreId(row.pai ?? row.categoria_id ?? row.pai_id),
+      nivel: dreNivel(row.nivel),
+      months: dreMonths(row.movimentacoes),
+    });
+  }
+  return items;
+}
+
+function dreResultado(body: unknown, key: string): number | null {
+  const totais = asRecord(dreData(body)?.totais);
+  if (!totais || !("resultado" in totais)) return null;
+  const resultado = totais.resultado;
+  const record = asRecord(resultado);
+  if (record) {
+    if (!(key in record)) return null;
+    const amount = parseGestaoMoney(record[key]);
+    return amount == null ? null : roundMoney(amount);
+  }
+  const amount = parseGestaoMoney(resultado);
+  return amount == null ? null : roundMoney(amount);
+}
+
+function dreMonthAmount(item: DreItem | null, key: string): number | null {
+  if (!item || !(key in item.months)) return null;
+  return item.months[key];
+}
+
+/** O pai de nível 1 representa a linha inteira quando os meses batem com o filho. */
+function parentCoversLine(parent: DreItem, child: DreItem): boolean {
+  const keys = new Set([...Object.keys(parent.months), ...Object.keys(child.months)]);
+  if (keys.size === 0) return false;
+  for (const key of keys) {
+    if (parent.months[key] !== child.months[key]) return false;
+  }
+  return true;
+}
+
+function findDreParent(items: readonly DreItem[], child: DreItem, spec: DreLineSpec): DreItem | null {
+  if (child.pai) {
+    const linked = items.find((item) => item.id === child.pai && item !== child);
+    if (linked) return linked;
+  }
+  if (spec.parentId) {
+    const byId = items.find((item) => item.id === spec.parentId);
+    if (byId) return byId;
+  }
+  if (spec.parentNames && spec.parentNames.length > 0) {
+    return items.find((item) => item.nivel === 1 && spec.parentNames?.includes(item.nomeKey)) ?? null;
+  }
+  return null;
+}
+
+function pickDreLine(items: readonly DreItem[], spec: DreLineSpec): DreItem | null {
+  const named = items.filter((item) => spec.names.includes(item.nomeKey));
+  const byId = spec.id ? items.find((item) => item.id === spec.id) ?? null : null;
+  const pool = named.length > 0 ? named : byId ? [byId] : [];
+  if (pool.length === 0) return null;
+  const whole = pool.filter((item) => item.nivel === 1);
+  if (whole.length > 0) return whole.find((item) => item.id === spec.id) ?? whole[0];
+  const child = pool.find((item) => item.id === spec.id) ?? pool[0];
+  const parent = findDreParent(items, child, spec);
+  if (parent && parent.nivel === 1 && parentCoversLine(parent, child)) return parent;
+  return child;
+}
+
+export class CellTechDreIncompleteError extends Error {
+  constructor() {
+    super("O DRE do mês fechado não trouxe a receita ou o lucro.");
+    this.name = "CellTechDreIncompleteError";
+  }
+}
+
+function readDreMonth(body: unknown, key: string): CellTechDreMonth {
+  if (!/^\d{4}-\d{2}$/.test(key)) return { ...DRE_EMPTY };
+  try {
+    const items = dreItems(body);
+    const close: CellTechDreMonth = { ...DRE_EMPTY };
+    for (const spec of DRE_LINES) {
+      const line = pickDreLine(items, spec);
+      if (spec.field === "lucro") {
+        close.lucro = line ? dreMonthAmount(line, key) : dreResultado(body, key);
+        continue;
+      }
+      close[spec.field] = dreMonthAmount(line, key);
+    }
+    return close;
+  } catch {
+    return { ...DRE_EMPTY };
+  }
+}
+
+/**
+ * Uma coluna do DRE gerencial. Linha ausente fica null. Lucro cai em `data.totais.resultado`.
+ * Com `required`, receita ou lucro ausente lança erro: o envio não pode gravar a chave.
+ */
+export function dreMonthClose(body: unknown, key: string, required = false): CellTechDreMonth {
+  const close = readDreMonth(body, key);
+  if (required && (close.receita == null || close.lucro == null)) throw new CellTechDreIncompleteError();
+  return close;
+}
+
+export async function deliverMonthClose(input: {
+  clock: CellTechClock;
+  alreadySent: boolean;
+  body: unknown;
+  windowOpen: () => boolean;
+  prepareTransport: () => Promise<void>;
+  claim: (periodKey: string) => Promise<string | null>;
+  release: (id: string) => Promise<void>;
+  send: (message: string) => Promise<void>;
+}): Promise<"sent" | "idle" | "closed"> {
+  if (!monthCloseShouldSend(input.clock, input.alreadySent)) return input.alreadySent ? "idle" : "closed";
+  const closedKey = previousMonthKey(input.clock.dayKey);
+  const priorKey = previousMonthKey(`${closedKey}-01`);
+  const money = dreMonthClose(input.body, closedKey, true);
+  const previous = dreMonthClose(input.body, priorKey);
+  const message = buildMonthCloseMessage(closedKey, money, previous);
+  if (!input.windowOpen()) return "closed";
+  await input.prepareTransport();
+  const claimId = await input.claim(monthClosePeriodKey(input.clock.dayKey));
+  if (!claimId) return "idle";
+  try {
+    if (!input.windowOpen()) {
+      await input.release(claimId);
+      return "closed";
+    }
+    await input.send(message);
+    return "sent";
+  } catch (error) {
+    await input.release(claimId);
+    throw error;
+  }
+}
+
 /** Venda bruta, custo e lucro do mês. O lucro segue a mesma conta do dia. */
 export function monthCloseMoney(vendas: unknown, produtos: unknown): CellTechMonthClose {
   const salesBucket = totalsBucket(vendas);
@@ -1094,6 +1360,22 @@ export function monthCloseMoney(vendas: unknown, produtos: unknown): CellTechMon
   };
 }
 
+function addMoney(left: number | null, right: number | null): number | null {
+  if (left == null && right == null) return null;
+  return roundMoney((left ?? 0) + (right ?? 0));
+}
+
+/** A semana não usa o DRE. Soma a OS com a mesma conta de hoje, inclusive custo = venda − lucro quando o relatório não traz custo. */
+export function weekCloseMoney(vendas: unknown, produtos: unknown, os: unknown): CellTechMonthClose {
+  const base = monthCloseMoney(vendas, produtos);
+  const service = monthCloseMoney(os, null);
+  return {
+    sales: addMoney(base.sales, service.sales),
+    cost: addMoney(base.cost, service.cost),
+    profit: addMoney(base.profit, service.profit),
+  };
+}
+
 export function periodDeltaLine(current: number | null, previous: number | null, comparedWith: string): string {
   if (current == null || previous == null) return `Comparação com ${comparedWith}: não veio no relatório.`;
   const delta = roundMoney(current - previous);
@@ -1102,16 +1384,25 @@ export function periodDeltaLine(current: number | null, previous: number | null,
   return `Fechamos igual ${comparedWith}.`;
 }
 
-export function buildMonthCloseMessage(dayKey: string, money: CellTechMonthClose, previous: CellTechMonthClose): string {
+function shownDreMoney(value: number | null, absolute: boolean): number | null {
+  if (value == null) return null;
+  return roundMoney(absolute ? Math.abs(value) : value);
+}
+
+export function buildMonthCloseMessage(month: string, money: CellTechDreMonth, previous: CellTechDreMonth): string {
+  const key = /^\d{4}-\d{2}/.test(month) ? month.slice(0, 7) : month;
   return [
     "📊 *Mês fechado*",
-    `📅 ${formatMonth(monthKey(dayKey))}`,
+    `📅 ${formatMonth(key)}`,
     "",
-    moneyLine("Venda bruta", money.sales),
-    moneyLine("Custo", money.cost),
-    moneyLine("Lucro líquido", money.profit),
+    moneyLine("Receita bruta", shownDreMoney(money.receita, false)),
+    moneyLine("Comissões", shownDreMoney(money.comissoes, true)),
+    moneyLine("Custo", shownDreMoney(money.custo, true)),
+    moneyLine("Despesas", shownDreMoney(money.despesas, true)),
+    moneyLine("Taxas bancárias", shownDreMoney(money.taxas, true)),
+    moneyLine("Lucro líquido", shownDreMoney(money.lucro, false)),
     "",
-    periodDeltaLine(money.profit, previous.profit, "ao mês anterior"),
+    periodDeltaLine(money.lucro, previous.lucro, "ao mês anterior"),
   ].join("\n");
 }
 
@@ -1119,18 +1410,25 @@ export function weekDeltaLine(current: number | null, previous: number | null): 
   return periodDeltaLine(current, previous, "à semana anterior");
 }
 
-export function buildWeekCloseMessage(dayKey: string, current: CellTechMonthClose, previous: CellTechMonthClose): string {
+export function buildWeekCloseMessage(
+  dayKey: string,
+  current: CellTechMonthClose,
+  previous: CellTechMonthClose,
+  osLeftOut = false,
+): string {
   const bounds = weekBounds(dayKey);
-  return [
+  const lines = [
     "📊 *Semana fechada*",
     `📅 ${formatDay(bounds.from)} a ${formatDay(bounds.to)}`,
     "",
     moneyLine("Venda bruta", current.sales),
     moneyLine("Custo", current.cost),
-    moneyLine("Lucro líquido", current.profit),
+    moneyLine("Lucro bruto (venda − custo)", current.profit),
     "",
     weekDeltaLine(current.profit, previous.profit),
-  ].join("\n");
+  ];
+  if (osLeftOut) lines.push("As OS ficaram de fora.");
+  return lines.join("\n");
 }
 
 function cashStatusText(row: Record<string, unknown>): string {
