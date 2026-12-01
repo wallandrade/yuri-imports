@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import type { Product } from "@workspace/api-client-react";
-import { formatCurrency } from "@/lib/utils";
+import { checkoutPathForSlug, formatCurrency, getActiveSellerCode } from "@/lib/utils";
 import { isCatalogSoldOut } from "@/lib/product-availability";
 import { useCart } from "@/store/use-cart";
 import { claimPendingFlashIfAny } from "@/lib/flash-offer";
@@ -101,7 +101,7 @@ export function PharmaProductPurchase({
         : undefined,
     });
     setIsOpen(false);
-    setLocation(sellerSlug ? `/${encodeURIComponent(sellerSlug)}/checkout` : "/checkout");
+    setLocation(checkoutPathForSlug(sellerSlug || getActiveSellerCode()));
   }
 
   const circles = (count: number) => (

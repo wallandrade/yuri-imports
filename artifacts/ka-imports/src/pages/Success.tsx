@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useCart } from "@/store/use-cart";
 import { MessageCircle, CheckCircle } from "lucide-react";
 import { motion } from "framer-motion";
-import { fetchAndCacheSellerWhatsApp, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
+import { fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency, sellerHomePath } from "@/lib/utils";
 
 interface OrderInfo {
   orderId?: string;
@@ -95,10 +95,8 @@ export default function Success() {
   const [, setLocation] = useLocation();
   const { clearCart } = useCart();
   const [orderInfo, setOrderInfo] = useState<OrderInfo | null>(null);
-  const sellerCode = (
-    sessionStorage.getItem("sellerCode") || localStorage.getItem("sellerCode") || ""
-  ).trim().toLowerCase();
-  const homeHref = sellerCode ? `/${encodeURIComponent(sellerCode)}` : "/";
+  const sellerCode = getActiveSellerCode();
+  const homeHref = sellerHomePath(sellerCode);
 
   useEffect(() => {
     clearCart();
@@ -111,8 +109,7 @@ export default function Success() {
   }, [clearCart]);
 
   useEffect(() => {
-    const sellerCode =
-      sessionStorage.getItem("sellerCode") || localStorage.getItem("sellerCode");
+    const sellerCode = getActiveSellerCode();
     if (sellerCode && !sessionStorage.getItem("sellerWhatsapp")) {
       fetchAndCacheSellerWhatsApp(sellerCode);
     }

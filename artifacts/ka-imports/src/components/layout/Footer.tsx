@@ -1,6 +1,6 @@
 import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getActiveWhatsApp, whatsAppSendUrl } from "@/lib/utils";
+import { getActiveSellerCode, getActiveWhatsApp, sellerHomePath, whatsAppSendUrl } from "@/lib/utils";
 import { PHARMA_COMPACT_THEME, useStoreTheme } from "@/lib/store-theme";
 import { TrustMarksFooterStrip } from "@/components/pharma/TrustMarks";
 
@@ -74,7 +74,7 @@ export function Footer() {
           <div>
             <h3 className="font-bold text-foreground mb-4">Links Úteis</h3>
             <ul className="space-y-2 text-sm text-muted-foreground">
-              <li><a href="/" className="hover:text-primary transition-colors">Produtos</a></li>
+              <li><a href={sellerHomePath(getActiveSellerCode())} className="hover:text-primary transition-colors">Produtos</a></li>
               <li>
                 <button
                   type="button"

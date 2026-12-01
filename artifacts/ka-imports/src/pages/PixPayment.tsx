@@ -6,7 +6,7 @@ import { Copy, CheckCircle2, Clock, AlertCircle, MessageCircle, Loader2 } from "
 import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
 import { useGetPixStatus, useGeneratePix } from "@workspace/api-client-react";
-import { fetchAndCacheSellerWhatsApp, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
+import { checkoutPathForSlug, fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -33,10 +33,8 @@ export default function PixPayment() {
   const transactionId = params?.id ?? "";
   const [, setLocation] = useLocation();
 
-  const sellerCode = (
-    sessionStorage.getItem("sellerCode") || localStorage.getItem("sellerCode") || ""
-  ).trim().toLowerCase();
-  const checkoutHref = sellerCode ? `/${encodeURIComponent(sellerCode)}/checkout` : "/checkout";
+  const sellerCode = getActiveSellerCode();
+  const checkoutHref = checkoutPathForSlug(sellerCode);
 
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
   const [storedPix, setStoredPix] = useState<StoredPix | null>(null);
@@ -68,8 +66,7 @@ export default function PixPayment() {
 
   // Pre-fetch seller WhatsApp if not already in session (e.g. page refresh)
   useEffect(() => {
-    const sellerCode =
-      sessionStorage.getItem("sellerCode") || localStorage.getItem("sellerCode");
+    const sellerCode = getActiveSellerCode();
     if (sellerCode && !sessionStorage.getItem("sellerWhatsapp")) {
       fetchAndCacheSellerWhatsApp(sellerCode);
     }

@@ -1,5 +1,29 @@
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import {
+  RESERVED_ROOT_SEGMENTS,
+  SELLER_CODE_SAVED_AT_KEY,
+  SELLER_CODE_STORAGE_KEY,
+  assignedSellerMatchesLink,
+  checkoutPathForSlug,
+  chooseCheckoutSeller,
+  normalizeSellerSlug,
+  persistableSellerSlug,
+  readActiveSellerSlug,
+  sellerHomePath,
+  sellerStatusFromHttp,
+  writeSellerSlug,
+  type SellerLinkStatus,
+  type SellerSlugStore,
+} from "./seller-link";
+
+export {
+  RESERVED_ROOT_SEGMENTS,
+  assignedSellerMatchesLink,
+  checkoutPathForSlug,
+  normalizeSellerSlug,
+  sellerHomePath,
+};
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -30,25 +54,35 @@ export function sellerListTitle(seller: { slug: string; displayName?: string | n
 }
 
 const _BASE = () => (import.meta.env?.BASE_URL ?? "/").replace(/\/$/, "");
-const SELLER_CODE_KEY = "sellerCode";
 const SELLER_WHATSAPP_KEY = "sellerWhatsapp";
 const SELLER_WHATSAPP_SLUG_KEY = "sellerWhatsappSlug";
-
-function normalizeSellerSlug(value: string): string {
-  return String(value || "").trim().toLowerCase();
-}
 
 function normalizeWhatsApp(value: string): string {
   return String(value || "").replace(/\D/g, "");
 }
 
-export function setSellerContext(slug: string): void {
-  const normalized = normalizeSellerSlug(slug);
-  if (!normalized) return;
+function sellerStores(): SellerSlugStore[] {
+  const stores: SellerSlugStore[] = [];
   try {
-    sessionStorage.setItem(SELLER_CODE_KEY, normalized);
-    localStorage.setItem(SELLER_CODE_KEY, normalized);
-    // Prevent stale seller WhatsApp being reused after context switch.
+    if (typeof sessionStorage !== "undefined") stores.push(sessionStorage);
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof localStorage !== "undefined") stores.push(localStorage);
+  } catch {
+    // ignore
+  }
+  return stores;
+}
+
+export function setSellerContext(slug: string, nowMs: number = Date.now()): void {
+  const normalized = persistableSellerSlug(slug);
+  if (!normalized) return;
+  const sameSeller = getActiveSellerCode(nowMs) === normalized;
+  writeSellerSlug(sellerStores(), normalized, nowMs);
+  if (sameSeller) return;
+  try {
     sessionStorage.removeItem(SELLER_WHATSAPP_KEY);
     sessionStorage.removeItem(SELLER_WHATSAPP_SLUG_KEY);
   } catch {
@@ -57,37 +91,21 @@ export function setSellerContext(slug: string): void {
 }
 
 export function clearSellerContext(): void {
+  for (const store of sellerStores()) {
+    try {
+      store.removeItem(SELLER_CODE_STORAGE_KEY);
+      store.removeItem(SELLER_CODE_SAVED_AT_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
   try {
-    sessionStorage.removeItem(SELLER_CODE_KEY);
-    localStorage.removeItem(SELLER_CODE_KEY);
     sessionStorage.removeItem(SELLER_WHATSAPP_KEY);
     sessionStorage.removeItem(SELLER_WHATSAPP_SLUG_KEY);
   } catch {
     // ignore storage errors
   }
 }
-
-/** Segments that are app routes, not seller slugs. */
-export const RESERVED_ROOT_SEGMENTS = new Set([
-  "admin",
-  "login",
-  "produto",
-  "checkout",
-  "ofertas",
-  "categoria",
-  "pix",
-  "success",
-  "r",
-  "pagamento",
-  "payment-link",
-  "kyc",
-  "suporte",
-  "rifas",
-  "grupo2",
-  "minha-conta",
-  "motoboy",
-  "frete",
-]);
 
 export function getSellerSlugFromPath(path: string): string {
   const root = String(path || "").split("?")[0].split("/").filter(Boolean)[0] || "";
@@ -106,14 +124,57 @@ export function getSellerSlugFromCheckoutPath(path: string): string {
   return slug;
 }
 
-export function getActiveSellerCode(): string {
+export function getActiveSellerCode(nowMs: number = Date.now()): string {
+  return readActiveSellerSlug(sellerStores(), nowMs);
+}
+
+async function lookupSellerLink(slug: string): Promise<SellerLinkStatus> {
+  const normalized = persistableSellerSlug(slug);
+  if (!normalized) return "missing";
   try {
-    return normalizeSellerSlug(
-      sessionStorage.getItem(SELLER_CODE_KEY) || localStorage.getItem(SELLER_CODE_KEY) || "",
-    );
+    const res = await fetch(`${_BASE()}/api/sellers/${encodeURIComponent(normalized)}`);
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    return sellerStatusFromHttp(res.status, body);
   } catch {
-    return "";
+    return "unknown";
   }
+}
+
+/**
+ * Slug da URL, se o vendedor existir e estiver ativo.
+ * Sem slug na URL, o salvo. Sem os dois, vazio: o checkout gira o rodízio.
+ * Inativo ou inexistente não fica salvo. Falha de rede não gira.
+ */
+export async function resolveCheckoutSellerCode(urlSlug: string): Promise<string> {
+  const url = persistableSellerSlug(urlSlug);
+  const stored = getActiveSellerCode();
+
+  let urlStatus: SellerLinkStatus | null = null;
+  if (url) urlStatus = await lookupSellerLink(url);
+
+  const urlKeeps =
+    Boolean(url) && (urlStatus === "active" || (urlStatus === "unknown" && (!stored || stored === url)));
+
+  let storedStatus: SellerLinkStatus | null = null;
+  if (!urlKeeps && stored) {
+    storedStatus = stored === url && urlStatus ? urlStatus : await lookupSellerLink(stored);
+  }
+
+  const choice = chooseCheckoutSeller({
+    urlSlug: url,
+    storedSlug: stored,
+    urlStatus,
+    storedStatus,
+  });
+
+  if (choice.clearStored) clearSellerContext();
+  else if (choice.adoptUrl && choice.sellerCode) setSellerContext(choice.sellerCode);
+  return choice.sellerCode;
 }
 
 /**
@@ -180,6 +241,9 @@ export function getActiveWhatsApp(): string {
 
     // No strict seller-bound number available.
     if (sellerCode) return DEFAULT_WHATSAPP;
+
+    // Sem link: o WhatsApp da venda desta aba (rodízio) não grava sellerCode.
+    if (apiWhatsApp && apiSellerSlug) return apiWhatsApp;
   } catch {
     // ignore
   }
