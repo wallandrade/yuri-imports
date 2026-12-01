@@ -14,13 +14,16 @@ import {
   CELL_TECH_STALLED_SLOT,
   cashDayTotals,
   cashTotalsKeyList,
-  isLastDayOfMonth,
+  cellTechAutomaticCloses,
+  dreMonthClose,
   isSaturday,
-  monthBounds,
-  monthCloseMoney,
+  monthCloseDue,
+  monthClosePeriodKey,
+  monthCloseShouldSend,
   previousWeekBounds,
   buildWeekCloseMessage,
   weekBounds,
+  weekCloseMoney,
   cellTechCounts,
   cellTechWebhookBody,
   filterCellTechOrders,
@@ -39,7 +42,7 @@ import {
   type CellTechListQuery,
   type CellTechOrder,
 } from "./cell-tech-logic";
-import { clearGestaoCache, GestaoClickError, loadCashDayReports, loadCashMonthReports, loadClosedCashBoxes, loadGestaoOrderDetail, loadGestaoOrders, loadGestaoSituations, ordersFromRows } from "./cell-tech-client";
+import { clearGestaoCache, GestaoClickError, loadCashDayReports, loadCashMonthReports, loadClosedCashBoxes, loadGestaoDre, loadGestaoOrderDetail, loadGestaoOrders, loadGestaoSituations, ordersFromRows } from "./cell-tech-client";
 import {
   CELL_TECH_ZAPI_MISSING_LOG,
   CELL_TECH_ZAPI_MISSING_MESSAGE,
@@ -341,7 +344,6 @@ async function sendCashCloses(settings: CellTechSettings, dayKey: string, readNo
   const sentIds = await readCellTechAlertIds("cash", periodKey);
   const pending = boxes.filter((box) => !sentIds.has(box.id));
   let sent = 0;
-  let closed = false;
   if (pending.length > 0) {
     const reports = await loadCashDayReports(settings, dayKey);
     const totals = cashDayTotals(reports.vendas, reports.produtos, reports.os);
@@ -357,27 +359,16 @@ async function sendCashCloses(settings: CellTechSettings, dayKey: string, readNo
     }
     for (const box of pending) {
       const outcome = await sendAutomaticClaimed(settings, "cash", box.id, periodKey, buildCashCloseMessage(dayKey, box.name, totals), readNow);
-      if (outcome === "closed") {
-        closed = true;
-        break;
-      }
+      if (outcome === "closed") break;
       if (outcome === "sent") sent += 1;
     }
-  }
-  if (!closed && isSaturday(dayKey) && cellTechAutomaticGroupSendOpen(saoPauloClock(readNow()))) {
-    const weekPosted = await sendWeekClose(settings, dayKey, readNow);
-    if (weekPosted === "sent") sent += 1;
-    if (weekPosted === "closed") closed = true;
-  }
-  if (!closed && isLastDayOfMonth(dayKey) && cellTechAutomaticGroupSendOpen(saoPauloClock(readNow()))) {
-    const monthPosted = await sendMonthClose(settings, dayKey, readNow);
-    if (monthPosted === "sent") sent += 1;
   }
   return sent;
 }
 
 async function sendWeekClose(settings: CellTechSettings, dayKey: string, readNow: () => Date): Promise<AutomaticSend> {
-  if (!cellTechAutomaticGroupSendOpen(saoPauloClock(readNow()))) return "closed";
+  const live = saoPauloClock(readNow());
+  if (!isSaturday(dayKey) || !cellTechAutomaticGroupSendOpen(live)) return "closed";
   const periodKey = `${dayKey}:sem`;
   const sent = await readCellTechAlertIds("week", periodKey);
   if (sent.has("sem")) return "idle";
@@ -385,24 +376,29 @@ async function sendWeekClose(settings: CellTechSettings, dayKey: string, readNow
   const previousBounds = previousWeekBounds(dayKey);
   const currentReports = await loadCashMonthReports(settings, currentBounds.from, currentBounds.to);
   const previousReports = await loadCashMonthReports(settings, previousBounds.from, previousBounds.to);
-  const current = monthCloseMoney(currentReports.vendas, currentReports.produtos);
-  const previous = monthCloseMoney(previousReports.vendas, previousReports.produtos);
+  const current = weekCloseMoney(currentReports.vendas, currentReports.produtos, currentReports.os);
+  const previous = weekCloseMoney(previousReports.vendas, previousReports.produtos, previousReports.os);
   return sendAutomaticClaimed(settings, "week", "sem", periodKey, buildWeekCloseMessage(dayKey, current, previous), readNow);
 }
 
-async function sendMonthClose(settings: CellTechSettings, dayKey: string, readNow: () => Date): Promise<AutomaticSend> {
-  if (!cellTechAutomaticGroupSendOpen(saoPauloClock(readNow()))) return "closed";
-  const periodKey = `${monthKey(dayKey)}:mes`;
-  const sent = await readCellTechAlertIds("month", periodKey);
-  if (sent.has("mes")) return "idle";
-  const bounds = monthBounds(dayKey);
-  const previousKey = previousMonthKey(dayKey);
-  const previousBounds = monthBounds(`${previousKey}-01`);
-  const reports = await loadCashMonthReports(settings, bounds.from, bounds.to);
-  const previousReports = await loadCashMonthReports(settings, previousBounds.from, previousBounds.to);
-  const money = monthCloseMoney(reports.vendas, reports.produtos);
-  const previous = monthCloseMoney(previousReports.vendas, previousReports.produtos);
-  return sendAutomaticClaimed(settings, "month", "mes", periodKey, buildMonthCloseMessage(dayKey, money, previous), readNow);
+async function sendMonthClose(settings: CellTechSettings, readNow: () => Date): Promise<AutomaticSend> {
+  const clock = saoPauloClock(readNow());
+  const periodKey = monthClosePeriodKey(clock.dayKey);
+  const alreadySent = (await readCellTechAlertIds("month", periodKey)).has("mes");
+  if (!monthCloseShouldSend(clock, alreadySent)) return alreadySent ? "idle" : "closed";
+  const closedKey = previousMonthKey(clock.dayKey);
+  const priorKey = previousMonthKey(`${closedKey}-01`);
+  const body = await loadGestaoDre(settings, priorKey, closedKey);
+  const money = dreMonthClose(body, closedKey);
+  const previous = dreMonthClose(body, priorKey);
+  return sendAutomaticClaimed(
+    settings,
+    "month",
+    "mes",
+    periodKey,
+    buildMonthCloseMessage(closedKey, money, previous),
+    readNow,
+  );
 }
 
 const EMPTY_TICK = { noticesSent: 0, dailySent: false, monthlySent: false, cashSent: 0, queueSent: false, stalledSent: false };
@@ -537,6 +533,29 @@ export async function runCellTechTick(
     cashSent = await sendCashCloses(settings, clock.dayKey, readNow);
   } catch (error) {
     console.error("[Cell Tech] caixa:", error instanceof Error ? error.message : error);
+  }
+  const live = saoPauloClock(readNow());
+  try {
+    if (isSaturday(live.dayKey) && cellTechAutomaticGroupSendOpen(live)) {
+      const weekSent = (await readCellTechAlertIds("week", `${live.dayKey}:sem`)).has("sem");
+      if (cellTechAutomaticCloses({ clock: live, monthSent: true, weekSent }).week) {
+        const posted = await sendWeekClose(settings, live.dayKey, readNow);
+        if (posted === "sent") cashSent += 1;
+      }
+    }
+  } catch (error) {
+    console.error("[Cell Tech] semana:", error instanceof Error ? error.message : error);
+  }
+  try {
+    if (monthCloseDue(live)) {
+      const monthSent = (await readCellTechAlertIds("month", monthClosePeriodKey(live.dayKey))).has("mes");
+      if (cellTechAutomaticCloses({ clock: live, monthSent, weekSent: true }).month) {
+        const posted = await sendMonthClose(settings, readNow);
+        if (posted === "sent") cashSent += 1;
+      }
+    }
+  } catch (error) {
+    console.error("[Cell Tech] mês:", error instanceof Error ? error.message : error);
   }
   return { noticesSent, dailySent, monthlySent, cashSent, queueSent, stalledSent };
 }

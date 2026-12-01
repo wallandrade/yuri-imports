@@ -3,6 +3,7 @@ import { cellTechGestaoFailureCounts, recordCellTechGestao } from "./cell-tech-s
 import {
   addDays,
   closedCashBoxes,
+  monthBounds,
   parseCellTechOrder,
   saoPauloClock,
   unwrapRows,
@@ -362,8 +363,46 @@ export async function loadCashMonthReports(
   from: string,
   to: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ vendas: unknown; produtos: unknown }> {
+): Promise<{ vendas: unknown; produtos: unknown; os: unknown }> {
   const vendas = await reportOrEmpty(creds, SALES_REPORTS, from, to, fetchImpl);
   const produtos = await reportOrEmpty(creds, PRODUCT_REPORTS, from, to, fetchImpl);
-  return { vendas, produtos };
+  const os = await reportOrEmpty(creds, OS_REPORTS, from, to, fetchImpl);
+  return { vendas, produtos, os };
+}
+
+const DRE_MAX_MONTHS = 12;
+
+function parseMonthKey(value: string): { year: number; month: number } | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return null;
+  return { year, month };
+}
+
+/** Período do DRE gerencial. Sem `baixado`: com `baixado=pg` o resultado sai errado. */
+export function gestaoDreQuery(fromMonth: string, toMonth: string): { data_inicio: string; data_fim: string; tipo_data: "DM" } {
+  const from = parseMonthKey(fromMonth);
+  const to = parseMonthKey(toMonth);
+  if (!from || !to) throw new GestaoClickError("O período do DRE precisa ser AAAA-MM.", 400);
+  const span = (to.year - from.year) * 12 + (to.month - from.month) + 1;
+  if (span < 1 || span > DRE_MAX_MONTHS) {
+    throw new GestaoClickError("O DRE aceita no máximo 12 meses.", 400);
+  }
+  return {
+    data_inicio: `${fromMonth.trim()}-01`,
+    data_fim: monthBounds(`${toMonth.trim()}-01`).to,
+    tipo_data: "DM",
+  };
+}
+
+/** Até 12 meses. `loja_id` entra como nas outras chamadas. A resposta bruta segue para o parser. */
+export async function loadGestaoDre(
+  creds: CellTechCredentials,
+  fromMonth: string,
+  toMonth: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<unknown> {
+  return gestaoGet(creds, "relatorios/dre", gestaoDreQuery(fromMonth, toMonth), fetchImpl);
 }
