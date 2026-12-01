@@ -1316,17 +1316,14 @@ function addMoney(left: number | null, right: number | null): number | null {
   return roundMoney((left ?? 0) + (right ?? 0));
 }
 
-/** A semana não usa o DRE. Soma o relatório de OS à venda, ao custo e ao lucro de hoje. */
+/** A semana não usa o DRE. Soma a OS com a mesma conta de hoje, inclusive custo = venda − lucro quando o relatório não traz custo. */
 export function weekCloseMoney(vendas: unknown, produtos: unknown, os: unknown): CellTechMonthClose {
   const base = monthCloseMoney(vendas, produtos);
-  const bucket = totalsBucket(os);
-  const osSales = moneyFrom(bucket, SALES_KEYS);
-  const osCost = costOf(bucket);
-  const osProfit = profitOf(bucket, osSales);
+  const service = monthCloseMoney(os, null);
   return {
-    sales: addMoney(base.sales, osSales),
-    cost: addMoney(base.cost, osCost),
-    profit: addMoney(base.profit, osProfit),
+    sales: addMoney(base.sales, service.sales),
+    cost: addMoney(base.cost, service.cost),
+    profit: addMoney(base.profit, service.profit),
   };
 }
 

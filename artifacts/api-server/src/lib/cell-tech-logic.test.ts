@@ -1052,6 +1052,14 @@ test("o DRE gerencial fecha novembro e outubro com os mesmos números da tela", 
   assert.equal(withoutOs.sales, 1000);
   assert.equal(withoutOs.cost, 400);
   assert.equal(withoutOs.profit, 600);
+  const osWithoutCost = weekCloseMoney(
+    { totais: { valor_total: "1000.00", custo_total: "400.00" } },
+    null,
+    { totais: { valor_total: "200.00", lucro_liquido: "150.00" } },
+  );
+  assert.equal(osWithoutCost.sales, 1200);
+  assert.equal(osWithoutCost.cost, 450);
+  assert.equal(osWithoutCost.profit, 750);
 });
 
 test("o mês fechado sai no dia 1 dentro da janela, mesmo sem caixa, e não repete", () => {
