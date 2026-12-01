@@ -3,7 +3,7 @@ import { X, Plus, Minus, ShoppingBag, ArrowRight, Trash2 } from "lucide-react";
 import { cartLineId } from "@/lib/product-variants";
 import { useCart } from "@/store/use-cart";
 import { Button } from "@/components/ui/button";
-import { formatCurrency, getSellerSlugFromPath } from "@/lib/utils";
+import { checkoutPathForSlug, formatCurrency, getActiveSellerCode, getSellerSlugFromPath } from "@/lib/utils";
 import { Link, useLocation } from "wouter";
 import { PHARMA_COMPACT_THEME, useStoreTheme } from "@/lib/store-theme";
 
@@ -14,8 +14,8 @@ export function CartDrawer() {
 
   const handleCheckout = () => {
     setIsOpen(false);
-    const sellerCode = getSellerSlugFromPath(location);
-    const checkoutHref = sellerCode ? `/${encodeURIComponent(sellerCode)}/checkout` : "/checkout";
+    const sellerCode = getSellerSlugFromPath(location) || getActiveSellerCode();
+    const checkoutHref = checkoutPathForSlug(sellerCode);
     setLocation(checkoutHref);
   };
 

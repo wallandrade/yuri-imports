@@ -8,7 +8,6 @@ import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { useLiveTracking } from "@/hooks/useLiveTracking";
-import { clearSellerContext } from "@/lib/utils";
 import { bestManualDisplayRank, sortCategoryProducts, topSoldRanksById } from "@/lib/catalog-sort";
 import { PHARMA_COMPACT_THEME, useStoreTheme } from "@/lib/store-theme";
 import { PharmaCatalog } from "@/components/pharma/PharmaCatalog";
@@ -218,10 +217,6 @@ export default function Home() {
   const storeTheme = useStoreTheme();
 
   useLiveTracking("catalog");
-
-  useEffect(() => {
-    if (!sellerSlug) clearSellerContext();
-  }, [sellerSlug]);
 
   const toggleCategory = (category: string) => {
     setActiveCategories((prev) =>

@@ -10,7 +10,7 @@ import { normalizeSelectedVariants, parseVariantGroups, variantGalleryImages, va
 import { isCatalogSoldOut } from "@/lib/product-availability";
 import { useCart } from "@/store/use-cart";
 import { claimPendingFlashIfAny } from "@/lib/flash-offer";
-import { fetchAndCacheSellerWhatsApp, formatCurrency, setSellerContext } from "@/lib/utils";
+import { fetchAndCacheSellerWhatsApp, formatCurrency, resolveCheckoutSellerCode } from "@/lib/utils";
 import { ArrowLeft, ShoppingCart } from "lucide-react";
 import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
@@ -62,13 +62,17 @@ export default function ProductDetail() {
   const productId = paramsSeller?.id ?? paramsGlobal?.id ?? "";
   const sellerSlug = paramsSeller?.seller?.toLowerCase();
 
-  if (sellerSlug) {
-    setSellerContext(sellerSlug);
-  }
-
   useEffect(() => {
     if (!sellerSlug) return;
-    fetchAndCacheSellerWhatsApp(sellerSlug);
+    let cancelled = false;
+    void (async () => {
+      const confirmed = await resolveCheckoutSellerCode(sellerSlug);
+      if (cancelled || !confirmed) return;
+      void fetchAndCacheSellerWhatsApp(confirmed);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [sellerSlug]);
 
   const { data, isLoading, isError } = useGetProducts();

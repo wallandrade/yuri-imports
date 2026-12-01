@@ -41,7 +41,7 @@ import { getStoredReferralCode } from "@/lib/affiliate";
 import { getCheckoutSecurityHeaders } from "@/lib/checkout-security";
 import { getCustomerAuthHeaders, getCustomerToken } from "@/lib/customer-auth";
 import { getFlashVisitorId } from "@/lib/flash-offer";
-import { formatCurrency, getActiveWhatsApp, getSellerSlugFromCheckoutPath, setSellerContext, whatsAppSendUrl } from "@/lib/utils";
+import { formatCurrency, getActiveSellerCode, getActiveWhatsApp, getSellerSlugFromCheckoutPath, resolveCheckoutSellerCode, setSellerContext, whatsAppSendUrl } from "@/lib/utils";
 import {
   CHECKOUT_INSURANCE_SETTING_KEYS,
   catalogProductId,
@@ -817,13 +817,32 @@ export default function Checkout() {
     return bumpItem ? 1 + (bumpItem.quantity ?? 0) : item.quantity;
   }, [checkoutBumps, items]);
 
-  // Capture seller from the URL (`/poly/checkout`). Generic `/checkout` has no seller — API rotates.
-  const sellerCode = getSellerSlugFromCheckoutPath(location) || undefined;
-  const normalizedSellerCode = String(sellerCode || "").trim().toLowerCase();
+  // URL `/{slug}/checkout` ganha. Em `/checkout`, usa o vendedor salvo. Sem os dois, a API gira.
+  const urlSellerCode = getSellerSlugFromCheckoutPath(location);
+  const [resolvedSellerCode, setResolvedSellerCode] = useState(
+    () => urlSellerCode || getActiveSellerCode(),
+  );
+  const normalizedSellerCode = resolvedSellerCode;
   const sellerHomeHref = normalizedSellerCode ? `/${encodeURIComponent(normalizedSellerCode)}` : "/";
 
-  const resolveSellerWhatsAppStrict = useCallback(async (): Promise<string | null> => {
-    const normalizedSeller = String(sellerCode || "").trim().toLowerCase();
+  const sellerCodeForSubmit = useCallback(async (): Promise<string | undefined> => {
+    const code = await resolveCheckoutSellerCode(getSellerSlugFromCheckoutPath(location));
+    setResolvedSellerCode(code);
+    return code || undefined;
+  }, [location]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void resolveCheckoutSellerCode(urlSellerCode).then((code) => {
+      if (!cancelled) setResolvedSellerCode(code);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [urlSellerCode]);
+
+  const resolveSellerWhatsAppStrict = useCallback(async (slug: string): Promise<string | null> => {
+    const normalizedSeller = String(slug || "").trim().toLowerCase();
     if (!normalizedSeller) return null;
 
     try {
@@ -846,16 +865,18 @@ export default function Checkout() {
 
     // Fail closed to avoid routing customer to another seller.
     return null;
-  }, [sellerCode]);
+  }, []);
 
   const resolveCheckoutWhatsAppNumber = useCallback(async (assignedWhatsapp?: string | null): Promise<string | null> => {
     const assignedDigits = String(assignedWhatsapp || "").replace(/\D/g, "");
     if (assignedDigits) return assignedDigits;
 
-    const sellerWhatsapp = await resolveSellerWhatsAppStrict();
+    const slug = await resolveCheckoutSellerCode(getSellerSlugFromCheckoutPath(location));
+    setResolvedSellerCode(slug);
+    const sellerWhatsapp = slug ? await resolveSellerWhatsAppStrict(slug) : null;
 
-    // On seller checkout links, only allow the seller-bound WhatsApp.
-    if (normalizedSellerCode) return sellerWhatsapp;
+    // Com vendedor na URL ou salvo, não consulta o próximo do rodízio.
+    if (slug) return sellerWhatsapp;
 
     try {
       const res = await fetch(`${BASE}/api/sellers/home-next`);
@@ -873,7 +894,7 @@ export default function Checkout() {
 
     const activeWhatsapp = getActiveWhatsApp().replace(/\D/g, "");
     return activeWhatsapp || null;
-  }, [checkoutWhatsappNumber, normalizedSellerCode, resolveSellerWhatsAppStrict]);
+  }, [checkoutWhatsappNumber, location, resolveSellerWhatsAppStrict]);
 
   // Load shipping options from API
   useEffect(() => {
@@ -1592,6 +1613,7 @@ export default function Checkout() {
       let productsPayload = checkoutProductLines(await checkoutItemsAtCatalogPrice() as CheckoutCartLine[], "charged");
 
       const affiliateCode = getStoredReferralCode();
+      const orderSellerCode = await sellerCodeForSubmit();
 
       const postPix = async () => {
         const response = await fetch(`${BASE}/api/checkout/pix`, {
@@ -1608,7 +1630,7 @@ export default function Checkout() {
             shippingCost,
             insuranceAmount,
             total,
-            sellerCode,
+            sellerCode: orderSellerCode,
             affiliateCode:   affiliateCode || undefined,
             useAffiliateCredit,
             useStoreCredit,
@@ -1857,6 +1879,7 @@ export default function Checkout() {
     let pricedPayable = Math.max(0, payableTotal - subtotal + pricedSubtotal);
 
     const affiliateCode = getStoredReferralCode();
+    const orderSellerCode = await sellerCodeForSubmit();
 
     try {
       const orderBody = () => ({
@@ -1879,7 +1902,7 @@ export default function Checkout() {
         insuranceAmount,
         total,
         paymentMethod: "whatsapp_pix" as const,
-        sellerCode,
+        sellerCode: orderSellerCode,
         affiliateCode: affiliateCode || undefined,
         couponCode: hasFlashOffer ? undefined : appliedCoupon?.code,
         discountAmount: discountAmount > 0 ? discountAmount : undefined,
@@ -1962,7 +1985,7 @@ export default function Checkout() {
       rememberAssignedSeller(order.sellerCode, order.sellerWhatsapp);
       const supportNumber = await resolveCheckoutWhatsAppNumber(order.sellerWhatsapp);
       if (!supportNumber) {
-        if (normalizedSellerCode) {
+        if (getActiveSellerCode()) {
           toast.error("Não foi possível encontrar o WhatsApp deste vendedor. Tente novamente em instantes.");
         } else {
           toast.error("Número de WhatsApp não configurado no admin.");
@@ -2022,6 +2045,7 @@ export default function Checkout() {
     const cardTotal = cardNetTotal + cardFee;
     let cardProductsPayload = checkoutProductLines(await checkoutItemsAtCatalogPrice() as CheckoutCartLine[], "card");
     const affiliateCode = getStoredReferralCode();
+    const orderSellerCode = await sellerCodeForSubmit();
 
     try {
       const orderBody = () => ({
@@ -2045,7 +2069,7 @@ export default function Checkout() {
         total: cardTotal,
         paymentMethod: "card_simulation" as const,
         cardInstallments: installments,
-        sellerCode,
+        sellerCode: orderSellerCode,
         affiliateCode: affiliateCode || undefined,
         couponCode: hasFlashOffer ? undefined : appliedCoupon?.code,
         discountAmount: cardDiscountAmount > 0 ? cardDiscountAmount : undefined,
@@ -2103,7 +2127,7 @@ export default function Checkout() {
       rememberAssignedSeller(order.sellerCode, order.sellerWhatsapp);
       const supportNumber = await resolveCheckoutWhatsAppNumber(order.sellerWhatsapp);
       if (!supportNumber) {
-        if (normalizedSellerCode) {
+        if (getActiveSellerCode()) {
           toast.error("Não foi possível encontrar o WhatsApp deste vendedor. Tente novamente em instantes.");
         } else {
           toast.error("Número de WhatsApp não configurado no admin.");

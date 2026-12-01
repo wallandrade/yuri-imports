@@ -1,14 +1,14 @@
 /**
  * SellerCheckoutPage — handles /:seller/checkout and /:seller/checkout?product=:id
  *
- * 1. Saves seller code SYNCHRONOUSLY before Checkout renders.
- * 2. Fetches seller WhatsApp from API asynchronously and stores in sessionStorage.
- * 3. If ?product= is present, queues it for Checkout to auto-add to cart.
+ * 1. Confirma o vendedor na API antes de gravar. Link inválido não substitui o salvo.
+ * 2. Busca o WhatsApp desse vendedor e guarda em sessionStorage.
+ * 3. Se ?product= estiver presente, deixa o Checkout incluir o produto no carrinho.
  */
 import { useRef, useEffect } from "react";
 import { useRoute, useSearch } from "wouter";
 import Checkout from "@/pages/Checkout";
-import { fetchAndCacheSellerWhatsApp, setSellerContext } from "@/lib/utils";
+import { fetchAndCacheSellerWhatsApp, resolveCheckoutSellerCode } from "@/lib/utils";
 
 export default function SellerCheckoutPage() {
   const [, params] = useRoute("/:seller/checkout");
@@ -16,12 +16,18 @@ export default function SellerCheckoutPage() {
 
   const seller = params?.seller?.toLowerCase() ?? "";
 
-  // --- Synchronous seller save (runs during render, before Checkout mounts) ---
-  const lastSavedRef = useRef<string | null>(null);
-  if (seller && lastSavedRef.current !== seller) {
-    lastSavedRef.current = seller;
-    setSellerContext(seller);
-  }
+  useEffect(() => {
+    if (!seller) return;
+    let cancelled = false;
+    void (async () => {
+      const confirmed = await resolveCheckoutSellerCode(seller);
+      if (cancelled || !confirmed) return;
+      void fetchAndCacheSellerWhatsApp(confirmed);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [seller]);
 
   // --- Queue pending product from ?product= (synchronous, before Checkout mounts) ---
   const pendingQueuedRef = useRef(false);
@@ -33,11 +39,6 @@ export default function SellerCheckoutPage() {
       sessionStorage.setItem("ka_pending_product", productId);
     }
   }
-
-  // --- Async WhatsApp pre-load ---
-  useEffect(() => {
-    if (seller) fetchAndCacheSellerWhatsApp(seller);
-  }, [seller]);
 
   return <Checkout />;
 }

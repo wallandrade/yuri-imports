@@ -1,35 +1,34 @@
 /**
  * SellerPage — catches /:seller routes (e.g. /beatriz, /kaique).
  *
- * 1. Saves seller code SYNCHRONOUSLY during render (before Home/children mount)
- *    so all child components immediately see the correct seller context.
- *
- * 2. Fetches the seller's WhatsApp from the API asynchronously and stores it
- *    in sessionStorage. By the time any WhatsApp button is clicked (seconds
- *    after load), the correct number is already available.
+ * Confirma o vendedor na API antes de gravar. Link inválido não apaga
+ * quem já estava salvo. O WhatsApp entra depois dessa confirmação.
  */
-import { useRef, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRoute, useLocation, useSearch } from "wouter";
 import Home from "@/pages/Home";
-import { fetchAndCacheSellerWhatsApp, setSellerContext } from "@/lib/utils";
+import { fetchAndCacheSellerWhatsApp, resolveCheckoutSellerCode } from "@/lib/utils";
 
 export default function SellerPage() {
   const [, params] = useRoute("/:seller");
   const [, setLocation] = useLocation();
   const searchString = useSearch();
+  const [, setSellerEpoch] = useState(0);
 
   const seller = params?.seller?.toLowerCase() ?? "";
 
-  // --- Synchronous seller save (runs during render, before children mount) ---
-  const lastSavedRef = useRef<string | null>(null);
-  if (seller && lastSavedRef.current !== seller) {
-    lastSavedRef.current = seller;
-    setSellerContext(seller);
-  }
-
-  // --- Async WhatsApp pre-load (runs once on mount or when seller changes) ---
   useEffect(() => {
-    if (seller) fetchAndCacheSellerWhatsApp(seller);
+    if (!seller) return;
+    let cancelled = false;
+    void (async () => {
+      const confirmed = await resolveCheckoutSellerCode(seller);
+      if (cancelled) return;
+      setSellerEpoch((value) => value + 1);
+      if (confirmed) void fetchAndCacheSellerWhatsApp(confirmed);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [seller]);
 
   // --- Handle ?product= deep-link — navigate to product detail page ---

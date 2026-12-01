@@ -1,6 +1,6 @@
 # Padrões de código — Yuri Import
 
-> **Última atualização:** 2026-11-29
+> **Última atualização:** 2026-12-01
 
 Convenções **observadas no repo** + anti-padrões + **manutenção da memória viva**.
 
@@ -8,6 +8,7 @@ Convenções **observadas no repo** + anti-padrões + **manutenção da memória
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-01 | Vendedor do link não se apaga na home `/` | `resolveCheckoutSellerCode` em `utils.ts`. Carrinho, checkout, rodapé e logo usam o salvo quando a URL não tem slug | Rodízio da API, PIX e esgotado iguais |
 | 2026-11-29 | Card de vendedor do admin quebra no celular | Abaixo de `md`: avatar e nome/código, depois WA e comissão, botões com `flex-wrap` dentro do card. No `md+` a coluna de texto fica à esquerda e os botões à direita | Copiar loja, pagamento, WhatsApp, comissão e apagar iguais. Rodízio da home não mora nesse card |
 | 2026-11-28 | Card de envio do painel em duas linhas | Em `SendQueueCard` (Pedidos para Enviar, Envio Shopee e Motoboy), a miniatura fica com o número e o nome na primeira linha, com reticências. A data fica embaixo, na mesma faixa. Selos, valor e botões vão para a linha de baixo e quebram com `flex-wrap`. Pedido enviado e a seta quebram juntos. A lista de 320 px usa `overflow-x-hidden` junto com `overflow-y-auto` | Textos, Copiar TXT, seta, Pedido enviado, Cliente avisado e a cópia 48h iguais. Pré-confirmados igual |
 | 2026-11-28 | Comprovante da pré-confirmação fora do base64 | `PreconfirmProofView` busca o arquivo com o token e mostra miniatura ou PDF. O card e a aba Pré-confirmações usam o mesmo componente | O desenho do card de envio e a cópia 48h iguais |
@@ -105,6 +106,7 @@ Se memória ≠ código → seguir o código e **atualizar a memória na mesma t
 - Montar `SocialProofWidget`, `FlashOfferHost` ou o chat de compostos como irmão do `SitePasswordGate`. O modal fica por cima de “Acesso Restrito” e o `POST /api/flash-offers/draw` gasta a visita única antes da senha. Eles ficam dentro do gate. `shouldMountStorefrontWidgets` devolve falso enquanto `site` é `true` ou ainda `null`.
 - No `SendQueueCard`, **não** colocar “Cliente avisado”, o valor, “Pedido enviado” ou a seta na mesma linha flex da miniatura e do nome. A segunda linha quebra com `flex-wrap`. `overflow-y-auto` sem `overflow-x-hidden` liga a rolagem horizontal.
 - No card de vendedor do admin, **não** deixar Loja/Pgto/WhatsApp/Comissão em `flex` + `shrink-0` ao lado do WA no celular. O texto fica atrás e o botão sai do card.
+- **Não** chamar `clearSellerContext()` só porque a rota é `/`. O rodízio é para quem não tem link nem vendedor salvo. `home-next` não roda se `getActiveSellerCode()` ainda vale.
 
 ## Manutenção da memória viva (obrigatória)
 
