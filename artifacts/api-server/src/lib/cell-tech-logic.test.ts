@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { GestaoClickError, gestaoDreQuery, loadGestaoDre, type CellTechCredentials } from "./cell-tech-client";
+import test, { mock } from "node:test";
+import { GestaoClickError, gestaoDreQuery, loadCashMonthReports, loadGestaoDre, type CellTechCredentials } from "./cell-tech-client";
 import {
   buildDailyReport,
   buildMonthlyReport,
@@ -12,7 +12,9 @@ import {
   buildCashCloseMessage,
   buildMonthCloseMessage,
   buildWeekCloseMessage,
+  CellTechDreIncompleteError,
   cellTechAutomaticCloses,
+  deliverMonthClose,
   dreMonthClose,
   isLastDayOfMonth,
   isSaturday,
@@ -1152,4 +1154,132 @@ test("a consulta do DRE não manda baixado e aceita no máximo 12 meses", async 
   };
   await assert.rejects(() => loadGestaoDre(creds, "2025-11", "2026-11", failFetch), GestaoClickError);
   assert.equal(blocked, 0);
+});
+
+function omitMonth(months: Record<string, number | string>, month: string): Record<string, number | string> {
+  return Object.fromEntries(Object.entries(months).filter(([key]) => key !== month));
+}
+
+function withoutNovemberColumn(source: typeof DRE_OUT_NOV) {
+  const body = structuredClone(source);
+  for (const item of body.data.itens) item.movimentacoes = omitMonth(item.movimentacoes, "2026-11");
+  body.data.totais.resultado = omitMonth(body.data.totais.resultado, "2026-11") as typeof body.data.totais.resultado;
+  return body;
+}
+
+test("DRE incompleto não envia, não grava a chave e o tick seguinte envia", async () => {
+  const clock = saoPauloClock(new Date("2026-12-01T11:00:00.000Z"));
+  const keys = new Map<string, string>();
+  const sent: string[] = [];
+  let seq = 0;
+
+  async function tick(body: unknown) {
+    return deliverMonthClose({
+      clock,
+      alreadySent: keys.has(monthClosePeriodKey(clock.dayKey)),
+      body,
+      windowOpen: () => true,
+      prepareTransport: async () => {},
+      claim: async (periodKey) => {
+        if (keys.has(periodKey)) return null;
+        const id = `marca-${seq += 1}`;
+        keys.set(periodKey, id);
+        return id;
+      },
+      release: async (id) => {
+        for (const [periodKey, claimId] of keys) {
+          if (claimId === id) keys.delete(periodKey);
+        }
+      },
+      send: async (message) => {
+        sent.push(message);
+      },
+    });
+  }
+
+  const semReceita = structuredClone(DRE_OUT_NOV);
+  const receita = semReceita.data.itens.find((item) => item.nome === "Receita bruta");
+  assert.ok(receita);
+  receita.movimentacoes = omitMonth(receita.movimentacoes, "2026-11");
+  const semLucro = structuredClone(DRE_OUT_NOV);
+  const lucro = semLucro.data.itens.find((item) => item.nome === "Lucro/prejuízo");
+  assert.ok(lucro);
+  lucro.movimentacoes = omitMonth(lucro.movimentacoes, "2026-11");
+  semLucro.data.totais.resultado = omitMonth(semLucro.data.totais.resultado, "2026-11") as typeof semLucro.data.totais.resultado;
+  const badBodies = ["", "<html><body>erro</body></html>", {}, { data: { itens: [] } }, withoutNovemberColumn(DRE_OUT_NOV), semReceita, semLucro];
+  for (const body of badBodies) {
+    await assert.rejects(() => tick(body), CellTechDreIncompleteError);
+    assert.equal(sent.length, 0);
+    assert.equal(keys.size, 0);
+  }
+
+  const posted = await tick(DRE_OUT_NOV);
+  assert.equal(posted, "sent");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /novembro de 2026/);
+  assert.match(sent[0], /Lucro líquido: R\$\s*5\.253,87/);
+  assert.deepEqual([...keys.keys()], ["2026-11:mes"]);
+
+  const again = await tick(DRE_OUT_NOV);
+  assert.equal(again, "idle");
+  assert.equal(sent.length, 1);
+  assert.equal(keys.size, 1);
+});
+
+test("uma chamada pendurada do Gestão Click estoura em 30 segundos", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const creds: CellTechCredentials = {
+      accessToken: "token-teste",
+      secretAccessToken: "secret-teste",
+      usuarioId: "",
+      lojaId: "3",
+    };
+    const fetchImpl: typeof fetch = (_input, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("The operation was aborted", "AbortError"));
+      });
+    });
+    const pending = loadGestaoDre(creds, "2026-11", "2026-11", fetchImpl);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(30_000);
+    await assert.rejects(pending, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("falha do relatório de OS avisa e a semana diz que ficou de fora", async () => {
+  const creds: CellTechCredentials = {
+    accessToken: "token-teste",
+    secretAccessToken: "secret-teste",
+    usuarioId: "",
+    lojaId: "3",
+  };
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("ordens_servicos") || url.includes("ordens_de_servico")) throw new Error("os indisponivel");
+    return new Response(JSON.stringify({ totais: { valor_total: "10.00", custo_total: "4.00" } }), { status: 200 });
+  };
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const reports = await loadCashMonthReports(creds, "2026-11-02", "2026-11-07", fetchImpl);
+    assert.equal(reports.osFailed, true);
+    assert.equal(reports.os, null);
+    assert.equal(reports.vendas != null, true);
+  } finally {
+    console.warn = original;
+  }
+  assert.match(warnings.join("\n"), /relatório de OS da semana ficou de fora/);
+  const money = { sales: 10, cost: 4, profit: 6 };
+  const message = buildWeekCloseMessage("2026-11-07", money, { sales: 8, cost: 3, profit: 5 }, true);
+  assert.match(message, /Lucro bruto \(venda − custo\): R\$\s*6,00/);
+  assert.match(message, /As OS ficaram de fora\./);
+  assert.doesNotMatch(buildWeekCloseMessage("2026-11-07", money, { sales: 8, cost: 3, profit: 5 }), /ficaram de fora/);
 });

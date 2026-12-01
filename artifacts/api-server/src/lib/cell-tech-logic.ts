@@ -1277,8 +1277,14 @@ function pickDreLine(items: readonly DreItem[], spec: DreLineSpec): DreItem | nu
   return child;
 }
 
-/** Uma coluna do DRE gerencial. Linha ausente fica null. Lucro cai em `data.totais.resultado`. */
-export function dreMonthClose(body: unknown, key: string): CellTechDreMonth {
+export class CellTechDreIncompleteError extends Error {
+  constructor() {
+    super("O DRE do mês fechado não trouxe a receita ou o lucro.");
+    this.name = "CellTechDreIncompleteError";
+  }
+}
+
+function readDreMonth(body: unknown, key: string): CellTechDreMonth {
   if (!/^\d{4}-\d{2}$/.test(key)) return { ...DRE_EMPTY };
   try {
     const items = dreItems(body);
@@ -1294,6 +1300,49 @@ export function dreMonthClose(body: unknown, key: string): CellTechDreMonth {
     return close;
   } catch {
     return { ...DRE_EMPTY };
+  }
+}
+
+/**
+ * Uma coluna do DRE gerencial. Linha ausente fica null. Lucro cai em `data.totais.resultado`.
+ * Com `required`, receita ou lucro ausente lança erro: o envio não pode gravar a chave.
+ */
+export function dreMonthClose(body: unknown, key: string, required = false): CellTechDreMonth {
+  const close = readDreMonth(body, key);
+  if (required && (close.receita == null || close.lucro == null)) throw new CellTechDreIncompleteError();
+  return close;
+}
+
+export async function deliverMonthClose(input: {
+  clock: CellTechClock;
+  alreadySent: boolean;
+  body: unknown;
+  windowOpen: () => boolean;
+  prepareTransport: () => Promise<void>;
+  claim: (periodKey: string) => Promise<string | null>;
+  release: (id: string) => Promise<void>;
+  send: (message: string) => Promise<void>;
+}): Promise<"sent" | "idle" | "closed"> {
+  if (!monthCloseShouldSend(input.clock, input.alreadySent)) return input.alreadySent ? "idle" : "closed";
+  const closedKey = previousMonthKey(input.clock.dayKey);
+  const priorKey = previousMonthKey(`${closedKey}-01`);
+  const money = dreMonthClose(input.body, closedKey, true);
+  const previous = dreMonthClose(input.body, priorKey);
+  const message = buildMonthCloseMessage(closedKey, money, previous);
+  if (!input.windowOpen()) return "closed";
+  await input.prepareTransport();
+  const claimId = await input.claim(monthClosePeriodKey(input.clock.dayKey));
+  if (!claimId) return "idle";
+  try {
+    if (!input.windowOpen()) {
+      await input.release(claimId);
+      return "closed";
+    }
+    await input.send(message);
+    return "sent";
+  } catch (error) {
+    await input.release(claimId);
+    throw error;
   }
 }
 
@@ -1361,9 +1410,14 @@ export function weekDeltaLine(current: number | null, previous: number | null): 
   return periodDeltaLine(current, previous, "à semana anterior");
 }
 
-export function buildWeekCloseMessage(dayKey: string, current: CellTechMonthClose, previous: CellTechMonthClose): string {
+export function buildWeekCloseMessage(
+  dayKey: string,
+  current: CellTechMonthClose,
+  previous: CellTechMonthClose,
+  osLeftOut = false,
+): string {
   const bounds = weekBounds(dayKey);
-  return [
+  const lines = [
     "📊 *Semana fechada*",
     `📅 ${formatDay(bounds.from)} a ${formatDay(bounds.to)}`,
     "",
@@ -1372,7 +1426,9 @@ export function buildWeekCloseMessage(dayKey: string, current: CellTechMonthClos
     moneyLine("Lucro bruto (venda − custo)", current.profit),
     "",
     weekDeltaLine(current.profit, previous.profit),
-  ].join("\n");
+  ];
+  if (osLeftOut) lines.push("As OS ficaram de fora.");
+  return lines.join("\n");
 }
 
 function cashStatusText(row: Record<string, unknown>): string {

@@ -15,6 +15,7 @@ import {
 
 const BASE = "https://api.gestaoclick.com/api";
 const CACHE_MS = 60_000;
+const GESTAO_TIMEOUT_MS = 30_000;
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 8;
 
@@ -83,9 +84,12 @@ async function gestaoGet(
   }
   if (creds.usuarioId) url.searchParams.set("usuario_id", creds.usuarioId);
   if (creds.lojaId) url.searchParams.set("loja_id", creds.lojaId);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GESTAO_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetchImpl(url, {
+      signal: controller.signal,
       headers: {
         Accept: "application/json",
         "access-token": creds.accessToken,
@@ -93,8 +97,13 @@ async function gestaoGet(
       },
     });
   } catch (error) {
-    recordCellTechGestao(false, error instanceof Error ? error.message : "");
+    const aborted = error instanceof Error && error.name === "AbortError";
+    const message = aborted ? "O Gestão Click não respondeu a tempo." : (error instanceof Error ? error.message : "");
+    recordCellTechGestao(false, message);
+    if (aborted) throw new GestaoClickError(message, 408);
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
   const text = await response.text();
   let body: unknown = null;
@@ -363,11 +372,18 @@ export async function loadCashMonthReports(
   from: string,
   to: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ vendas: unknown; produtos: unknown; os: unknown }> {
+): Promise<{ vendas: unknown; produtos: unknown; os: unknown; osFailed: boolean }> {
   const vendas = await reportOrEmpty(creds, SALES_REPORTS, from, to, fetchImpl);
   const produtos = await reportOrEmpty(creds, PRODUCT_REPORTS, from, to, fetchImpl);
-  const os = await reportOrEmpty(creds, OS_REPORTS, from, to, fetchImpl);
-  return { vendas, produtos, os };
+  let os: unknown = null;
+  let osFailed = false;
+  try {
+    os = await firstReport(creds, OS_REPORTS, from, to, fetchImpl);
+  } catch (error) {
+    osFailed = true;
+    console.warn("[Cell Tech] relatório de OS da semana ficou de fora:", error instanceof Error ? error.message : error);
+  }
+  return { vendas, produtos, os, osFailed };
 }
 
 const DRE_MAX_MONTHS = 12;

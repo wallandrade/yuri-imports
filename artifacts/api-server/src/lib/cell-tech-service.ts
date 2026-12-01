@@ -1,6 +1,5 @@
 import {
   buildCashCloseMessage,
-  buildMonthCloseMessage,
   buildFinishedMessage,
   cellTechOrderMoney,
   buildCreatedMessage,
@@ -15,7 +14,7 @@ import {
   cashDayTotals,
   cashTotalsKeyList,
   cellTechAutomaticCloses,
-  dreMonthClose,
+  deliverMonthClose,
   isSaturday,
   monthCloseDue,
   monthClosePeriodKey,
@@ -378,7 +377,8 @@ async function sendWeekClose(settings: CellTechSettings, dayKey: string, readNow
   const previousReports = await loadCashMonthReports(settings, previousBounds.from, previousBounds.to);
   const current = weekCloseMoney(currentReports.vendas, currentReports.produtos, currentReports.os);
   const previous = weekCloseMoney(previousReports.vendas, previousReports.produtos, previousReports.os);
-  return sendAutomaticClaimed(settings, "week", "sem", periodKey, buildWeekCloseMessage(dayKey, current, previous), readNow);
+  const osLeftOut = currentReports.osFailed || previousReports.osFailed;
+  return sendAutomaticClaimed(settings, "week", "sem", periodKey, buildWeekCloseMessage(dayKey, current, previous, osLeftOut), readNow);
 }
 
 async function sendMonthClose(settings: CellTechSettings, readNow: () => Date): Promise<AutomaticSend> {
@@ -389,16 +389,18 @@ async function sendMonthClose(settings: CellTechSettings, readNow: () => Date): 
   const closedKey = previousMonthKey(clock.dayKey);
   const priorKey = previousMonthKey(`${closedKey}-01`);
   const body = await loadGestaoDre(settings, priorKey, closedKey);
-  const money = dreMonthClose(body, closedKey);
-  const previous = dreMonthClose(body, priorKey);
-  return sendAutomaticClaimed(
-    settings,
-    "month",
-    "mes",
-    periodKey,
-    buildMonthCloseMessage(closedKey, money, previous),
-    readNow,
-  );
+  return deliverMonthClose({
+    clock,
+    alreadySent,
+    body,
+    windowOpen: () => cellTechAutomaticGroupSendOpen(saoPauloClock(readNow())),
+    prepareTransport: () => assertCellTechTransport(settings),
+    claim: (key) => claimCellTechAlert("month", "mes", key),
+    release: (id) => releaseCellTechAlert(id),
+    send: async (message) => {
+      await postCellTech(settings.webhookUrl, "month", message);
+    },
+  });
 }
 
 const EMPTY_TICK = { noticesSent: 0, dailySent: false, monthlySent: false, cashSent: 0, queueSent: false, stalledSent: false };
