@@ -41,7 +41,7 @@ import { getStoredReferralCode } from "@/lib/affiliate";
 import { getCheckoutSecurityHeaders } from "@/lib/checkout-security";
 import { getCustomerAuthHeaders, getCustomerToken } from "@/lib/customer-auth";
 import { getFlashVisitorId } from "@/lib/flash-offer";
-import { formatCurrency, getActiveSellerCode, getActiveWhatsApp, getSellerSlugFromCheckoutPath, resolveCheckoutSellerCode, setSellerContext, whatsAppSendUrl } from "@/lib/utils";
+import { assignedSellerMatchesLink, formatCurrency, getActiveSellerCode, getActiveWhatsApp, getSellerSlugFromCheckoutPath, resolveCheckoutSellerCode, setSellerContext, whatsAppSendUrl } from "@/lib/utils";
 import {
   CHECKOUT_INSURANCE_SETTING_KEYS,
   catalogProductId,
@@ -106,9 +106,12 @@ function genId() {
 
 function rememberAssignedSeller(sellerCode?: string | null, sellerWhatsapp?: string | null): void {
   const slug = String(sellerCode || "").trim().toLowerCase();
-  if (slug) setSellerContext(slug);
+  const active = getActiveSellerCode();
+  // Rodízio devolve um vendedor, mas isso não vira link. Só renova quem já veio de /{slug}.
+  if (assignedSellerMatchesLink(active, slug)) setSellerContext(slug);
   const digits = String(sellerWhatsapp || "").replace(/\D/g, "");
   if (!slug || !digits) return;
+  if (active && !assignedSellerMatchesLink(active, slug)) return;
   try {
     sessionStorage.setItem("sellerWhatsapp", digits);
     sessionStorage.setItem("sellerWhatsappSlug", slug);

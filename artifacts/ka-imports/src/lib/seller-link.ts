@@ -154,6 +154,8 @@ export function readSellerSlugFromStore(
   if (nowMs - savedAt > ttlMs) {
     try {
       clearSellerSlug(store);
+      store.removeItem("sellerWhatsapp");
+      store.removeItem("sellerWhatsappSlug");
     } catch {
       // ignore
     }
@@ -184,6 +186,16 @@ export function writeSellerSlug(stores: SellerSlugStore[], slug: string, nowMs: 
     }
   }
   return normalized;
+}
+
+/**
+ * A API devolve o vendedor da venda, inclusive o do rodízio.
+ * Isso só renova o link se já era o slug salvo. Um sorteio não vira link de 30 dias.
+ */
+export function assignedSellerMatchesLink(activeSlug: string, assignedSlug: string): boolean {
+  const active = persistableSellerSlug(activeSlug);
+  const assigned = persistableSellerSlug(assignedSlug);
+  return Boolean(active) && active === assigned;
 }
 
 export function isSellerLinkExpired(savedAtMs: number, nowMs: number, ttlMs: number = SELLER_LINK_TTL_MS): boolean {

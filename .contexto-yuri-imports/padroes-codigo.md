@@ -106,7 +106,7 @@ Se memória ≠ código → seguir o código e **atualizar a memória na mesma t
 - Montar `SocialProofWidget`, `FlashOfferHost` ou o chat de compostos como irmão do `SitePasswordGate`. O modal fica por cima de “Acesso Restrito” e o `POST /api/flash-offers/draw` gasta a visita única antes da senha. Eles ficam dentro do gate. `shouldMountStorefrontWidgets` devolve falso enquanto `site` é `true` ou ainda `null`.
 - No `SendQueueCard`, **não** colocar “Cliente avisado”, o valor, “Pedido enviado” ou a seta na mesma linha flex da miniatura e do nome. A segunda linha quebra com `flex-wrap`. `overflow-y-auto` sem `overflow-x-hidden` liga a rolagem horizontal.
 - No card de vendedor do admin, **não** deixar Loja/Pgto/WhatsApp/Comissão em `flex` + `shrink-0` ao lado do WA no celular. O texto fica atrás e o botão sai do card.
-- **Não** chamar `clearSellerContext()` só porque a rota é `/`. O rodízio é para quem não tem link nem vendedor salvo. `home-next` não roda se `getActiveSellerCode()` ainda vale.
+- **Não** chamar `clearSellerContext()` só porque a rota é `/`. O rodízio é para quem não tem link nem vendedor salvo. `home-next` não roda se `getActiveSellerCode()` ainda vale. **Não** gravar com `setSellerContext` o `sellerCode` que a API devolveu no rodízio.
 
 ## Manutenção da memória viva (obrigatória)
 

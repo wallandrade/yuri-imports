@@ -12,6 +12,7 @@ import {
   readActiveSellerSlug,
   readSellerSlugFromStore,
   sellerHomePath,
+  assignedSellerMatchesLink,
   sellerStatusFromHttp,
   writeSellerSlug,
   type SellerSlugStore,
@@ -201,6 +202,13 @@ test("link da URL sem outro salvo continua nele mesmo se a rede falhar", () => {
     }),
     { sellerCode: "yuri", adoptUrl: true, clearStored: false },
   );
+});
+
+test("vendedor do rodízio não vira link salvo", () => {
+  assert.equal(assignedSellerMatchesLink("", "poly"), false);
+  assert.equal(assignedSellerMatchesLink("yuri", "poly"), false);
+  assert.equal(assignedSellerMatchesLink("yuri", ""), false);
+  assert.equal(assignedSellerMatchesLink("Yuri", "yuri"), true);
 });
 
 test("resposta do cadastro distingue ativo, inativo e inexistente", () => {

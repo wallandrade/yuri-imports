@@ -4,6 +4,7 @@ import {
   RESERVED_ROOT_SEGMENTS,
   SELLER_CODE_SAVED_AT_KEY,
   SELLER_CODE_STORAGE_KEY,
+  assignedSellerMatchesLink,
   checkoutPathForSlug,
   chooseCheckoutSeller,
   normalizeSellerSlug,
@@ -18,6 +19,7 @@ import {
 
 export {
   RESERVED_ROOT_SEGMENTS,
+  assignedSellerMatchesLink,
   checkoutPathForSlug,
   normalizeSellerSlug,
   sellerHomePath,
@@ -239,6 +241,9 @@ export function getActiveWhatsApp(): string {
 
     // No strict seller-bound number available.
     if (sellerCode) return DEFAULT_WHATSAPP;
+
+    // Sem link: o WhatsApp da venda desta aba (rodízio) não grava sellerCode.
+    if (apiWhatsApp && apiSellerSlug) return apiWhatsApp;
   } catch {
     // ignore
   }
