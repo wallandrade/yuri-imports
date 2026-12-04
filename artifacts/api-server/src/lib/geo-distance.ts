@@ -3,6 +3,9 @@
  * Usa BrasilAPI (CEP) + Nominatim (cidade), com cache em memória.
  */
 
+import { runGeocodeExternal } from "./geocode-inflight";
+import { NOMINATIM_SKIP, paceNominatim } from "./nominatim-pace";
+
 export type GeoPoint = { lat: number; lng: number };
 
 export type DistanceEstimate = {
@@ -12,7 +15,6 @@ export type DistanceEstimate = {
 };
 
 const geocodeCache = new Map<string, GeoPoint | null>();
-let nominatimChain: Promise<unknown> = Promise.resolve();
 
 function cacheKey(kind: string, value: string): string {
   return `${kind}:${value.trim().toLowerCase()}`;
@@ -109,54 +111,47 @@ async function geocodeCityNominatim(city: string, state?: string | null): Promis
   const key = cacheKey("city", query);
   if (geocodeCache.has(key)) return geocodeCache.get(key) ?? null;
 
-  const run = async (): Promise<GeoPoint | null> => {
-    try {
-      // Nominatim: ~1 req/s
-      await new Promise((r) => setTimeout(r, 1100));
+  const paced = await paceNominatim(async (): Promise<GeoPoint | null> => {
+    if (geocodeCache.has(key)) return geocodeCache.get(key) ?? null;
+    const ran = await runGeocodeExternal(async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 6000);
-      const url =
-        `https://nominatim.openstreetmap.org/search?` +
-        new URLSearchParams({
-          q: query,
-          format: "json",
-          limit: "1",
-          countrycodes: "br",
-        }).toString();
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "YuriImport-TrackingDistance/1.0 (customer-orders)",
-        },
-      });
-      clearTimeout(timer);
-      if (!res.ok) {
-        geocodeCache.set(key, null);
-        return null;
+      try {
+        const url =
+          `https://nominatim.openstreetmap.org/search?` +
+          new URLSearchParams({
+            q: query,
+            format: "json",
+            limit: "1",
+            countrycodes: "br",
+          }).toString();
+        const res = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "YuriImport-TrackingDistance/1.0 (customer-orders)",
+          },
+        });
+        if (!res.ok) return null;
+        const data = await res.json() as Array<{ lat?: string; lon?: string }>;
+        const lat = Number(data?.[0]?.lat);
+        const lng = Number(data?.[0]?.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        return { lat, lng };
+      } finally {
+        clearTimeout(timer);
       }
-      const data = await res.json() as Array<{ lat?: string; lon?: string }>;
-      const lat = Number(data?.[0]?.lat);
-      const lng = Number(data?.[0]?.lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-        geocodeCache.set(key, null);
-        return null;
-      }
-      const point = { lat, lng };
-      geocodeCache.set(key, point);
-      return point;
-    } catch {
+    });
+    if (ran === "busy") return null;
+    if (!ran) {
       geocodeCache.set(key, null);
       return null;
     }
-  };
-
-  const next = nominatimChain.then(run, run);
-  nominatimChain = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
+    geocodeCache.set(key, ran);
+    return ran;
+  }, () => (geocodeCache.has(key) ? geocodeCache.get(key) ?? null : undefined));
+  if (paced === NOMINATIM_SKIP) return null;
+  return paced;
 }
 
 export async function estimateDistanceKmToCustomerCity(params: {

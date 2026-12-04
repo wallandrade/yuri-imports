@@ -35,21 +35,29 @@ export function coverageToShippingOption(
   };
 }
 
+export const MOTOBOY_COVERAGE_TIMEOUT_MS = 15_000;
+
+const NO_MOTOBOY: MotoboyCoverageResult = { match: null, consult: false };
+
 export async function fetchMotoboyCoverage(
   base: string,
   input: { cep: string; bairro?: string; cidade?: string; signal?: AbortSignal },
 ): Promise<MotoboyCoverageResult> {
+  const timeout = AbortSignal.timeout(MOTOBOY_COVERAGE_TIMEOUT_MS);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
   const params = new URLSearchParams();
   params.set("cep", input.cep);
   if (input.bairro) params.set("bairro", input.bairro);
   if (input.cidade) params.set("cidade", input.cidade);
-  const res = await fetch(`${base}/api/motoboy-coverage/lookup?${params.toString()}`, {
-    signal: input.signal,
-  });
-  if (!res.ok) return { match: null, consult: false };
-  const data = await res.json() as MotoboyCoverageResult;
-  return {
-    match: data.match ?? null,
-    consult: Boolean(data.consult),
-  };
+  try {
+    const res = await fetch(`${base}/api/motoboy-coverage/lookup?${params.toString()}`, { signal });
+    if (!res.ok) return NO_MOTOBOY;
+    const data = await res.json() as MotoboyCoverageResult;
+    return {
+      match: data.match ?? null,
+      consult: Boolean(data.consult),
+    };
+  } catch {
+    return NO_MOTOBOY;
+  }
 }

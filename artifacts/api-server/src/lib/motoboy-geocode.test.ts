@@ -1,20 +1,29 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
 
+import { runGeocodeExternal } from "./geocode-inflight";
+import { estimateDistanceKmToCustomerCity } from "./geo-distance";
 import { haversineKm, quoteMotoboyDistance, SE_COORDINATES } from "./motoboy-distance";
+import { motoboyCoverageLookupRateRule, MOTOBOY_LOOKUP_RATE_MESSAGE } from "./motoboy-lookup-rate";
+import { paceNominatim } from "./nominatim-pace";
 import {
   BRASIL_API_SP_STUB,
   chooseMotoboyCepCoordinates,
+  geocodeCepBrasilApi,
   geocodeMotoboyCep,
+  geocodeOriginCep,
   maskMotoboyCep,
   MOTOBOY_AWESOME_TIMEOUT_MS,
+  MOTOBOY_GEOCODE_BUDGET_MS,
+  MOTOBOY_GEOCODE_CACHE_MAX,
   MOTOBOY_GEOCODE_MISS_TTL_MS,
-  MOTOBOY_NOMINATIM_CITY_RADIUS_KM,
-  nominatimPointFitsCity,
+  nominatimPlaceAccepted,
   parseAwesomeApiCoordinates,
   parseBrasilApiCoordinates,
   resetMotoboyGeocodeCacheForTests,
+  setMotoboyGeocodeBudgetForTests,
   setMotoboyGeocodeClockForTests,
+  trimOldestEntries,
 } from "./motoboy-geocode";
 
 const SBC_CITY = { lat: -23.7080345, lng: -46.5506747 };
@@ -89,34 +98,77 @@ test("CEP do log esconde o sufixo", () => {
   assert.equal(maskMotoboyCep("09895-040"), "09895-***");
 });
 
-test("AwesomeAPI espera 8 s e a falha definitiva dura 5 min", () => {
+test("AwesomeAPI espera 8 s, a falha dura 5 min e o prazo total é de 12 s", () => {
   assert.equal(MOTOBOY_AWESOME_TIMEOUT_MS, 8000);
   assert.equal(MOTOBOY_GEOCODE_MISS_TTL_MS, 5 * 60 * 1000);
-  assert.equal(MOTOBOY_NOMINATIM_CITY_RADIUS_KM, 30);
+  assert.equal(MOTOBOY_GEOCODE_BUDGET_MS, 12_000);
+  assert.ok(MOTOBOY_GEOCODE_BUDGET_MS >= 10_000 && MOTOBOY_GEOCODE_BUDGET_MS <= 12_000);
+  assert.equal(MOTOBOY_GEOCODE_CACHE_MAX, 5000);
 });
 
-test("Nominatim recusa ponto fora da UF ou a mais de 30 km do centro", () => {
-  assert.equal(nominatimPointFitsCity({
-    point: SBC_STREET,
-    cityCenter: SBC_CITY,
+test("Nominatim exige a UF e o município do ViaCEP, sem preço pelo centro", () => {
+  assert.equal(nominatimPlaceAccepted({
     uf: "SP",
+    viaCepCity: "São Paulo",
     stateCode: "SP",
     stateName: "São Paulo",
+    municipality: "São Paulo",
+    kind: "residential",
   }), true);
-  assert.equal(nominatimPointFitsCity({
-    point: { lat: -23.3, lng: -46.55 },
-    cityCenter: SBC_CITY,
+  assert.equal(nominatimPlaceAccepted({
     uf: "SP",
-    stateCode: "SP",
-    stateName: "São Paulo",
-  }), false);
-  assert.equal(nominatimPointFitsCity({
-    point: SBC_STREET,
-    cityCenter: SBC_CITY,
-    uf: "SP",
+    viaCepCity: "São Paulo",
     stateCode: "RJ",
     stateName: "Rio de Janeiro",
+    municipality: "São Paulo",
+    kind: "residential",
   }), false);
+  assert.equal(nominatimPlaceAccepted({
+    uf: "SP",
+    viaCepCity: "São Paulo",
+    stateCode: "SP",
+    municipality: "Taubaté",
+    kind: "suburb",
+  }), false);
+  assert.equal(nominatimPlaceAccepted({
+    uf: "SP",
+    viaCepCity: "São Paulo",
+    stateCode: "SP",
+    municipality: "São Paulo",
+    kind: "city",
+  }), false);
+  assert.equal(nominatimPlaceAccepted({
+    uf: "SP",
+    viaCepCity: "São Paulo",
+    stateCode: "SP",
+    municipality: null,
+    kind: "residential",
+  }), true);
+  assert.equal(nominatimPlaceAccepted({
+    uf: "SP",
+    viaCepCity: "São Paulo",
+    stateName: null,
+    stateCode: null,
+    municipality: "São Paulo",
+    kind: "residential",
+  }), false);
+});
+
+test("cache descarta a entrada mais antiga acima de 5000", () => {
+  const store = new Map<string, { at: number }>();
+  for (let i = 0; i < 5001; i += 1) store.set(String(i), { at: i });
+  trimOldestEntries(store);
+  assert.equal(store.size, 5000);
+  assert.equal(store.has("0"), false);
+  assert.equal(store.has("5000"), true);
+});
+
+test("lookup do motoboy limita 40 por 10 min e avisa em português", () => {
+  const rule = motoboyCoverageLookupRateRule({});
+  assert.equal(rule.windowMs, 10 * 60 * 1000);
+  assert.ok(rule.max >= 30 && rule.max <= 60);
+  assert.equal(rule.max, 40);
+  assert.match(MOTOBOY_LOOKUP_RATE_MESSAGE, /consulta/i);
 });
 
 type MockResult = { status: number; body: unknown; throw?: Error };
@@ -134,7 +186,7 @@ function headerValue(init: RequestInit | undefined, name: string): string | null
 }
 
 async function withFetch(
-  handler: (url: string, init: RequestInit | undefined) => MockResult,
+  handler: (url: string, init: RequestInit | undefined) => MockResult | Promise<MockResult>,
   run: (ctx: { calls: FetchCall[]; lines: string[] }) => Promise<void>,
 ): Promise<void> {
   resetMotoboyGeocodeCacheForTests();
@@ -148,7 +200,7 @@ async function withFetch(
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init, at: Date.now() });
-    const result = handler(url, init);
+    const result = await handler(url, init);
     if (result.throw) throw result.throw;
     return {
       ok: result.status >= 200 && result.status < 300,
@@ -271,7 +323,7 @@ describe("geocode http", { concurrency: 1 }, () => {
   test("timeout e HTTP 5xx não gravam a falha", async () => {
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 0, body: {}, throw: timeoutError() };
-      if (url.includes("brasilapi.com.br")) return { status: 500, body: { type: "service_error", message: "Todos os serviços de CEP retornaram erro" } };
+      if (url.includes("brasilapi.com.br")) return { status: 500, body: { message: "unavailable" } };
       if (url.includes("viacep.com.br")) return { status: 503, body: {} };
       return { status: 500, body: {}, throw: new Error(url) };
     }, async ({ calls, lines }) => {
@@ -280,7 +332,7 @@ describe("geocode http", { concurrency: 1 }, () => {
       assert.equal(await geocodeMotoboyCep("04001000"), null);
       assert.ok(calls.length > afterFirst);
       assert.match(lines.join("\n"), /fonte=awesomeapi .* timeout /);
-      assert.match(lines.join("\n"), /fonte=brasilapi .* status=500 erro=service_error /);
+      assert.match(lines.join("\n"), /fonte=brasilapi .* status=500 erro=unavailable /);
     });
   });
 
@@ -370,8 +422,7 @@ describe("geocode http", { concurrency: 1 }, () => {
       }
 
       const nominatim = calls.filter((call) => call.url.includes("nominatim.openstreetmap.org"));
-      assert.equal(nominatim.length, 2);
-      assert.ok(nominatim[1].at - nominatim[0].at >= 900);
+      assert.equal(nominatim.length, 1);
       for (const call of nominatim) {
         const ua = headerValue(call.init, "user-agent") ?? "";
         assert.match(ua, /YuriImport-Motoboy\/1\.0/);
@@ -385,12 +436,13 @@ describe("geocode http", { concurrency: 1 }, () => {
 
       const log = lines.join("\n");
       assert.match(log, /\[MotoboyGeocode\] fonte=awesomeapi cep=09895-\*\*\*.*status=403.*duracaoMs=\d+/);
-      assert.match(log, /\[MotoboyGeocode\] fonte=brasilapi cep=09895-\*\*\*.*status=500 erro=service_error duracaoMs=\d+/);
+      assert.match(log, /\[MotoboyGeocode\] fonte=brasilapi cep=09895-\*\*\*.*status=500 erro=service_error .*duracaoMs=\d+/);
       assert.match(log, /\[MotoboyGeocode\] fonte=nominatim cep=09895-\*\*\*.*consulta=rua aceito=rua.*duracaoMs=\d+/);
     });
   });
 
-  test("ponto longe do centro usa o centro da cidade para a faixa", async () => {
+  test("Parelheiros usa a rua e não o centro de São Paulo", async () => {
+    const parelheiros = { lat: -23.835, lng: -46.73 };
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
       if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
@@ -398,7 +450,83 @@ describe("geocode http", { concurrency: 1 }, () => {
         return {
           status: 200,
           body: {
-            logradouro: "Rua Longe",
+            logradouro: "Rua João de Oliveira",
+            bairro: "Parelheiros",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(parelheiros.lat),
+            lon: String(parelheiros.lng),
+            type: "residential",
+            address: { state: "São Paulo", city: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const coords = await geocodeMotoboyCep("04870000");
+      assert.ok(coords);
+      assert.ok(Math.abs(coords.lat - parelheiros.lat) < 1e-6);
+      const km = haversineKm(SE_COORDINATES.lat, SE_COORDINATES.lng, coords.lat, coords.lng);
+      const quote = quoteMotoboyDistance({
+        cep: "04870000",
+        bairro: "Parelheiros",
+        cidade: "São Paulo",
+        km,
+      });
+      assert.equal(quote.outcome, "priced");
+      if (quote.outcome === "priced") {
+        assert.equal(quote.price, 120);
+        assert.equal(quote.label, "31–50 km");
+        assert.notEqual(quote.price, 70);
+      }
+    });
+  });
+
+  test("Itaim em Taubaté não vale para São Paulo", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: { logradouro: "", bairro: "Itaim", localidade: "São Paulo", uf: "SP" },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.02",
+            lon: "-45.55",
+            type: "suburb",
+            address: { state: "São Paulo", city: "Taubaté", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async ({ lines }) => {
+      assert.equal(await geocodeMotoboyCep("08120000"), null);
+      assert.match(lines.join("\n"), /recusado=outro_municipio/);
+    });
+  });
+
+  test("centro da cidade depois de timeout não fica em cache", async () => {
+    let streetCalls = 0;
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "Rua Carmo Carlos Préstia",
             bairro: "Planalto",
             localidade: "São Bernardo do Campo",
             uf: "SP",
@@ -406,17 +534,16 @@ describe("geocode http", { concurrency: 1 }, () => {
         };
       }
       if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        streetCalls += 1;
+        if (streetCalls === 1) return { status: 0, body: {}, throw: timeoutError() };
         return {
           status: 200,
           body: [{
-            lat: "-23.30",
-            lon: "-46.55",
+            lat: String(SBC_STREET.lat),
+            lon: String(SBC_STREET.lng),
             address: { state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
           }],
         };
-      }
-      if (url.includes("nominatim.openstreetmap.org") && url.includes("Planalto")) {
-        return { status: 200, body: [] };
       }
       if (url.includes("nominatim.openstreetmap.org")) {
         return {
@@ -424,34 +551,189 @@ describe("geocode http", { concurrency: 1 }, () => {
           body: [{
             lat: String(SBC_CITY.lat),
             lon: String(SBC_CITY.lng),
-            address: { state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+            type: "city",
+            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
           }],
         };
       }
       return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+      const second = await geocodeMotoboyCep("09895040");
+      assert.ok(second);
+      assert.ok(Math.abs(second.lat - SBC_STREET.lat) < 1e-6);
+      assert.equal(streetCalls, 2);
+    });
+  });
+
+  test("ViaCEP 429 não vira CEP inexistente nem fica em cache", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) return { status: 429, body: {} };
+      return { status: 500, body: {}, throw: new Error(url) };
     }, async ({ calls, lines }) => {
-      const coords = await geocodeMotoboyCep("09895040");
-      assert.ok(coords);
-      assert.ok(Math.abs(coords.lat - SBC_CITY.lat) < 1e-6);
-      assert.ok(Math.abs(coords.lng - SBC_CITY.lng) < 1e-6);
-      const km = haversineKm(SE_COORDINATES.lat, SE_COORDINATES.lng, coords.lat, coords.lng);
-      const quote = quoteMotoboyDistance({
-        cep: "09895040",
-        bairro: "Planalto",
-        cidade: "São Bernardo do Campo",
-        km,
-      });
-      assert.equal(quote.outcome, "priced");
-      if (quote.outcome === "priced") {
-        assert.equal(quote.price, 100);
-        assert.equal(quote.label, "16–30 km");
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+      assert.equal(countHost(calls, "viacep.com.br"), 2);
+      assert.equal(countHost(calls, "nominatim.openstreetmap.org"), 0);
+      const log = lines.join("\n");
+      assert.match(log, /\[MotoboyGeocode\] fonte=viacep cep=09895-\*\*\* status=429 erro=http_429 duracaoMs=\d+/);
+      assert.equal(log.includes("cep_inexistente"), false);
+    });
+  });
+
+  test("fila do Nominatim também segura o rastreio", async () => {
+    let nominatimAt = 0;
+    await withFetch((url) => {
+      if (url.includes("nominatim.openstreetmap.org")) {
+        nominatimAt = Date.now();
+        return { status: 200, body: [{ lat: "-23.26", lon: "-47.29" }] };
       }
-      const nominatim = calls.filter((call) => call.url.includes("nominatim.openstreetmap.org"));
-      assert.equal(nominatim.length, 3);
-      assert.ok(nominatim[1].at - nominatim[0].at >= 900);
-      assert.ok(nominatim[2].at - nominatim[1].at >= 900);
-      assert.match(lines.join("\n"), /consulta=rua recusado=longe_do_centro/);
-      assert.match(lines.join("\n"), /consulta=cidade aceito=centro/);
+      if (url.includes("brasilapi.com.br")) {
+        return {
+          status: 200,
+          body: { location: { coordinates: { latitude: "-23.550385", longitude: "-46.633956" } } },
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const started = Date.now();
+      await paceNominatim(async () => undefined);
+      const estimate = await estimateDistanceKmToCustomerCity({
+        packageLocation: "Itu - SP",
+        customerCity: "São Paulo",
+        customerState: "SP",
+        customerCep: "01001000",
+      });
+      assert.ok(estimate);
+      assert.ok(estimate.km > 0);
+      assert.ok(nominatimAt - started >= 900);
+    });
+  });
+
+  test("service_error da BrasilAPI e a falha da origem ficam no cache curto", async () => {
+    let now = 1_700_000_000_000;
+    await withFetch((url) => {
+      if (url.includes("brasilapi.com.br")) {
+        return {
+          status: 500,
+          body: { type: "service_error", message: "Todos os serviços de CEP retornaram erro para 01001000" },
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async ({ calls, lines }) => {
+      setMotoboyGeocodeClockForTests(() => now);
+      assert.equal(await geocodeCepBrasilApi("01001000"), null);
+      const after = countHost(calls, "brasilapi.com.br");
+      assert.equal(await geocodeCepBrasilApi("01001000"), null);
+      assert.deepEqual(await geocodeOriginCep("01001000"), SE_COORDINATES);
+      assert.equal(countHost(calls, "brasilapi.com.br"), after);
+      assert.match(lines.join("\n"), /erro=service_error/);
+      assert.equal(lines.join("\n").includes("01001000"), false);
+      assert.match(lines.join("\n"), /01001-\*\*\*/);
+      now += MOTOBOY_GEOCODE_MISS_TTL_MS + 1;
+      await geocodeCepBrasilApi("01001000");
+      assert.ok(countHost(calls, "brasilapi.com.br") > after);
+    });
+  });
+
+  test("prazo total da geolocalização não grava falha", async () => {
+    let aborted = 0;
+    await withFetch((url, init) => {
+      if (url.includes("awesomeapi.com.br") || url.includes("brasilapi.com.br")) {
+        return new Promise<MockResult>((resolve) => {
+          const finish = (didAbort: boolean) => {
+            if (didAbort) aborted += 1;
+            resolve({
+              status: 0,
+              body: {},
+              throw: Object.assign(new Error("aborted"), { name: "AbortError" }),
+            });
+          };
+          const timer = setTimeout(() => finish(false), 5000);
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            clearTimeout(timer);
+            finish(true);
+            return;
+          }
+          signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            finish(true);
+          }, { once: true });
+        });
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async ({ calls }) => {
+      setMotoboyGeocodeBudgetForTests(200);
+      const started = Date.now();
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+      assert.ok(Date.now() - started < 1500);
+      assert.ok(aborted >= 1);
+      const after = calls.length;
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+      assert.ok(calls.length > after);
+    });
+  });
+
+  test("fila do Nominatim não segura 12 cotações", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: { logradouro: "Rua A", bairro: "Centro", localidade: "Campinas", uf: "SP" },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-22.90",
+            lon: "-47.06",
+            type: "residential",
+            address: { state: "São Paulo", city: "Campinas", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async ({ calls }) => {
+      const started = Date.now();
+      const results = await Promise.all(
+        Array.from({ length: 12 }, (_item, index) => geocodeMotoboyCep(`13010${String(index).padStart(3, "0")}`)),
+      );
+      const elapsed = Date.now() - started;
+      const nominatim = countHost(calls, "nominatim.openstreetmap.org");
+      assert.ok(nominatim <= 5);
+      assert.ok(nominatim < 12);
+      assert.ok(elapsed < 6000);
+      assert.ok(results.some((coords) => coords == null));
+      const missed = results.findIndex((coords) => coords == null);
+      const before = calls.length;
+      await geocodeMotoboyCep(`13010${String(missed).padStart(3, "0")}`);
+      assert.ok(calls.length > before);
+    });
+  });
+
+  test("teto de 5 consultas externas não grava a falha", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 200, body: { lat: "-23.61", lng: "-46.42" } };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async ({ calls }) => {
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const held = Promise.all(Array.from({ length: 5 }, () => runGeocodeExternal(() => gate.then(() => 1))));
+      await Promise.resolve();
+      assert.equal(await geocodeMotoboyCep("13010000"), null);
+      assert.equal(calls.length, 0);
+      release();
+      await held;
+      const coords = await geocodeMotoboyCep("13010000");
+      assert.ok(coords);
+      assert.ok(calls.length > 0);
     });
   });
 
@@ -468,6 +750,7 @@ describe("geocode http", { concurrency: 1 }, () => {
       const awesome = calls.find((call) => call.url.includes("awesomeapi.com.br"));
       assert.ok(awesome);
       assert.equal(headerValue(awesome.init, "x-api-key"), secret);
+      assert.equal((awesome.init as RequestInit).redirect, "error");
       const log = lines.join("\n");
       assert.equal(log.includes(secret), false);
       assert.match(log, /\[redacted\]/);
