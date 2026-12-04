@@ -1,6 +1,6 @@
 # Regras de negócio — Yuri Import
 
-> **Última atualização:** 2026-12-01
+> **Última atualização:** 2026-12-04
 
 Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no app/domínio frequentemente **Yury**). Não especula features futuras.
 
@@ -10,7 +10,7 @@ Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no ap
 
 A vendedora grava uma fila (`order_payment_preconfirms`, status `pending_admin`) com quem confirmou, quando, observação e comprovante. O `orders.status` não muda. WhatsApp de pago, comissão, estoque promocional, separação e webhook de pago não rodam nessa hora. O admin principal aprova ou rejeita. PIX nasce `pending`. A aprovação aceita `pending` e `awaiting_payment`, na mesma constante. O UPDATE do pedido usa `WHERE status IN ('pending','awaiting_payment')`. Se o webhook já marcou pago, a aprovação responde 409, fecha a pendência como obsoleta e não dispara cupom, comissão, estoque nem WhatsApp. Cancelado, pago ou concluído não entram. A coluna gerada `pending_order_id` impede duas pendências do mesmo pedido. A migration não dá UPDATE em `orders`.
 
-No painel, só o admin principal vê o card **Pré-confirmados** (violeta), na mesma fileira de Pedidos para Enviar e Envio Shopee. A vendedora não vê o card. A lista é o mesmo `GET /api/admin/orders/payment-preconfirms?status=pending_admin`. A resposta não traz o arquivo: só `hasProof` e `proofPath`. O card e a aba Pré-confirmações abrem o comprovante em `GET /api/admin/orders/:id/payment-preconfirm/proof`. Qualquer login do admin abre, sem filtro de papel. Sem login, não abre. Aprovar continua só o admin principal. JPG, PNG, WEBP, GIF ou PDF, até 8 MB. O arquivo fica na pré-confirmação, cifrado. A URL pública do R2 não abre. A pré-confirmação não copia isso para `orders.proof_url`. A resposta também traz `orderCreatedAt` e até 4 produtos (`id`, `name`, `image` só se for URL http(s) curta). Aprovar e Recusar usam os POST que já existiam. Recusar pede confirmação. Sucesso, 409 e 404 recarregam o card e a fila da aba Pré-confirmações. Clique no card abre essa aba. Clique na linha abre o pedido. Sem pendência, o card fica com o visto verde, como os outros.
+No painel, só o admin principal vê o card **Pré-confirmados** (violeta), na mesma fileira de Pedidos para Enviar e Envio Shopee. A vendedora não vê o card. A lista é o mesmo `GET /api/admin/orders/payment-preconfirms?status=pending_admin`. A resposta não traz o arquivo: só `hasProof` e `proofPath`. O card e a aba Pré-confirmações abrem o comprovante em `GET /api/admin/orders/:id/payment-preconfirm/proof`. A foto abre num lightbox no `document.body`, para a lista de 320 px não cortar a imagem. Se a foto não carregar, a tela diz “Não foi possível carregar o comprovante” e oferece abrir em nova aba. Fundo, botão Fechar e Escape fecham. PDF não usa `<img>`: abre em nova aba. Qualquer login do admin abre, sem filtro de papel. Sem login, não abre. Aprovar continua só o admin principal. JPG, PNG, WEBP, GIF ou PDF, até 8 MB. O arquivo fica na pré-confirmação, cifrado. A URL pública do R2 não abre. A pré-confirmação não copia isso para `orders.proof_url`. A resposta também traz `orderCreatedAt` e até 4 produtos (`id`, `name`, `image` só se for URL http(s) curta). Aprovar e Recusar usam os POST que já existiam. Recusar pede confirmação. Sucesso, 409 e 404 recarregam o card e a fila da aba Pré-confirmações. Clique no card abre essa aba. Clique na linha abre o pedido. Sem pendência, o card fica com o visto verde, como os outros.
 
 ## Senha do site
 
@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-04 | Foto do comprovante no Pré-confirmados abre por cima da página | O lightbox sai do card (`createPortal` no `document.body`). A linha não usa filtro no hover. PDF continua em nova aba, sem `<img>` | Aprovar, recusar, a rota do arquivo e os dados iguais. A cópia 48h igual |
 | 2026-12-01 | Link de vendedor sobrevive à home `/` | Quem entrou em `/{slug}` fica com esse vendedor por 30 dias, inclusive em `/checkout` sem slug. Abrir `/` não apaga. Rodízio só sem slug na URL e sem vendedor salvo válido. O vendedor que a API devolve no rodízio não é gravado como link | API do rodízio igual. PIX antigo, compra de esgotado e n8n iguais |
 | 2026-11-29 | Larissa entra no rodízio da home | Compra sem link de vendedor alterna poly → yuri → 123, um pedido por vez. O slug dela é `123` | Link `/poly`, `/yuri` e `/123` continua direto. O contador não zera. PIX antigo, esgotado e n8n iguais |
 | 2026-11-28 | Comprovante da pré-confirmação fica privado e aparece na aprovação | A vendedora anexa JPG/PNG/PDF. O admin principal vê e abre na fila, com a sessão. Não marca pago nessa hora | PIX já pago continua pago. Compra de esgotado, senha de baixa, n8n e a cópia 48h iguais. Sem coluna nova |
