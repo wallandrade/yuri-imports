@@ -63,10 +63,15 @@ export function previewOrderEditWallet(input: {
   const fair = roundMoney(Math.max(0, chargeBase - Math.max(0, nextDiscount - blocking)));
   const ceiling = hasWalletBase ? roundMoney(Math.max(0, paid - fair)) : 0;
   const room = roundMoney(Math.max(0, ceiling - fromEdit));
-  const itemToWallet = input.skipItems ? 0 : roundMoney(Math.min(surplus, room));
-  const kept = roundMoney(Math.max(0, surplus - itemToWallet));
-  const discountKept = input.skipItems ? roundMoney(Math.min(kept, Math.max(0, surplus - room))) : kept;
-  const itemKept = input.skipItems ? roundMoney(Math.max(0, kept - discountKept)) : 0;
+  const priceBefore = roundMoney(Math.max(0, chargeBase - previousDiscount));
+  const priceAfter = roundMoney(Math.max(0, chargeBase - nextDiscount));
+  const discountEffect = roundMoney(Math.max(0, priceBefore - priceAfter));
+  const discountSlice = roundMoney(Math.min(surplus, discountEffect));
+  const itemSurplus = roundMoney(Math.max(0, surplus - discountSlice));
+  const creditable = roundMoney(Math.min(itemSurplus, room));
+  const itemToWallet = input.skipItems ? 0 : creditable;
+  const itemKept = input.skipItems ? creditable : 0;
+  const discountKept = roundMoney(Math.max(0, surplus - itemToWallet - itemKept));
   const increase = !hasWalletBase && newTotal > roundMoney(input.previousTotal) + 0.01
     ? roundMoney(newTotal - roundMoney(input.previousTotal))
     : 0;

@@ -263,6 +263,22 @@ export function standingEditDiscount(input: {
   return roundOrderMoney(Math.min(next, Math.max(0, granted + delta)));
 }
 
+/**
+ * E sai do teto só quando o desconto não mudou e o pago já cobre o preço dos itens.
+ * O claim não muda o desconto, então entra aqui com discountChanged falso.
+ */
+export function editDiscountBlockingGrant(input: {
+  discountChanged: boolean;
+  paid: number;
+  chargeBase: number;
+  standing: number;
+}): number {
+  const paid = roundOrderMoney(Math.max(0, input.paid));
+  const base = roundOrderMoney(Math.max(0, input.chargeBase));
+  if (!input.discountChanged && paid > base + 0.01) return 0;
+  return roundOrderMoney(Math.max(0, input.standing));
+}
+
 /** Teto do crédito acumulado: pago − preço sem o desconto de edição. */
 export function editDiscountCreditCeiling(input: {
   paid: number;
@@ -343,8 +359,12 @@ export function planOrderEditMoney(state: OrderEditMoneyState, input: {
   const skipWallet = input.skipWallet === true;
   const paidNow = roundOrderMoney(recordedPaid);
   const discountChanged = Math.abs(nextDiscount - previousDiscount) > 0.01;
-  const paidCoversGoods = paidNow > chargeBase + 0.01;
-  const blockingGrant = !discountChanged && paidCoversGoods ? 0 : standing;
+  const blockingGrant = editDiscountBlockingGrant({
+    discountChanged,
+    paid: paidNow,
+    chargeBase,
+    standing,
+  });
   const ceiling = editDiscountCreditCeiling({
     paid: paidNow,
     chargeBase,
@@ -352,10 +372,16 @@ export function planOrderEditMoney(state: OrderEditMoneyState, input: {
     editDiscountGranted: blockingGrant,
   });
   const room = roundOrderMoney(Math.max(0, ceiling - roundOrderMoney(state.storeCreditFromEdit)));
-  const creditNow = skipWallet ? 0 : roundOrderMoney(Math.min(surplus, room));
+  const discountEffect = orderEditDiscountEffect({
+    chargeBase,
+    previousDiscountAmount: previousDiscount,
+    nextDiscountAmount: nextDiscount,
+  });
+  const discountPortion = roundOrderMoney(Math.min(surplus, discountEffect));
+  const itemSurplus = roundOrderMoney(Math.max(0, surplus - discountPortion));
+  const creditNow = skipWallet ? 0 : roundOrderMoney(Math.min(itemSurplus, room));
   const withholdAdded = roundOrderMoney(Math.max(0, surplus - creditNow));
-  const discountPortion = skipWallet ? 0 : withholdAdded;
-  const itemPortion = skipWallet ? surplus : creditNow;
+  const itemPortion = skipWallet ? itemSurplus : creditNow;
   const prepaidAfterRelease = effectivePrepaidAmount(
     recordedPaid,
     state.storeCreditFromEdit,
@@ -420,11 +446,17 @@ export function planClaimGuestOrderSurplus(state: Pick<
   const chargeBase = state.chargeBase == null
     ? roundOrderMoney(roundOrderMoney(state.total) + discount)
     : roundOrderMoney(state.chargeBase);
+  const blocking = editDiscountBlockingGrant({
+    discountChanged: false,
+    paid,
+    chargeBase,
+    standing: granted,
+  });
   const ceiling = editDiscountCreditCeiling({
     paid,
     chargeBase,
     discount,
-    editDiscountGranted: granted,
+    editDiscountGranted: blocking,
   });
   const room = roundOrderMoney(Math.max(0, ceiling - roundOrderMoney(state.storeCreditFromEdit)));
   const creditNow = roundOrderMoney(Math.min(surplus, room));

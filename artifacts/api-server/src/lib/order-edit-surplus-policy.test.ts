@@ -530,6 +530,49 @@ test("checkbox e queda do desconto nao creditam o desconto que continua", () => 
   assert.equal(roundMoneyState(state.storeCreditFromEdit + last.creditNow), 0);
 });
 
+test("aumento de desconto depois de retido de itens nao vai para a carteira", () => {
+  let state = paidOrder({ total: 200, paidAmount: 200 });
+  state = applyPlan(state, planOrderEditMoney(state, {
+    chargeBase: 150,
+    nextDiscountAmount: 0,
+    skipWallet: true,
+  }));
+  assert.equal(state.storeCreditWithheldFromEdit, 50);
+  assert.equal(state.storeCreditFromEdit, 0);
+  const raised = planOrderEditMoney(state, { chargeBase: 150, nextDiscountAmount: 30 });
+  assert.equal(raised.creditNow, 0);
+  assert.equal(raised.withholdAdded, 30);
+  assert.equal(raised.discountPortion, 30);
+});
+
+test("claim devolve a reducao de itens quando o pago ja cobre o preco", () => {
+  const claim = planClaimGuestOrderSurplus({
+    total: 120,
+    paidAmount: 170,
+    discountAmount: 30,
+    editDiscountGranted: 30,
+    storeCreditFromEdit: 0,
+    storeCreditWithheldFromEdit: 0,
+    status: "paid",
+    chargeBase: 150,
+  });
+  assert.equal(claim.creditNow, 50);
+  assert.equal(claim.withholdNow, 0);
+
+  const absorbed = planClaimGuestOrderSurplus({
+    total: 50,
+    paidAmount: 100,
+    discountAmount: 50,
+    editDiscountGranted: 50,
+    storeCreditFromEdit: 0,
+    storeCreditWithheldFromEdit: 0,
+    status: "paid",
+    chargeBase: 100,
+  });
+  assert.equal(absorbed.creditNow, 0);
+  assert.equal(absorbed.withholdNow, 50);
+});
+
 test("fuzz com checkbox e pagamento no meio nao estoura o teto", () => {
   const run = (seedStart: number) => {
     let violations = 0;
@@ -571,7 +614,11 @@ test("fuzz com checkbox e pagamento no meio nao estoura o teto", () => {
           const fair = Math.max(0, base - Math.max(0, plan.nextDiscount - blocking));
           const cap = Math.max(0, paid - fair);
           const room = Math.max(0, cap - state.storeCreditFromEdit);
-          if (plan.creditNow > room + 0.02) violations += 1;
+          const priceBefore = Math.max(0, base - state.discountAmount);
+          const priceAfter = Math.max(0, base - plan.nextDiscount);
+          const discountEffect = Math.max(0, priceBefore - priceAfter);
+          const itemCap = Math.max(0, plan.surplus - Math.min(plan.surplus, discountEffect));
+          if (plan.creditNow > Math.min(itemCap, room) + 0.02) violations += 1;
           state = applyPlan(state, plan);
         }
       }
