@@ -2655,7 +2655,9 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       keepPercent: insuranceConfig.keepPercent,
       cashbackEnabled: insuranceConfig.cashbackEnabled || existingCashback > 0,
     });
-    const total = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - computedDiscountAmount);
+    const chargeBase = computedSubtotal + computedShippingCost + computedInsuranceAmount;
+    const previousDiscountAmount = roundOrderMoney(current[0].discountAmount);
+    const total = Math.max(0, chargeBase - computedDiscountAmount);
 
     let recordedPaidAmount = paidAmount;
     if (shouldFillMissingPaidAmount({ paidAmount: recordedPaidAmount, isPaidStatus: isPaid })) {
@@ -2769,6 +2771,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
 
     let walletCredit: Awaited<ReturnType<typeof creditOrderEditSurplus>> = {
       credited: 0,
+      withheld: 0,
       skipped: null,
       balance: null,
       userId: null,
@@ -2783,25 +2786,32 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         paidAmount: recordedPaidAmount,
         storeCreditFromEdit,
         storeCreditWithheldFromEdit,
+        chargeBase,
+        previousDiscountAmount,
+        nextDiscountAmount: computedDiscountAmount,
         skipWallet: skipWalletCredit === true,
         status: newStatus,
       });
     } catch (err) {
       console.warn("[edit-order] wallet credit failed", id, err);
-      walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
+      walletCredit = { credited: 0, withheld: 0, skipped: "credit_error", balance: null, userId: null };
     }
 
     const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!updated[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
 
     broadcastNotification({ type: "order_updated", data: { id } });
-    const walletNote = walletCredit.credited > 0
-      ? ` · carteira +${walletCredit.credited.toFixed(2)}`
+    const walletNote = walletCredit.credited > 0.01
+      ? ` · carteira +${walletCredit.credited.toFixed(2)}${walletCredit.withheld > 0.01 ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)}` : ""}`
       : walletCredit.skipped === "no_account"
-        ? " · reducao sem conta (carteira nao creditada)"
+        ? (walletCredit.withheld > 0.01
+          ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)} · reducao de itens sem conta`
+          : " · reducao sem conta (carteira nao creditada)")
         : walletCredit.skipped === "admin_skipped"
           ? " · reducao sem carteira"
-          : "";
+          : walletCredit.withheld > 0.01
+            ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)}`
+            : "";
     const catalogImageById = new Map(
       Array.from(editProductRows.entries()).map(([productId, row]) => [productId, snapshotProductImage(row.image)] as const),
     );

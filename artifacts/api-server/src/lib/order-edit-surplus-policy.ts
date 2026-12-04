@@ -74,3 +74,74 @@ export function shouldFillMissingPaidAmount(input: {
 }): boolean {
   return roundOrderMoney(input.paidAmount) <= 0 && input.isPaidStatus;
 }
+
+/**
+ * Quanto o desconto desta edição derruba o total, na base já editada
+ * (subtotal + frete + seguro). O desconto que o pedido já tinha não entra de novo.
+ * Desconto maior que a base para no zero: o efeito é só o que ainda dava para abater.
+ */
+export function orderEditDiscountEffect(input: {
+  chargeBase: number;
+  previousDiscountAmount?: number | null;
+  nextDiscountAmount?: number | null;
+}): number {
+  const base = roundOrderMoney(Math.max(0, Number(input.chargeBase) || 0));
+  const previous = roundOrderMoney(Math.max(0, Number(input.previousDiscountAmount) || 0));
+  const next = roundOrderMoney(Math.max(0, Number(input.nextDiscountAmount) || 0));
+  const before = roundOrderMoney(Math.max(0, base - previous));
+  const after = roundOrderMoney(Math.max(0, base - next));
+  return roundOrderMoney(Math.max(0, before - after));
+}
+
+export type OrderEditSurplusSplit = {
+  surplus: number;
+  discountEffect: number;
+  /** Parte da sobra que veio do aumento do desconto. Nunca credita. */
+  discountPortion: number;
+  /** Parte da sobra que não é desconto (itens, frete, seguro). */
+  itemPortion: number;
+  /** Soma a gravar agora em store_credit_withheld_from_edit. */
+  withholdNow: number;
+  /** Soma a creditar na carteira agora. Zero sem conta, com o checkbox, ou se só houver desconto. */
+  creditNow: number;
+  /** Redução de itens que fica para o cadastro/login quando ainda não há conta. */
+  pendingWallet: number;
+};
+
+/**
+ * Divide a sobra da edição. Sem chargeBase (cadastro que só libera o que restou)
+ * não há desconto novo para reter. O checkbox retém a sobra inteira, como antes.
+ */
+export function splitOrderEditSurplus(input: {
+  surplus: number;
+  chargeBase?: number | null;
+  previousDiscountAmount?: number | null;
+  nextDiscountAmount?: number | null;
+  skipWallet?: boolean;
+  hasCustomerAccount?: boolean;
+}): OrderEditSurplusSplit {
+  const surplus = roundOrderMoney(Math.max(0, Number(input.surplus) || 0));
+  const discountEffect = input.chargeBase == null
+    ? 0
+    : orderEditDiscountEffect({
+      chargeBase: input.chargeBase,
+      previousDiscountAmount: input.previousDiscountAmount,
+      nextDiscountAmount: input.nextDiscountAmount,
+    });
+  const discountPortion = roundOrderMoney(Math.min(surplus, discountEffect));
+  const itemPortion = roundOrderMoney(Math.max(0, surplus - discountPortion));
+  const hasAccount = input.hasCustomerAccount !== false;
+  const skipWallet = input.skipWallet === true;
+  const withholdNow = skipWallet ? surplus : discountPortion;
+  const creditNow = skipWallet || !hasAccount ? 0 : itemPortion;
+  const pendingWallet = !skipWallet && !hasAccount ? itemPortion : 0;
+  return {
+    surplus,
+    discountEffect,
+    discountPortion,
+    itemPortion,
+    withholdNow,
+    creditNow,
+    pendingWallet,
+  };
+}

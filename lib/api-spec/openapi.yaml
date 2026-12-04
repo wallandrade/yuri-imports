@@ -536,7 +536,7 @@ components:
           description: Soma já creditada na carteira por redução na edição do pedido
         storeCreditWithheldFromEdit:
           type: number
-          description: Soma de redução que o admin escolheu não enviar à carteira
+          description: Soma que ficou na loja na edição (aumento do desconto e o que o admin marcou para não enviar à carteira)
         paidAmount:
           type: number
           nullable: true

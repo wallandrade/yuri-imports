@@ -68,6 +68,30 @@ function editPrepaidReference(order: { paidAmount?: number | null; total?: numbe
   return Math.max(0, paid - wallet - withheld);
 }
 
+function roundEditMoney(value: unknown): number {
+  const n = Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Mesma conta de orderEditDiscountEffect / splitOrderEditSurplus no servidor. */
+function splitEditWalletPreview(input: {
+  chargeBase: number;
+  previousDiscount: number;
+  nextDiscount: number;
+  diff: number;
+}): { surplus: number; discountPortion: number; itemPortion: number } {
+  const surplus = input.diff < -0.005 ? roundEditMoney(-input.diff) : 0;
+  const base = roundEditMoney(Math.max(0, input.chargeBase));
+  const previous = roundEditMoney(Math.max(0, input.previousDiscount));
+  const next = roundEditMoney(Math.max(0, input.nextDiscount));
+  const before = roundEditMoney(Math.max(0, base - previous));
+  const after = roundEditMoney(Math.max(0, base - next));
+  const effect = roundEditMoney(Math.max(0, before - after));
+  const discountPortion = roundEditMoney(Math.min(surplus, effect));
+  const itemPortion = roundEditMoney(Math.max(0, surplus - discountPortion));
+  return { surplus, discountPortion, itemPortion };
+}
+
 function daysSince(date: string | Date | undefined | null): number {
   if (!date) return 0;
   const d = typeof date === "string" ? new Date(date) : date;
@@ -4340,6 +4364,12 @@ export default function Admin() {
         : 0;
       const discountAmount = editDiscount || 0;
       const total = Math.max(0, subtotal + Number(shippingCost || 0) + insuranceAmount - discountAmount);
+      const walletPreview = splitEditWalletPreview({
+        chargeBase: subtotal + Number(shippingCost || 0) + insuranceAmount,
+        previousDiscount: Number(editOrderModal.discountAmount) || 0,
+        nextDiscount: discountAmount,
+        diff: total - editPrepaidReference(editOrderModal),
+      });
       const nextOrderSnapshot = {
         ...editOrderModal,
         products: editItems,
@@ -4356,7 +4386,7 @@ export default function Admin() {
           clientPhone: editContact.phone,
           clientEmail: editContact.email,
           clientDocument: editContact.document,
-          skipWalletCredit: skipEditWalletCredit,
+          skipWalletCredit: walletPreview.discountPortion > 0.01 ? false : skipEditWalletCredit,
           address: {
             cep: editAddress.cep,
             street: editAddress.street,
@@ -4380,18 +4410,25 @@ export default function Admin() {
       const data = await res.json() as {
         ok: boolean;
         order: AdminOrder;
-        walletCredit?: { credited?: number; skipped?: string | null };
+        walletCredit?: { credited?: number; withheld?: number; skipped?: string | null };
       };
       setOrders((prev) => prev.map((o) => o.id === editOrderModal.id ? { ...data.order, proofUrls: o.proofUrls } : o));
       const creditedWallet = Number(data.walletCredit?.credited || 0);
-      if (creditedWallet > 0.01) {
+      const withheldWallet = Number(data.walletCredit?.withheld || 0);
+      if (creditedWallet > 0.01 && withheldWallet > 0.01) {
+        toast.success(`Pedido editado. ${formatCurrency(creditedWallet)} foi para a carteira. O desconto ficou na loja.`);
+      } else if (creditedWallet > 0.01) {
         toast.success(`Pedido editado. ${formatCurrency(creditedWallet)} creditado na carteira do cliente.`);
       } else if (data.walletCredit?.skipped === "no_account") {
-        toast.success("Pedido editado. Cliente sem conta — a redução não foi para a carteira.");
+        toast.success(withheldWallet > 0.01
+          ? "Pedido editado. O desconto ficou na loja. A redução dos itens espera o cliente ter conta."
+          : "Pedido editado. Cliente sem conta — a redução não foi para a carteira.");
       } else if (data.walletCredit?.skipped === "admin_skipped") {
         toast.success("Pedido editado. O saldo não foi para a carteira do cliente.");
       } else if (data.walletCredit?.skipped === "credit_error") {
-        toast.success("Pedido editado. Não foi possível creditar a carteira agora — use o ajuste na aba Seguro.");
+        toast.success(withheldWallet > 0.01
+          ? "Pedido editado. O desconto ficou na loja. Não foi possível creditar o restante — use o ajuste na aba Seguro."
+          : "Pedido editado. Não foi possível creditar a carteira agora — use o ajuste na aba Seguro.");
       } else {
         toast.success("Pedido editado com sucesso!");
       }
@@ -9169,6 +9206,14 @@ export default function Admin() {
                     const { wallet: alreadyInWallet, withheld: alreadyWithheld } = orderEditCreditParts(editOrderModal);
                     const refValue = editPrepaidReference(editOrderModal);
                     const diff = total - refValue;
+                    const walletPreview = splitEditWalletPreview({
+                      chargeBase: subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount,
+                      previousDiscount: Number(editOrderModal.discountAmount) || 0,
+                      nextDiscount: editDiscount || 0,
+                      diff,
+                    });
+                    const discountLocksWallet = walletPreview.discountPortion > 0.01;
+                    const skipItems = !discountLocksWallet && skipEditWalletCredit;
                     return (
                       <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
                         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>
@@ -9192,31 +9237,50 @@ export default function Admin() {
                             <span>Ficou na loja</span><span>{formatCurrency(alreadyWithheld)}</span>
                           </div>
                         )}
-                        {Math.abs(diff) > 0.01 && (
-                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : skipEditWalletCredit ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
-                            <span>{diff > 0 ? (hasPaidAmount ? "PIX de diferença" : "Acréscimo") : (skipEditWalletCredit ? "Não vai para a carteira" : "Vai para a carteira")}</span>
-                            <span>{diff > 0 ? "+" : ""}{formatCurrency(diff)}</span>
+                        {diff > 0.01 && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-orange-700 bg-orange-50">
+                            <span>{hasPaidAmount ? "PIX de diferença" : "Acréscimo"}</span>
+                            <span>+{formatCurrency(diff)}</span>
                           </div>
                         )}
-                        {diff < -0.01 && (
-                          <label className="flex items-start gap-2 pt-2 cursor-pointer">
+                        {walletPreview.discountPortion > 0.01 && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-stone-700 bg-stone-100">
+                            <span>Não vai para a carteira</span>
+                            <span>{formatCurrency(-walletPreview.discountPortion)}</span>
+                          </div>
+                        )}
+                        {walletPreview.itemPortion > 0.01 && (
+                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${skipItems ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
+                            <span>{skipItems ? "Não vai para a carteira" : "Vai para a carteira"}</span>
+                            <span>{formatCurrency(-walletPreview.itemPortion)}</span>
+                          </div>
+                        )}
+                        {walletPreview.surplus > 0.01 && (
+                          <label className={`flex items-start gap-2 pt-2 ${discountLocksWallet ? "cursor-not-allowed" : "cursor-pointer"}`}>
                             <input
                               type="checkbox"
-                              className="mt-0.5 rounded border-border"
-                              checked={skipEditWalletCredit}
-                              onChange={(e) => setSkipEditWalletCredit(e.target.checked)}
+                              className="mt-0.5 rounded border-border disabled:opacity-60"
+                              checked={discountLocksWallet || skipEditWalletCredit}
+                              disabled={discountLocksWallet}
+                              onChange={(e) => { if (!discountLocksWallet) setSkipEditWalletCredit(e.target.checked); }}
                             />
                             <span className="text-xs text-foreground leading-snug">
-                              Não enviar saldo para a carteira do cliente
+                              {discountLocksWallet
+                                ? "O desconto não vai para a carteira do cliente"
+                                : "Não enviar saldo para a carteira do cliente"}
                             </span>
                           </label>
                         )}
-                        {diff < -0.01 && (
-                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
+                        {walletPreview.surplus > 0.01 && (
+                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${discountLocksWallet || skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            {skipEditWalletCredit
-                              ? "Ao salvar, este saldo fica na loja e não entra na carteira do cliente."
-                              : "Ao salvar, a redução entra na carteira se o cliente tiver conta na loja."}
+                            {discountLocksWallet
+                              ? (walletPreview.itemPortion > 0.01
+                                ? "O desconto nunca vai para a carteira. A redução dos itens entra se o cliente tiver conta."
+                                : "O desconto nunca vai para a carteira do cliente.")
+                              : skipEditWalletCredit
+                                ? "Ao salvar, este saldo fica na loja e não entra na carteira do cliente."
+                                : "Ao salvar, a redução entra na carteira se o cliente tiver conta na loja."}
                           </p>
                         )}
                       </div>
