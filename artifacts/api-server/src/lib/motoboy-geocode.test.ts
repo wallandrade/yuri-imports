@@ -448,6 +448,22 @@ describe("geocode http", { concurrency: 1 }, () => {
           }],
         };
       }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Planalto")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_STREET.lat + 0.01),
+            lon: String(SBC_STREET.lng),
+            type: "suburb",
+            address: {
+              suburb: "Planalto",
+              city: "São Bernardo do Campo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
       if (url.includes("nominatim.openstreetmap.org")) {
         return {
           status: 200,
@@ -458,7 +474,6 @@ describe("geocode http", { concurrency: 1 }, () => {
             address: {
               state: "São Paulo",
               city: "São Bernardo do Campo",
-              suburb: "Planalto",
               "ISO3166-2-lvl4": "BR-SP",
             },
           }],
@@ -591,7 +606,22 @@ describe("geocode http", { concurrency: 1 }, () => {
           },
         };
       }
-      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) return { status: 200, body: [] };
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(center.lat),
+            lon: String(center.lng),
+            addresstype: "residential",
+            address: {
+              suburb: "Rio Grande",
+              city: "São Bernardo do Campo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
       if (url.includes("nominatim.openstreetmap.org") && url.includes("Grande")) {
         return {
           status: 200,
@@ -803,18 +833,19 @@ describe("geocode http", { concurrency: 1 }, () => {
       if (url.includes("nominatim.openstreetmap.org")) {
         return {
           status: 200,
-          body: [{
+          body: Array.from({ length: 4 }, () => ({
             lat: "-23.02",
             lon: "-45.55",
             type: "suburb",
             address: { state: "São Paulo", city: "Taubaté", "ISO3166-2-lvl4": "BR-SP" },
-          }],
+          })),
         };
       }
       return { status: 500, body: {}, throw: new Error(url) };
     }, async ({ lines }) => {
       assert.equal(await geocodeMotoboyCep("08120000"), null);
-      assert.match(lines.join("\n"), /recusado=outro_municipio/);
+      const reasons = lines.join("\n").match(/recusado=outro_municipio/g) ?? [];
+      assert.equal(reasons.length, 1);
     });
   });
 
@@ -852,6 +883,22 @@ describe("geocode http", { concurrency: 1 }, () => {
           }],
         };
       }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Planalto")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_STREET.lat + 0.01),
+            lon: String(SBC_STREET.lng),
+            type: "suburb",
+            address: {
+              suburb: "Planalto",
+              city: "São Bernardo do Campo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
       if (url.includes("nominatim.openstreetmap.org")) {
         return {
           status: 200,
@@ -862,7 +909,6 @@ describe("geocode http", { concurrency: 1 }, () => {
             address: {
               state: "São Paulo",
               city: "São Bernardo do Campo",
-              suburb: "Planalto",
               "ISO3166-2-lvl4": "BR-SP",
             },
           }],
@@ -1273,6 +1319,110 @@ describe("geocode http", { concurrency: 1 }, () => {
       return { status: 500, body: {}, throw: new Error(url) };
     }, async () => {
       assert.equal(await geocodeMotoboyCep("09895040"), null);
+    });
+  });
+
+  test("bairro com distrito e sem rua perto não cota", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "Rua Sem Mapa",
+            bairro: "Jardim B",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) return { status: 200, body: [] };
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Jardim")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.681",
+            lon: "-46.640",
+            addresstype: "suburb",
+            address: {
+              suburb: "Jardim B",
+              city_district: "Cidade Ademar",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.550385",
+            lon: "-46.633956",
+            addresstype: "city",
+            address: { city: "São Paulo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("09999000"), null);
+    });
+  });
+
+  test("rua com o mesmo bairro longe do centro não cota", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "Rua Bela Vista",
+            bairro: "Jardim B",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.524",
+            lon: "-46.387",
+            addresstype: "residential",
+            address: {
+              suburb: "Jardim B",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Jardim")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.681",
+            lon: "-46.640",
+            addresstype: "suburb",
+            address: {
+              suburb: "Jardim B",
+              city_district: "Cidade Ademar",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      return { status: 200, body: [] };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("09999010"), null);
     });
   });
 

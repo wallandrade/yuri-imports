@@ -846,19 +846,25 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
     : null;
   let transient = city.transient;
 
+  const loggedReasons = new Set<string>();
+  const logRefusal = (consulta: string, reason: string, status: number | undefined, elapsedMs: number) => {
+    if (loggedReasons.has(reason)) return;
+    loggedReasons.add(reason);
+    logMotoboyGeocode({
+      source: "nominatim",
+      cep,
+      detail: `consulta=${consulta} recusado=${reason}`,
+      status,
+      elapsedMs,
+    });
+  };
   const tryPlace = async (consulta: "rua" | "bairro", url: string): Promise<NominatimHit | null> => {
     const found = await lookupNominatim(url, cep, consulta);
     transient = transient || found.transient;
     if (!found.hit) return null;
     const reason = refusalReason(uf, localidade, found.hit, center);
     if (reason) {
-      logMotoboyGeocode({
-        source: "nominatim",
-        cep,
-        detail: `consulta=${consulta} recusado=${reason}`,
-        status: found.status || undefined,
-        elapsedMs: found.elapsedMs,
-      });
+      logRefusal(consulta, reason, found.status || undefined, found.elapsedMs);
       return null;
     }
     return found.hit;
@@ -872,13 +878,7 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
   const neighborhoods = (area?.hits ?? []).filter((hit) => {
     const reason = refusalReason(uf, localidade, hit, center);
     if (!reason) return true;
-    logMotoboyGeocode({
-      source: "nominatim",
-      cep,
-      detail: `consulta=bairro recusado=${reason}`,
-      status: area?.status || undefined,
-      elapsedMs: area?.elapsedMs ?? 0,
-    });
+    logRefusal("bairro", reason, area?.status || undefined, area?.elapsedMs ?? 0);
     return false;
   });
   const chosen = pickNominatimHit(bairro, localidade, street, neighborhoods);
@@ -903,17 +903,11 @@ function confirmedNeighborhood(
     const city = normalizePlace(hit.municipality ?? "");
     return city && city === normalizePlace(viaCity) && neighborhoodMatches(viaBairro, hit);
   });
-  if (named.length === 0) return null;
+  if (named.length === 0 || !street) return null;
   if (placesSpreadKm(named.map((hit) => hit.coords)) > MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return null;
   const center = named[0];
-  const streetNear = street != null && haversineKm(
-    street.coords.lat,
-    street.coords.lng,
-    center.coords.lat,
-    center.coords.lng,
-  ) <= MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM;
-  if (street && !neighborhoodMatches(viaBairro, street) && !streetNear) return null;
-  if (streetNear || normalizePlace(center.zone ?? "")) return center;
+  const distance = haversineKm(street.coords.lat, street.coords.lng, center.coords.lat, center.coords.lng);
+  if (distance <= MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return center;
   return null;
 }
 
@@ -923,13 +917,11 @@ function pickNominatimHit(
   street: NominatimHit | null,
   neighborhoods: NominatimHit[],
 ): NominatimHit | null {
-  if (street && neighborhoodMatches(viaBairro, street)) return street;
   const confirmed = confirmedNeighborhood(viaBairro, viaCity, street, neighborhoods);
-  if (!confirmed) return null;
-  if (!street) return confirmed;
+  if (!confirmed || !street) return null;
   const distance = haversineKm(street.coords.lat, street.coords.lng, confirmed.coords.lat, confirmed.coords.lng);
-  if (distance <= MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return street;
-  return null;
+  if (distance > MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return null;
+  return street;
 }
 
 /**

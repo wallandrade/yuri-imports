@@ -162,6 +162,36 @@ test("429 e 5xx da rota ficam só um minuto", async () => {
   }
 });
 
+test("falha de rede da rota não fica em cache", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("econnreset");
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.5503898, lng: -46.633081 };
+  const dest = { lat: -23.2, lng: -46.55 };
+  try {
+    const first = await resolveMotoboyDistanceKm(origin, dest);
+    assert.ok(first);
+    assert.notEqual(first, 65.2);
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
 test("resolveMotoboyDistanceKm cai no Haversine se a rota falhar", async () => {
   resetMotoboyRouteCacheForTests();
   const prev = process.env.MOTOBOY_ROUTE_PROVIDER;

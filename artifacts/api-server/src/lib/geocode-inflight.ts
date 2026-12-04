@@ -31,7 +31,7 @@ function runLimited<T>(
   set(current() + 1);
   const run = task().finally(() => {
     set(current() - 1);
-    if (key) inflightByKey.delete(key);
+    if (key && inflightByKey.get(key) === run) inflightByKey.delete(key);
   });
   if (key) inflightByKey.set(key, run);
   return run;

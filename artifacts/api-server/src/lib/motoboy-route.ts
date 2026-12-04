@@ -159,7 +159,9 @@ export async function roadDistanceKm(
     found = await fetchOsrmKm(origin, dest, budget);
   }
 
-  if ((budget?.aborted || found.timeout) && found.km == null) return { km: null, httpError: false };
+  if ((budget?.aborted || found.timeout || found.status === 0) && found.km == null) {
+    return { km: null, httpError: false };
+  }
   const httpError = found.km == null && (found.status === 429 || found.status >= 500);
   cache.set(key, {
     km: found.km,
