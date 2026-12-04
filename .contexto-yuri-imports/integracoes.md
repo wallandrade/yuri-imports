@@ -1,6 +1,6 @@
 # Integrações — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-12-04
 
 Providers externos **presentes no código**. Precedência: código > memória.
 
@@ -8,6 +8,7 @@ Providers externos **presentes no código**. Precedência: código > memória.
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-04 | Motoboy acha o pino do CEP mesmo com BrasilAPI e AwesomeAPI fora | `geocodeMotoboyCep` loga `[MotoboyGeocode]` com fonte, CEP mascarado (`09895-***`), status, timeout ou erro e tempo. `AWESOMEAPI_KEY` é opcional no header `x-api-key`. Timeout da AwesomeAPI 8 s e uma nova tentativa em 429, 5xx ou timeout. Falha definitiva fica 5 min; timeout e HTTP 5xx não entram no cache. Sem coordenada: ViaCEP + Nominatim (1 req/s, cache 24 h) — rua + cidade + UF, senão bairro, senão o centro da cidade. Ponto fora da UF ou a mais de 30 km do centro é recusado | Lista de produtos do Motoboy, PIX, estoque, Cell Tech, faixas de preço e a cópia 48h iguais |
 | 2026-11-28 | Comprovante PIX da pré-confirmação no mesmo R2 | Pasta `uploads/payment-proofs/` em `clayton-assets`. O corpo é cifrado. A loja não devolve a URL pública. Sem R2, o cifrado fica na fila | Fotos de produto, etiquetas e o backup da mídia iguais. Sem n8n |
 | 2026-11-28 | Backup da mídia no R2 e aviso de atraso | Copia o bucket inteiro de `clayton-assets` para `media/`. Tokens separados de leitura e escrita. Espelho não é apagado. Histórico com chave única. Mídia sem expiração. Limpeza só `mysql/*.sql.gz` com mais de 30 dias. Um WhatsApp por dia. Vigilante 06:00 em `America/Sao_Paulo`. Doc: `docs/MEDIA_BACKUP_R2.md` | Sem escrita em `clayton-assets`. Sem n8n e sem grupo. Pedido, PIX e estoque iguais |
 | 2026-11-26 | Links da loja usam `https://www.compras-yu.com` | Menu, IA, grupos, senha, afiliado e Reportana. Texto salvo com `imports-py.com`, `yuri-imports-py.com` ou `yury-imports.com` troca o host na hora do envio. Vídeo da filmagem nesses hosts não sai | Webhooks, PIX, Z-API e o envio de pago, rastreio e postado iguais. Sem n8n novo |
@@ -425,7 +426,7 @@ Módulo isolado da loja. Não lê `orders`, PIX nem frete.
 
 - Geo IP: `ip-api.com` — `lib/ip-geo.ts` (fire-and-forget em pedidos).
 - Distância rastreio cliente: BrasilAPI CEP + Nominatim — `lib/geo-distance.ts`.
-- Motoboy por km: BrasilAPI CEP v2 + AwesomeAPI (`lib/motoboy-geocode.ts`, `geocodeMotoboyCep`) + **OSRM** (default) / Google Distance Matrix (`lib/motoboy-route.ts`); origem sem coords usa Praça da Sé. Fontes a até 2 km: BrasilAPI. Divergência maior: AwesomeAPI. Ponto genérico `-23.5475,-46.63611` fora de CEP `010` não entra no km. Haversine só se a rota falhar.
+- Motoboy por km: AwesomeAPI (header opcional `x-api-key` de `AWESOMEAPI_KEY`, timeout 8 s, uma nova tentativa em 429/5xx/timeout) + BrasilAPI CEP v2 como fonte secundária (`lib/motoboy-geocode.ts`, `geocodeMotoboyCep`). Sem pino nas duas: ViaCEP acha o endereço e o Nominatim geocodifica rua + cidade + UF; se não achar, bairro + cidade + UF. Ponto fora da UF ou a mais de 30 km do centro da cidade é recusado. Último recurso: centro da cidade, só para a faixa de km. Nominatim: User-Agent `YuriImport-Motoboy/1.0`, no máximo 1 req/s no processo, cache 24 h. Acerto de coordenada fica 24 h; falha definitiva 5 min; timeout e HTTP 5xx não gravam falha. Log `[MotoboyGeocode]` com CEP mascarado, sem token. Rota: **OSRM** (default) / Google Distance Matrix (`lib/motoboy-route.ts`); origem sem coords usa Praça da Sé. Fontes a até 2 km: BrasilAPI. Divergência maior: AwesomeAPI. Ponto genérico `-23.5475,-46.63611` fora de CEP `010` não entra no km. Haversine só se a rota falhar.
 - OCR / parse de etiqueta: OpenAI e/ou OCR.space nas rotas de pedidos (quando usados) — fallback paralelo ao EnvioEcom.
 - **Chat informativo (compostos):** fluxo da loja e da aba Admin **Biblioteca** = `GET /api/chat/guide/:slug/:topic` (ficha fatiada, sem OpenAI). O card de Peptídeos Individuais que já tem ficha usa `GET /api/chat/sheet/:slug` (cabeçalho + abas no mesmo texto). `POST /api/chat/ask` + `OPENAI_API_KEY` existem no backend mas o painel **não** usa. Status: `GET /api/chat/status` (produtos + tópicos). Não substitui médico; não confirma PIX/pedido.
 - **Extrato OFX (Banco Inter):** `lib/ofx-bank-statement.ts` + `lib/bank-statement-reconcile.ts`; rotas `POST .../analyze|apply|clear`, `GET .../bank-deposits`; UI abas **Extrato** + **Depósitos** (Desfazer por linha). Só créditos novos (FITID não usado); só pedidos manuais Inter; valor exato + janela + nome; **CPF/CNPJ** no NAME/MEMO vs `clientDocument` → score 100%.

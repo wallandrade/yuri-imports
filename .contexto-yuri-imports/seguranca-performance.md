@@ -1,6 +1,6 @@
 # Segurança e performance — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-12-04
 
 Controles de segurança/performance **no código** (`artifacts/api-server/src/app.ts` e afins).
 
@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-04 | Log do CEP do Motoboy não leva token | `[MotoboyGeocode]` mostra fonte, CEP `09895-***`, status, timeout ou erro e duração. `AWESOMEAPI_KEY` fica só no header `x-api-key` e não entra no log nem no repositório. Falha definitiva fica 5 min na memória do processo; timeout e HTTP 5xx não gravam. Nominatim no máximo 1 req/s | PIX, senha de baixa e CORS iguais |
 | 2026-11-28 | Comprovante novo exige `PAYMENT_PROOF_SECRET` | 32 caracteres aleatórios ou mais, depois do trim. Sem ela, se for curta, ou se for igual à chave do R2, o upload do arquivo responde erro e o pedido não muda. O aviso no boot não mostra o valor. `CLOUDFLARE_R2_SECRET_ACCESS_KEY` só decifra comprovante já gravado com essa chave | Cifra continua SHA-256. PDF, permissão de ver, rate limit e retenção iguais |
 | 2026-11-28 | Comprovante da pré-confirmação não fica público | Tipo e tamanho são conferidos pelos bytes. O arquivo vai cifrado para `uploads/payment-proofs/` no R2, ou cifrado na própria fila se o R2 falhar. A lista não devolve o arquivo. Qualquer login do admin abre. `Cache-Control: private, no-store` | CORS e a senha de baixa iguais. Aprovar continua só com o admin principal |
 | 2026-11-28 | Cookie da senha relê o hash se a gravação falhar | Se outra passagem já gravou o scrypt, o cookie usa esse valor. Se a releitura também falhar, usa o texto que conferiu e não responde 500 | Sem IP em claro |
@@ -96,6 +97,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 - FE: React Query stale/gc, lazy routes, manual chunks Vite.
 - Admin pedidos: texto da busca **não** fica no `Admin.tsx` pai (`AdminOrdersChargesSearchShell` + debounce 300 ms). Poll de visitantes ao vivo (5 s) em `AdminLiveVisitorStats`. Refresh silencioso de pedidos/cobranças usa `startTransition`. Fila de expedição: **um** `GET /api/admin/shipping-queue` (mapa `allocations`), não um GET por pedido pago.
 - SSE com heartbeat; geo IP assíncrono.
+- Geocode do Motoboy: acerto 24 h, falha definitiva 5 min, timeout e HTTP 5xx sem cache. Nominatim no máximo 1 requisição por segundo no processo.
 - Docs de análise de performance na raiz são **históricos** — validar no código antes de seguir recomendações antigas.
 
 ## Incertezas
