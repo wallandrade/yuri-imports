@@ -222,7 +222,7 @@ test("desconto absorvido em duas edicoes nao vai para a carteira", async () => {
   assert.equal(second.credited, 0);
   assert.equal(second.withheld, 50);
   assert.equal(db.read().storeCreditFromEdit, 0);
-  assert.equal(db.read().editDiscountGranted, 0);
+  assert.equal(db.read().editDiscountGranted, 50);
   assert.equal(db.read().storeCreditWithheldFromEdit, 50);
 });
 

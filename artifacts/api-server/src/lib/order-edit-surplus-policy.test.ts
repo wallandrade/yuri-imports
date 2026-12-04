@@ -338,6 +338,7 @@ test("reduzir o desconto devolve o retido e nao pede PIX", () => {
     discountAmount: 30,
     total: 170,
     storeCreditWithheldFromEdit: 30,
+    editDiscountGranted: 30,
   };
   const backToZero = planOrderEditMoney(afterThirty, { chargeBase: 200, nextDiscountAmount: 0 });
   assert.equal(backToZero.releaseWithheld, 30);
@@ -403,7 +404,7 @@ test("desconto absorvido nao vira credito quando a base volta", () => {
   const down = planOrderEditMoney(state, { chargeBase: 100, nextDiscountAmount: 50 });
   assert.equal(down.creditNow, 0);
   assert.equal(down.withholdAdded, 50);
-  assert.equal(down.grantDelta, -50);
+  assert.equal(down.grantDelta, 0);
 });
 
 test("tres edicoes com base maior e desconto depois nao creditam", () => {
@@ -470,55 +471,115 @@ test("0x10 e notacao cientifica nao viram desconto", () => {
   if (plain.ok) assert.equal(plain.amount, 10.5);
 });
 
-test("fuzz com base que aumenta nao credita desconto absorvido", () => {
-  let seed = 20261204;
-  const rand = () => {
-    seed = Math.imul(seed ^ (seed >>> 15), seed | 1);
-    seed ^= seed + Math.imul(seed ^ (seed >>> 7), 61 | seed);
-    return ((seed ^ (seed >>> 14)) >>> 0) / 4294967296;
+function applyPlan(state: OrderEditMoneyState, plan: ReturnType<typeof planOrderEditMoney>): OrderEditMoneyState {
+  return {
+    ...state,
+    discountAmount: plan.nextDiscount,
+    total: plan.newTotal,
+    status: plan.newStatus,
+    paidAmount: plan.recordedPaid,
+    storeCreditFromEdit: roundMoneyState(state.storeCreditFromEdit + plan.creditNow),
+    storeCreditWithheldFromEdit: Math.max(0, roundMoneyState(state.storeCreditWithheldFromEdit + plan.netWithheldDelta)),
+    editDiscountGranted: Math.max(0, roundMoneyState(state.editDiscountGranted + plan.grantDelta)),
   };
-  let baseIncreases = 0;
-  let violations = 0;
-  for (let sequence = 0; sequence < 40; sequence += 1) {
-    const checkoutDiscount = rand() < 0.5 ? Math.floor(rand() * 30) : 0;
-    const startBase = 80 + Math.floor(rand() * 40);
-    let base = startBase;
-    let discount = Math.min(checkoutDiscount, base);
-    let total = Math.max(0, base - discount);
-    let state = paidOrder({
-      total,
-      paidAmount: total,
-      discountAmount: discount,
-      editDiscountGranted: 0,
-    });
-    for (let step = 0; step < 8; step += 1) {
-      const previousBase = base;
-      if (rand() < 0.45) base += 10 + Math.floor(rand() * 80);
-      else base = Math.max(20, base - Math.floor(rand() * 60));
-      if (base > previousBase) baseIncreases += 1;
-      discount = Math.min(base, Math.floor(rand() * (base + 1)));
-      const priorLatent = state.editDiscountGranted;
-      const plan = planOrderEditMoney(state, { chargeBase: base, nextDiscountAmount: discount, skipWallet: rand() < 0.15 });
-      const decrease = Math.max(0, state.discountAmount - plan.nextDiscount);
-      const stillLatent = Math.max(0, priorLatent - decrease);
-      const ceiling = Math.max(0, plan.surplus - Math.min(plan.surplus, stillLatent));
-      if (plan.creditNow > ceiling + 0.02) violations += 1;
-      if (plan.netWithheldDelta + state.storeCreditWithheldFromEdit < -0.02) violations += 1;
-      if (priorLatent + plan.grantDelta < -0.02) violations += 1;
-      state = {
-        ...state,
-        discountAmount: plan.nextDiscount,
-        total: plan.newTotal,
-        status: plan.newStatus,
-        paidAmount: plan.recordedPaid,
-        storeCreditFromEdit: Math.round((state.storeCreditFromEdit + plan.creditNow) * 100) / 100,
-        storeCreditWithheldFromEdit: Math.max(0, Math.round((state.storeCreditWithheldFromEdit + plan.netWithheldDelta) * 100) / 100),
-        editDiscountGranted: Math.max(0, Math.round((priorLatent + plan.grantDelta) * 100) / 100),
+}
+
+function roundMoneyState(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+test("pagamento cobre o desconto e a reducao de itens vai inteira para a carteira", () => {
+  let pending = paidOrder({ total: 200, paidAmount: 0, status: "pending" });
+  const granted = planOrderEditMoney(pending, { chargeBase: 200, nextDiscountAmount: 30 });
+  assert.equal(granted.grantDelta, 30);
+  assert.equal(granted.creditNow, 0);
+  pending = applyPlan(pending, granted);
+  pending = { ...pending, paidAmount: 170, status: "paid" };
+  const removed = planOrderEditMoney(pending, { chargeBase: 150, nextDiscountAmount: 30 });
+  assert.equal(removed.creditNow, 50);
+  assert.equal(removed.withholdAdded, 0);
+
+  let paid = paidOrder({ total: 200, paidAmount: 200 });
+  const raised = planOrderEditMoney(paid, { chargeBase: 250, nextDiscountAmount: 30 });
+  assert.equal(raised.creditNow, 0);
+  assert.equal(raised.pixDue, 20);
+  assert.equal(raised.grantDelta, 30);
+  paid = applyPlan(paid, raised);
+  paid = { ...paid, paidAmount: 220 };
+  const back = planOrderEditMoney(paid, { chargeBase: 200, nextDiscountAmount: 30 });
+  assert.equal(back.creditNow, 50);
+  assert.equal(back.withholdAdded, 0);
+});
+
+test("checkbox e queda do desconto nao creditam o desconto que continua", () => {
+  let state = paidOrder({ total: 100, paidAmount: 100 });
+  state = applyPlan(state, planOrderEditMoney(state, { chargeBase: 150, nextDiscountAmount: 20 }));
+  assert.equal(state.editDiscountGranted, 20);
+  assert.equal(state.storeCreditWithheldFromEdit, 0);
+  state = applyPlan(state, planOrderEditMoney(state, {
+    chargeBase: 150,
+    nextDiscountAmount: 100,
+    skipWallet: true,
+  }));
+  assert.equal(state.storeCreditWithheldFromEdit, 50);
+  assert.equal(state.editDiscountGranted, 100);
+  assert.equal(state.storeCreditFromEdit, 0);
+  const last = planOrderEditMoney(state, { chargeBase: 100, nextDiscountAmount: 20 });
+  assert.equal(last.creditNow, 0);
+  assert.equal(roundMoneyState(state.storeCreditWithheldFromEdit + last.netWithheldDelta), 20);
+  assert.equal(roundMoneyState(state.storeCreditFromEdit + last.creditNow), 0);
+});
+
+test("fuzz com checkbox e pagamento no meio nao estoura o teto", () => {
+  const run = (seedStart: number) => {
+    let violations = 0;
+    for (let pass = 0; pass < 6; pass += 1) {
+      let seed = seedStart + pass;
+      const rand = () => {
+        seed = Math.imul(seed ^ (seed >>> 15), seed | 1);
+        seed ^= seed + Math.imul(seed ^ (seed >>> 7), 61 | seed);
+        return ((seed ^ (seed >>> 14)) >>> 0) / 4294967296;
       };
+      for (let sequence = 0; sequence < 20000; sequence += 1) {
+        let base = 80 + Math.floor(rand() * 40);
+        let discount = rand() < 0.4 ? Math.min(base, Math.floor(rand() * 20)) : 0;
+        let total = Math.max(0, base - discount);
+        let state = paidOrder({
+          total,
+          paidAmount: rand() < 0.5 ? 0 : total,
+          status: rand() < 0.5 ? "pending" : "paid",
+          discountAmount: discount,
+          editDiscountGranted: 0,
+        });
+        for (let step = 0; step < 6; step += 1) {
+          if (rand() < 0.35 && state.total > (state.paidAmount || 0)) {
+            state = { ...state, paidAmount: state.total, status: "paid" };
+          }
+          if (rand() < 0.4) base += 10 + Math.floor(rand() * 70);
+          else base = Math.max(20, base - Math.floor(rand() * 50));
+          discount = Math.min(base, Math.floor(rand() * (base + 1)));
+          const skipWallet = rand() < 0.35;
+          const plan = planOrderEditMoney(state, {
+            chargeBase: base,
+            nextDiscountAmount: discount,
+            skipWallet,
+          });
+          const paid = plan.recordedPaid || 0;
+          const standing = Math.max(0, state.editDiscountGranted + plan.grantDelta);
+          const changed = Math.abs(plan.nextDiscount - state.discountAmount) > 0.01;
+          const blocking = !changed && paid > base + 0.01 ? 0 : standing;
+          const fair = Math.max(0, base - Math.max(0, plan.nextDiscount - blocking));
+          const cap = Math.max(0, paid - fair);
+          const room = Math.max(0, cap - state.storeCreditFromEdit);
+          if (plan.creditNow > room + 0.02) violations += 1;
+          state = applyPlan(state, plan);
+        }
+      }
     }
-  }
-  assert.ok(baseIncreases > 0);
-  assert.equal(violations, 0);
+    return violations;
+  };
+  assert.equal(run(777), 0);
+  assert.equal(run(4242), 0);
 });
 
 test("incremento de credito soma na coluna e aceita devolucao", () => {

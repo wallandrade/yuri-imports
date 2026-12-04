@@ -46,8 +46,9 @@ export const ordersTable = mysqlTable("orders", {
   /** Soma de reducao que ficou na loja: aumento do desconto na edicao (sempre) e o que o admin marcou para nao enviar. Entra no prepaid efetivo para nao creditar depois. */
   storeCreditWithheldFromEdit: decimal("store_credit_withheld_from_edit", { precision: 10, scale: 2 }),
   /**
-   * Desconto dado na edicao que ainda nao foi para store_credit_withheld_from_edit
-   * (foi absorvido porque o pedido ainda devia). NULL = 0. Nao inclui cupom de checkout.
+   * Desconto de edicao ainda vigente, sempre <= discount_amount.
+   * Aumentos somam e quedas subtraem. O checkbox e o release nao mexem aqui.
+   * NULL = 0 (pedido antigo ou so cupom de checkout).
    */
   editDiscountGranted: decimal("edit_discount_granted", { precision: 10, scale: 2 }),
   total: decimal("total", { precision: 10, scale: 2 }).notNull(),

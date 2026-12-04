@@ -273,7 +273,21 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
 
   for (const definition of definitions) {
     if (!(await columnExists("orders", definition.name, databaseName))) {
-      await pool.query(definition.sql);
+      if (definition.name !== "edit_discount_granted") {
+        await pool.query(definition.sql);
+        continue;
+      }
+      try {
+        await pool.query(definition.sql);
+      } catch (error) {
+        const errno = Number((error as { errno?: number }).errno || 0);
+        const code = String((error as { code?: string }).code || "");
+        const message = String((error as { message?: string }).message || "");
+        const duplicate = errno === 1060
+          || code === "ER_DUP_FIELDNAME"
+          || message.includes("Duplicate column");
+        if (!duplicate) throw error;
+      }
     }
   }
 

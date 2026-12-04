@@ -15293,7 +15293,7 @@ function OrdersPanel({
                   onCopyFull={() => copyOrderFull(order)}
                   onCopyPost={() => copyOrderPostPayment(order)}
                 />
-                {isPrimary && (
+                {isPrimary && !isCancelledOrderStatus(order.status) && (
                   <Button size="sm" variant="outline" className="gap-1.5 text-violet-600 border-violet-200 hover:bg-violet-50"
                     onClick={() => onEditOrder(order)}>
                     <Pencil className="w-3.5 h-3.5" />Editar Pedido

@@ -1,4 +1,5 @@
 import {
+  isCancelledOrderStatus,
   orderEditWalletSkipReason,
   planClaimGuestOrderSurplus,
   planOrderEditMoney,
@@ -11,6 +12,7 @@ export type OrderEditLockedRow = OrderEditMoneyState & {
   userId: string | null;
   clientEmail?: string | null;
   clientDocument?: string | null;
+  chargeBase?: number;
 };
 
 export type OrderEditWrite = {
@@ -74,6 +76,20 @@ export async function executeOrderEditOnStore(input: {
 }): Promise<OrderEditWalletWriteResult> {
   const row = await input.store.lock(input.orderId);
   if (!row) return emptyResult();
+  if (isCancelledOrderStatus(row.status)) {
+    return {
+      found: true,
+      previousTotal: roundOrderMoney(row.total),
+      previousStatus: row.status,
+      newStatus: row.status,
+      credited: 0,
+      withheld: 0,
+      released: 0,
+      skipped: "cancelled",
+      balance: null,
+      userId: row.userId,
+    };
+  }
 
   const nextDiscount = input.nextDiscountAmount == null
     ? roundOrderMoney(row.discountAmount)
@@ -217,7 +233,7 @@ export async function executeClaimOnStore(input: {
       values: {},
       withholdDelta: split.withholdNow,
       fromEditDelta: 0,
-      grantDelta: roundOrderMoney(-split.withholdNow),
+      grantDelta: 0,
     });
     base.withheld = split.withholdNow;
   }

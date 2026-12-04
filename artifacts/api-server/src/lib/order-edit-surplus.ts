@@ -74,6 +74,7 @@ function mapLockedOrder(row: typeof ordersTable.$inferSelect): OrderEditLockedRo
     editDiscountGranted: roundOrderMoney(row.editDiscountGranted),
     clientEmail: row.clientEmail,
     clientDocument: row.clientDocument,
+    chargeBase: roundOrderMoney(row.subtotal) + roundOrderMoney(row.shippingCost) + roundOrderMoney(row.insuranceAmount),
   };
 }
 

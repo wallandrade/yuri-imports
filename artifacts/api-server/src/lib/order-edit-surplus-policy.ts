@@ -215,7 +215,7 @@ export type OrderEditMoneyState = {
   paidAmount: number | null;
   storeCreditFromEdit: number;
   storeCreditWithheldFromEdit: number;
-  /** Desconto de edição ainda não retido. Null no banco vale 0. */
+  /** Desconto de edição ainda vigente, sempre <= discountAmount. Null no banco vale 0. */
   editDiscountGranted: number;
   status: string;
 };
@@ -248,6 +248,34 @@ export function discountWithheldRelease(input: {
   ));
   const held = roundOrderMoney(Math.max(0, input.withheld));
   return roundOrderMoney(Math.min(decrease, held));
+}
+
+/** Desconto de edição ainda vigente. Não passa do desconto atual do pedido. */
+export function standingEditDiscount(input: {
+  previousGranted: number;
+  previousDiscount: number;
+  nextDiscount: number;
+}): number {
+  const granted = roundOrderMoney(Math.max(0, input.previousGranted));
+  const previous = roundOrderMoney(Math.max(0, input.previousDiscount));
+  const next = roundOrderMoney(Math.max(0, input.nextDiscount));
+  const delta = roundOrderMoney(next - previous);
+  return roundOrderMoney(Math.min(next, Math.max(0, granted + delta)));
+}
+
+/** Teto do crédito acumulado: pago − preço sem o desconto de edição. */
+export function editDiscountCreditCeiling(input: {
+  paid: number;
+  chargeBase: number;
+  discount: number;
+  editDiscountGranted: number;
+}): number {
+  const paid = roundOrderMoney(Math.max(0, input.paid));
+  const base = roundOrderMoney(Math.max(0, input.chargeBase));
+  const discount = roundOrderMoney(Math.max(0, input.discount));
+  const granted = roundOrderMoney(Math.min(discount, Math.max(0, input.editDiscountGranted)));
+  const fair = roundOrderMoney(Math.max(0, base - Math.max(0, discount - granted)));
+  return roundOrderMoney(Math.max(0, paid - fair));
 }
 
 function emptyCancelledPlan(state: OrderEditMoneyState): OrderEditMoneyPlan {
@@ -286,18 +314,15 @@ export function planOrderEditMoney(state: OrderEditMoneyState, input: {
   const chargeBase = roundOrderMoney(Math.max(0, input.chargeBase));
   const newTotal = roundOrderMoney(Math.max(0, chargeBase - nextDiscount));
   const granted = roundOrderMoney(Math.max(0, state.editDiscountGranted));
-  const increase = roundOrderMoney(Math.max(0, nextDiscount - previousDiscount));
+  const standing = standingEditDiscount({
+    previousGranted: granted,
+    previousDiscount,
+    nextDiscount,
+  });
   const decrease = roundOrderMoney(Math.max(0, previousDiscount - nextDiscount));
-  const latentCut = roundOrderMoney(Math.min(decrease, granted));
-  const latentAfterCut = roundOrderMoney(Math.max(0, granted - latentCut));
-  const decreaseLeft = roundOrderMoney(Math.max(0, decrease - latentCut));
-  const releaseWithheld = roundOrderMoney(Math.min(
-    decreaseLeft,
-    roundOrderMoney(Math.max(0, state.storeCreditWithheldFromEdit)),
-  ));
-  const withheldAfterRelease = roundOrderMoney(
-    Math.max(0, roundOrderMoney(state.storeCreditWithheldFromEdit) - releaseWithheld),
-  );
+  const withheldNow = roundOrderMoney(Math.max(0, state.storeCreditWithheldFromEdit));
+  const releaseWithheld = roundOrderMoney(Math.min(decrease, withheldNow));
+  const withheldAfterRelease = roundOrderMoney(Math.max(0, withheldNow - releaseWithheld));
   const newStatus = nextStatusAfterOrderEdit({
     currentStatus: state.status,
     newTotal,
@@ -315,26 +340,22 @@ export function planOrderEditMoney(state: OrderEditMoneyState, input: {
     storeCreditFromEdit: state.storeCreditFromEdit,
     storeCreditWithheldFromEdit: withheldAfterRelease,
   });
-  const split = splitOrderEditSurplus({
-    surplus,
-    chargeBase,
-    previousDiscountAmount: previousDiscount,
-    nextDiscountAmount: nextDiscount,
-    skipWallet: input.skipWallet === true,
-    hasCustomerAccount: true,
-  });
-  const absorbedIncrease = roundOrderMoney(Math.max(0, increase - split.discountPortion));
   const skipWallet = input.skipWallet === true;
-  const consumedLatent = skipWallet
-    ? roundOrderMoney(Math.min(latentAfterCut, surplus))
-    : roundOrderMoney(Math.min(latentAfterCut, split.itemPortion));
-  const withholdAdded = skipWallet
-    ? split.withholdNow
-    : roundOrderMoney(split.withholdNow + consumedLatent);
-  const creditNow = skipWallet ? 0 : roundOrderMoney(Math.max(0, split.creditNow - consumedLatent));
-  const discountPortion = roundOrderMoney(Math.min(surplus, split.discountPortion + consumedLatent));
-  const itemPortion = roundOrderMoney(Math.max(0, surplus - discountPortion));
-  const latentFinal = roundOrderMoney(Math.max(0, latentAfterCut + absorbedIncrease - consumedLatent));
+  const paidNow = roundOrderMoney(recordedPaid);
+  const discountChanged = Math.abs(nextDiscount - previousDiscount) > 0.01;
+  const paidCoversGoods = paidNow > chargeBase + 0.01;
+  const blockingGrant = !discountChanged && paidCoversGoods ? 0 : standing;
+  const ceiling = editDiscountCreditCeiling({
+    paid: paidNow,
+    chargeBase,
+    discount: nextDiscount,
+    editDiscountGranted: blockingGrant,
+  });
+  const room = roundOrderMoney(Math.max(0, ceiling - roundOrderMoney(state.storeCreditFromEdit)));
+  const creditNow = skipWallet ? 0 : roundOrderMoney(Math.min(surplus, room));
+  const withholdAdded = roundOrderMoney(Math.max(0, surplus - creditNow));
+  const discountPortion = skipWallet ? 0 : withholdAdded;
+  const itemPortion = skipWallet ? surplus : creditNow;
   const prepaidAfterRelease = effectivePrepaidAmount(
     recordedPaid,
     state.storeCreditFromEdit,
@@ -349,7 +370,7 @@ export function planOrderEditMoney(state: OrderEditMoneyState, input: {
     releaseWithheld,
     withholdAdded,
     netWithheldDelta: roundOrderMoney(withholdAdded - releaseWithheld),
-    grantDelta: roundOrderMoney(latentFinal - granted),
+    grantDelta: roundOrderMoney(standing - granted),
     creditNow,
     discountPortion,
     itemPortion,
@@ -382,8 +403,8 @@ export function orderEditWalletSkipReason(input: {
 
 export function planClaimGuestOrderSurplus(state: Pick<
   OrderEditMoneyState,
-  "total" | "paidAmount" | "storeCreditFromEdit" | "storeCreditWithheldFromEdit" | "editDiscountGranted" | "status"
->): OrderEditSurplusSplit {
+  "total" | "paidAmount" | "storeCreditFromEdit" | "storeCreditWithheldFromEdit" | "editDiscountGranted" | "discountAmount" | "status"
+> & { chargeBase?: number | null }): OrderEditSurplusSplit {
   if (isCancelledOrderStatus(state.status)) {
     return splitOrderEditSurplus({ surplus: 0, chargeBase: null, hasCustomerAccount: true });
   }
@@ -393,19 +414,28 @@ export function planClaimGuestOrderSurplus(state: Pick<
     storeCreditFromEdit: state.storeCreditFromEdit,
     storeCreditWithheldFromEdit: state.storeCreditWithheldFromEdit,
   });
-  const split = splitOrderEditSurplus({
-    surplus,
-    chargeBase: null,
-    skipWallet: false,
-    hasCustomerAccount: true,
+  const paid = roundOrderMoney(Math.max(0, state.paidAmount || 0));
+  const discount = roundOrderMoney(Math.max(0, state.discountAmount));
+  const granted = roundOrderMoney(Math.min(discount, Math.max(0, state.editDiscountGranted)));
+  const chargeBase = state.chargeBase == null
+    ? roundOrderMoney(roundOrderMoney(state.total) + discount)
+    : roundOrderMoney(state.chargeBase);
+  const ceiling = editDiscountCreditCeiling({
+    paid,
+    chargeBase,
+    discount,
+    editDiscountGranted: granted,
   });
-  const latent = roundOrderMoney(Math.max(0, state.editDiscountGranted));
-  const blocked = roundOrderMoney(Math.min(split.creditNow, latent));
+  const room = roundOrderMoney(Math.max(0, ceiling - roundOrderMoney(state.storeCreditFromEdit)));
+  const creditNow = roundOrderMoney(Math.min(surplus, room));
+  const withholdNow = roundOrderMoney(Math.max(0, surplus - creditNow));
   return {
-    ...split,
-    discountPortion: blocked,
-    itemPortion: roundOrderMoney(Math.max(0, split.creditNow - blocked)),
-    withholdNow: blocked,
-    creditNow: roundOrderMoney(Math.max(0, split.creditNow - blocked)),
+    surplus,
+    discountEffect: 0,
+    discountPortion: withholdNow,
+    itemPortion: creditNow,
+    withholdNow,
+    creditNow,
+    pendingWallet: 0,
   };
 }

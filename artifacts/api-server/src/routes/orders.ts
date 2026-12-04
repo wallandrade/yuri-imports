@@ -111,6 +111,7 @@ import {
   qtyByProductId,
 } from "../lib/reshipment-profit";
 import {
+  isCancelledOrderStatus,
   resolveEditDiscountAmount,
   roundOrderMoney,
 } from "../lib/order-edit-surplus-policy";
@@ -2532,6 +2533,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     // Read current order to decide if status should change
     const current = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!current[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+    if (isCancelledOrderStatus(current[0].status)) {
+      res.status(409).json({ error: "ORDER_CANCELLED", message: "Pedido cancelado não pode ser editado." });
+      return;
+    }
 
     // Fetch catalog products to resolve prices with bulk-discount tiers.
     // Ids atuais entram para a foto do item que saiu na edição.
@@ -2732,6 +2737,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       clientDocument: nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument,
     });
     if (!saved.found) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+    if (saved.skipped === "cancelled") {
+      res.status(409).json({ error: "ORDER_CANCELLED", message: "Pedido cancelado não pode ser editado." });
+      return;
+    }
 
     const newStatus = saved.newStatus;
     const isPaid = saved.previousStatus === "paid" || saved.previousStatus === "completed";
