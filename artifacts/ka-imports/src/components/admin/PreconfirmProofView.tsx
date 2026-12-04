@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileText, Loader2 } from "lucide-react";
 
@@ -8,6 +8,12 @@ type ProofKind = "image" | "pdf";
 type LoadedProof = { url: string; kind: ProofKind };
 
 type PdfTab = { closed: boolean; opener: Window | null; location: { href: string }; close: () => void };
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+function focusableIn(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => !el.hasAttribute("disabled"));
+}
 
 function isImageProof(proofKind: ProofKind | null, loaded: LoadedProof | null): loaded is LoadedProof & { kind: "image" } {
   if (proofKind === "pdf") return false;
@@ -36,6 +42,8 @@ export function PreconfirmProofView({
   const [open, setOpen] = useState(false);
   const [pdfRetry, setPdfRetry] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const current = proof;
@@ -52,11 +60,47 @@ export function PreconfirmProofView({
 
   useEffect(() => {
     if (!open) return;
+    const appRoot = document.getElementById("root");
+    const previous = document.activeElement;
+    if (appRoot) appRoot.inert = true;
+    closeRef.current?.focus();
+
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const items = focusableIn(dialog);
+      if (items.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = active instanceof HTMLElement && dialog.contains(active);
+      if (event.shiftKey) {
+        if (!inside || active === first) {
+          event.preventDefault();
+          last.focus();
+        }
+        return;
+      }
+      if (!inside || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     }
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (appRoot) appRoot.inert = false;
+      if (previous instanceof HTMLElement && document.contains(previous)) previous.focus();
+    };
   }, [open]);
 
   const load = async (tab: PdfTab | null) => {
@@ -135,10 +179,15 @@ export function PreconfirmProofView({
 
   const lightbox = open && proof ? (
     <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Comprovante de pagamento"
       className="fixed inset-0 z-[80] flex flex-col bg-black/80 p-3"
       onClick={() => setOpen(false)}
     >
       <button
+        ref={closeRef}
         type="button"
         className="mb-3 min-h-11 self-end rounded-full bg-white px-4 text-sm font-semibold"
         onClick={() => setOpen(false)}
