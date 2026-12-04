@@ -537,6 +537,10 @@ components:
         storeCreditWithheldFromEdit:
           type: number
           description: Soma que ficou na loja na edição (aumento do desconto e o que o admin marcou para não enviar à carteira)
+        editDiscountGranted:
+          type: number
+          nullable: true
+          description: Desconto dado na edição que ainda não foi retido (absorvido enquanto o pedido devia). Null vale 0. Não inclui cupom de checkout.
         paidAmount:
           type: number
           nullable: true

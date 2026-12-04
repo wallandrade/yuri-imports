@@ -3117,6 +3117,7 @@ function mapOrder(o: typeof ordersTable.$inferSelect) {
     storeCreditUsed:     o.storeCreditUsed ? Number(o.storeCreditUsed) : null,
     storeCreditFromEdit: o.storeCreditFromEdit ? Number(o.storeCreditFromEdit) : 0,
     storeCreditWithheldFromEdit: o.storeCreditWithheldFromEdit ? Number(o.storeCreditWithheldFromEdit) : 0,
+    editDiscountGranted: o.editDiscountGranted ? Number(o.editDiscountGranted) : 0,
     total:               Number(o.total),
     status:              o.status,
     paymentMethod:       o.paymentMethod || "pix",

@@ -88,6 +88,24 @@ test("pedido pendente sem pagamento nao mostra sobra de carteira", () => {
   assert.equal(pending.checkboxVisible, false);
 });
 
+test("desconto absorvido nao aparece como credito de itens", () => {
+  const back = previewOrderEditWallet({
+    status: "paid",
+    paidAmount: 100,
+    previousTotal: 100,
+    previousDiscount: 50,
+    nextDiscount: 50,
+    chargeBase: 100,
+    storeCreditFromEdit: 0,
+    storeCreditWithheldFromEdit: 0,
+    editDiscountGranted: 50,
+    skipItems: false,
+  });
+  assert.equal(back.itemToWallet, 0);
+  assert.equal(back.discountKept, 50);
+  assert.equal(back.pixDue, 0);
+});
+
 test("desconto da tela nao passa de subtotal frete e seguro", () => {
   assert.equal(clampEditDiscount(999, 200), 200);
   assert.equal(clampEditDiscount(-4, 200), 0);

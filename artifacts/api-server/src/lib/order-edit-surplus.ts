@@ -27,11 +27,13 @@ function documentDigitsSql(column: typeof customerUsersTable.document) {
   return sql<string>`REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${column}, ''), '.', ''), '-', ''), '/', ''), ' ', ''), '\t', '')`;
 }
 
+type UserLookup = Pick<typeof db, "select">;
+
 export async function resolveCustomerUserIdForOrder(order: {
   userId?: string | null;
   clientEmail?: string | null;
   clientDocument?: string | null;
-}): Promise<string | null> {
+}, lookup: UserLookup = db): Promise<string | null> {
   const existing = String(order.userId || "").trim();
   if (existing) return existing;
 
@@ -45,7 +47,7 @@ export async function resolveCustomerUserIdForOrder(order: {
   if (document) matchers.push(sql`${documentDigitsSql(customerUsersTable.document)} = ${document}`);
   if (matchers.length === 0) return null;
 
-  const rows = await db
+  const rows = await lookup
     .select({ id: customerUsersTable.id, email: customerUsersTable.email })
     .from(customerUsersTable)
     .where(or(...matchers))
@@ -69,6 +71,7 @@ function mapLockedOrder(row: typeof ordersTable.$inferSelect): OrderEditLockedRo
     discountAmount: roundOrderMoney(row.discountAmount),
     storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
     storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
+    editDiscountGranted: roundOrderMoney(row.editDiscountGranted),
     clientEmail: row.clientEmail,
     clientDocument: row.clientDocument,
   };
@@ -90,6 +93,11 @@ function drizzleOrderStore(tx: Parameters<Parameters<typeof db.transaction>[0]>[
       if (Math.abs(update.fromEditDelta) > 0.001) {
         values.storeCreditFromEdit = sql.raw(
           orderEditCreditIncrementSql("store_credit_from_edit", update.fromEditDelta),
+        );
+      }
+      if (Math.abs(update.grantDelta) > 0.001) {
+        values.editDiscountGranted = sql.raw(
+          orderEditCreditIncrementSql("edit_discount_granted", update.grantDelta),
         );
       }
       if (update.userId) values.userId = update.userId;
@@ -134,7 +142,7 @@ export async function creditOrderEditSurplus(order: {
       userId: row.userId || order.userId,
       clientEmail: order.clientEmail ?? row.clientEmail,
       clientDocument: order.clientDocument ?? row.clientDocument,
-    }),
+    }, tx),
     credit: async ({ userId, amount, orderId, note }) => {
       const applied = await applyStoreCredit({
         userId,
@@ -206,7 +214,7 @@ export async function saveOrderEditAtomically(input: {
       skipWallet: input.skipWallet,
       clientEmail: input.clientEmail,
       clientDocument: input.clientDocument,
-      resolveUserId: (row) => resolveCustomerUserIdForOrder(row),
+      resolveUserId: (row) => resolveCustomerUserIdForOrder(row, tx),
       credit: async ({ userId, amount, orderId, note }) => {
         const applied = await applyStoreCredit({
           userId,

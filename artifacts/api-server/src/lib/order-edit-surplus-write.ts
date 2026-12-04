@@ -17,6 +17,7 @@ export type OrderEditWrite = {
   values: Record<string, unknown>;
   withholdDelta: number;
   fromEditDelta: number;
+  grantDelta: number;
   userId?: string | null;
 };
 
@@ -106,6 +107,7 @@ export async function executeOrderEditOnStore(input: {
     values,
     withholdDelta: plan.netWithheldDelta,
     fromEditDelta: 0,
+    grantDelta: plan.grantDelta,
   });
 
   const base = {
@@ -132,6 +134,7 @@ export async function executeOrderEditOnStore(input: {
         credited: 0,
         creditFailed: false,
         noAccount: false,
+        cancelled: plan.cancelled,
       }),
     };
   }
@@ -167,6 +170,7 @@ export async function executeOrderEditOnStore(input: {
         values: {},
         withholdDelta: 0,
         fromEditDelta: applied,
+        grantDelta: 0,
         userId: row.userId ? null : userId,
       });
     }
@@ -208,8 +212,21 @@ export async function executeClaimOnStore(input: {
     balance: null as number | null,
     userId: row.userId,
   };
+  if (split.withholdNow > 0.01) {
+    await input.store.write(input.orderId, {
+      values: {},
+      withholdDelta: split.withholdNow,
+      fromEditDelta: 0,
+      grantDelta: roundOrderMoney(-split.withholdNow),
+    });
+    base.withheld = split.withholdNow;
+  }
   if (split.creditNow <= 0.01) {
-    return { ...base, credited: 0, skipped: split.surplus <= 0.01 ? "no_surplus" : "no_surplus" };
+    return {
+      ...base,
+      credited: 0,
+      skipped: split.withholdNow > 0.01 ? "discount_withheld" : "no_surplus",
+    };
   }
   const userId = await input.resolveUserId(row);
   if (!userId) {
@@ -230,6 +247,7 @@ export async function executeClaimOnStore(input: {
         values: {},
         withholdDelta: 0,
         fromEditDelta: applied,
+        grantDelta: 0,
         userId: row.userId ? null : userId,
       });
     }

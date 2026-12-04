@@ -132,6 +132,7 @@ export interface AdminOrder {
   storeCreditUsed?: number | null;
   storeCreditFromEdit?: number;
   storeCreditWithheldFromEdit?: number;
+  editDiscountGranted?: number | null;
   paidAmount?: number | null;
   parentOrderId?: string | null;
   total: number;

@@ -283,6 +283,7 @@ function paidOrder(extra: Partial<OrderEditMoneyState> = {}): OrderEditMoneyStat
     paidAmount: 200,
     storeCreditFromEdit: 0,
     storeCreditWithheldFromEdit: 0,
+    editDiscountGranted: 0,
     status: "paid",
     ...extra,
   };
@@ -382,6 +383,142 @@ test("falha da carteira nao devolve o desconto ao claim", () => {
   assert.equal(planClaimGuestOrderSurplus(held).creditNow, 0);
   const leaked: OrderEditMoneyState = { ...held, storeCreditWithheldFromEdit: 0 };
   assert.equal(planClaimGuestOrderSurplus(leaked).creditNow, 30);
+});
+
+test("desconto absorvido nao vira credito quando a base volta", () => {
+  let state = paidOrder({ total: 100, paidAmount: 100 });
+  const up = planOrderEditMoney(state, { chargeBase: 150, nextDiscountAmount: 50 });
+  assert.equal(up.creditNow, 0);
+  assert.equal(up.withholdAdded, 0);
+  assert.equal(up.grantDelta, 50);
+  assert.equal(up.newTotal, 100);
+  state = {
+    ...state,
+    discountAmount: up.nextDiscount,
+    total: up.newTotal,
+    status: up.newStatus,
+    editDiscountGranted: 50,
+    storeCreditWithheldFromEdit: 0,
+  };
+  const down = planOrderEditMoney(state, { chargeBase: 100, nextDiscountAmount: 50 });
+  assert.equal(down.creditNow, 0);
+  assert.equal(down.withholdAdded, 50);
+  assert.equal(down.grantDelta, -50);
+});
+
+test("tres edicoes com base maior e desconto depois nao creditam", () => {
+  let state = paidOrder({ total: 100, paidAmount: 100 });
+  const bigger = planOrderEditMoney(state, { chargeBase: 150, nextDiscountAmount: 0 });
+  assert.equal(bigger.creditNow, 0);
+  assert.equal(bigger.pixDue, 50);
+  assert.equal(bigger.newStatus, "awaiting_payment");
+  state = {
+    ...state,
+    total: bigger.newTotal,
+    status: bigger.newStatus,
+    discountAmount: 0,
+  };
+  const discounted = planOrderEditMoney(state, { chargeBase: 150, nextDiscountAmount: 50 });
+  assert.equal(discounted.creditNow, 0);
+  assert.equal(discounted.withholdAdded, 0);
+  assert.equal(discounted.grantDelta, 50);
+  state = {
+    ...state,
+    discountAmount: 50,
+    total: discounted.newTotal,
+    status: discounted.newStatus,
+    editDiscountGranted: 50,
+  };
+  const back = planOrderEditMoney(state, { chargeBase: 100, nextDiscountAmount: 50 });
+  assert.equal(back.creditNow, 0);
+  assert.equal(back.withholdAdded, 50);
+});
+
+test("cupom de checkout continua liberando a reducao de itens", () => {
+  const plan = planOrderEditMoney(paidOrder({
+    total: 100,
+    paidAmount: 100,
+    discountAmount: 50,
+    editDiscountGranted: 0,
+  }), { chargeBase: 100, nextDiscountAmount: 50 });
+  assert.equal(plan.newTotal, 50);
+  assert.equal(plan.creditNow, 50);
+  assert.equal(plan.grantDelta, 0);
+});
+
+test("pedido cancelado nao credita nem retém", () => {
+  for (const status of ["cancelled", "canceled", "cancelado"]) {
+    const plan = planOrderEditMoney(paidOrder({ status, total: 100, paidAmount: 100 }), {
+      chargeBase: 60,
+      nextDiscountAmount: 0,
+    });
+    assert.equal(plan.cancelled, true);
+    assert.equal(plan.creditNow, 0);
+    assert.equal(plan.withholdAdded, 0);
+    assert.equal(plan.netWithheldDelta, 0);
+    assert.equal(plan.grantDelta, 0);
+  }
+});
+
+test("0x10 e notacao cientifica nao viram desconto", () => {
+  for (const raw of ["0x10", "1e2", "1e999", "10.5.5", " 0x10 "]) {
+    const decision = resolveEditDiscountAmount({ raw, provided: true, existingAmount: 30, chargeBase: 200 });
+    assert.equal(decision.ok, false);
+  }
+  const plain = resolveEditDiscountAmount({ raw: "10.50", provided: true, existingAmount: 0, chargeBase: 200 });
+  assert.equal(plain.ok, true);
+  if (plain.ok) assert.equal(plain.amount, 10.5);
+});
+
+test("fuzz com base que aumenta nao credita desconto absorvido", () => {
+  let seed = 20261204;
+  const rand = () => {
+    seed = Math.imul(seed ^ (seed >>> 15), seed | 1);
+    seed ^= seed + Math.imul(seed ^ (seed >>> 7), 61 | seed);
+    return ((seed ^ (seed >>> 14)) >>> 0) / 4294967296;
+  };
+  let baseIncreases = 0;
+  let violations = 0;
+  for (let sequence = 0; sequence < 40; sequence += 1) {
+    const checkoutDiscount = rand() < 0.5 ? Math.floor(rand() * 30) : 0;
+    const startBase = 80 + Math.floor(rand() * 40);
+    let base = startBase;
+    let discount = Math.min(checkoutDiscount, base);
+    let total = Math.max(0, base - discount);
+    let state = paidOrder({
+      total,
+      paidAmount: total,
+      discountAmount: discount,
+      editDiscountGranted: 0,
+    });
+    for (let step = 0; step < 8; step += 1) {
+      const previousBase = base;
+      if (rand() < 0.45) base += 10 + Math.floor(rand() * 80);
+      else base = Math.max(20, base - Math.floor(rand() * 60));
+      if (base > previousBase) baseIncreases += 1;
+      discount = Math.min(base, Math.floor(rand() * (base + 1)));
+      const priorLatent = state.editDiscountGranted;
+      const plan = planOrderEditMoney(state, { chargeBase: base, nextDiscountAmount: discount, skipWallet: rand() < 0.15 });
+      const decrease = Math.max(0, state.discountAmount - plan.nextDiscount);
+      const stillLatent = Math.max(0, priorLatent - decrease);
+      const ceiling = Math.max(0, plan.surplus - Math.min(plan.surplus, stillLatent));
+      if (plan.creditNow > ceiling + 0.02) violations += 1;
+      if (plan.netWithheldDelta + state.storeCreditWithheldFromEdit < -0.02) violations += 1;
+      if (priorLatent + plan.grantDelta < -0.02) violations += 1;
+      state = {
+        ...state,
+        discountAmount: plan.nextDiscount,
+        total: plan.newTotal,
+        status: plan.newStatus,
+        paidAmount: plan.recordedPaid,
+        storeCreditFromEdit: Math.round((state.storeCreditFromEdit + plan.creditNow) * 100) / 100,
+        storeCreditWithheldFromEdit: Math.max(0, Math.round((state.storeCreditWithheldFromEdit + plan.netWithheldDelta) * 100) / 100),
+        editDiscountGranted: Math.max(0, Math.round((priorLatent + plan.grantDelta) * 100) / 100),
+      };
+    }
+  }
+  assert.ok(baseIncreases > 0);
+  assert.equal(violations, 0);
 });
 
 test("incremento de credito soma na coluna e aceita devolucao", () => {

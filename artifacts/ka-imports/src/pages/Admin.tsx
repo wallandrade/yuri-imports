@@ -9210,6 +9210,7 @@ export default function Admin() {
                       chargeBase,
                       storeCreditFromEdit: alreadyInWallet,
                       storeCreditWithheldFromEdit: alreadyWithheld,
+                      editDiscountGranted: Number(editOrderModal.editDiscountGranted || 0),
                       skipItems: skipEditWalletCredit,
                     });
                     return (

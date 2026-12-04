@@ -36,6 +36,7 @@ export function previewOrderEditWallet(input: {
   chargeBase: number;
   storeCreditFromEdit: number;
   storeCreditWithheldFromEdit: number;
+  editDiscountGranted?: number;
   skipItems: boolean;
 }): OrderEditPreview {
   const status = String(input.status || "").trim().toLowerCase();
@@ -46,18 +47,28 @@ export function previewOrderEditWallet(input: {
   const nextDiscount = roundMoney(Math.max(0, input.nextDiscount));
   const chargeBase = roundMoney(Math.max(0, input.chargeBase));
   const newTotal = roundMoney(Math.max(0, chargeBase - nextDiscount));
-  const decrease = roundMoney(Math.max(0, roundMoney(input.previousDiscount) - nextDiscount));
+  const previousDiscount = roundMoney(input.previousDiscount);
+  const decrease = roundMoney(Math.max(0, previousDiscount - nextDiscount));
+  const granted = roundMoney(Math.max(0, input.editDiscountGranted || 0));
+  const latentCut = roundMoney(Math.min(decrease, granted));
+  const latentAfterCut = roundMoney(Math.max(0, granted - latentCut));
+  const decreaseLeft = roundMoney(Math.max(0, decrease - latentCut));
   const held = roundMoney(Math.max(0, input.storeCreditWithheldFromEdit));
-  const release = roundMoney(Math.min(decrease, held));
+  const release = roundMoney(Math.min(decreaseLeft, held));
   const withheldAfter = roundMoney(Math.max(0, held - release));
   const fromEdit = roundMoney(Math.max(0, input.storeCreditFromEdit));
   const prepaid = hasWalletBase ? roundMoney(Math.max(0, paid - fromEdit - withheldAfter)) : 0;
   const gap = roundMoney(newTotal - prepaid);
   const surplus = hasWalletBase && roundMoney(prepaid - newTotal) > 0.01 ? roundMoney(prepaid - newTotal) : 0;
-  const before = roundMoney(Math.max(0, chargeBase - roundMoney(input.previousDiscount)));
+  const before = roundMoney(Math.max(0, chargeBase - previousDiscount));
   const after = roundMoney(Math.max(0, chargeBase - nextDiscount));
   const effect = roundMoney(Math.max(0, before - after));
-  const discountKept = roundMoney(Math.min(surplus, effect));
+  const immediateDiscount = roundMoney(Math.min(surplus, effect));
+  const itemBeforeLatent = roundMoney(Math.max(0, surplus - immediateDiscount));
+  const consumedLatent = input.skipItems
+    ? roundMoney(Math.min(latentAfterCut, surplus))
+    : roundMoney(Math.min(latentAfterCut, itemBeforeLatent));
+  const discountKept = roundMoney(Math.min(surplus, immediateDiscount + (input.skipItems ? 0 : consumedLatent)));
   const itemPortion = roundMoney(Math.max(0, surplus - discountKept));
   const itemKept = input.skipItems ? itemPortion : 0;
   const itemToWallet = input.skipItems ? 0 : itemPortion;

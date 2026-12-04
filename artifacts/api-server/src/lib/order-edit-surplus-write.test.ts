@@ -29,6 +29,7 @@ function memoryStore(initial: OrderEditLockedRow) {
         paidAmount: update.values.paidAmount != null ? Number(update.values.paidAmount) : row.paidAmount,
         storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit + update.withholdDelta,
         storeCreditFromEdit: row.storeCreditFromEdit + update.fromEditDelta,
+        editDiscountGranted: row.editDiscountGranted + (update.grantDelta || 0),
         userId: update.userId || row.userId,
       };
     },
@@ -63,6 +64,7 @@ function baseRow(extra: Partial<OrderEditLockedRow> = {}): OrderEditLockedRow {
     paidAmount: 200,
     storeCreditFromEdit: 0,
     storeCreditWithheldFromEdit: 0,
+    editDiscountGranted: 0,
     status: "paid",
     ...extra,
   };
@@ -189,6 +191,58 @@ test("sem conta nao credita a reducao de itens e o desconto continua retido", as
   assert.equal(saved.credited, 0);
   assert.equal(db.read().storeCreditWithheldFromEdit, 40);
   assert.equal(db.read().storeCreditFromEdit, 0);
+});
+
+test("desconto absorvido em duas edicoes nao vai para a carteira", async () => {
+  const db = memoryStore(baseRow({ total: 100, paidAmount: 100 }));
+  const first = await executeOrderEditOnStore({
+    orderId: "ped-1",
+    store: db.store,
+    patch: {},
+    chargeBase: 150,
+    nextDiscountAmount: 50,
+    skipWallet: false,
+    resolveUserId: async () => "cli-1",
+    credit: async () => { throw new Error("sem sobra"); },
+  });
+  assert.equal(first.credited, 0);
+  assert.equal(first.withheld, 0);
+  assert.equal(db.read().editDiscountGranted, 50);
+  assert.equal(db.read().total, 100);
+  const second = await executeOrderEditOnStore({
+    orderId: "ped-1",
+    store: db.store,
+    patch: {},
+    chargeBase: 100,
+    nextDiscountAmount: 50,
+    skipWallet: false,
+    resolveUserId: async () => "cli-1",
+    credit: async () => { throw new Error("nao pode creditar o desconto"); },
+  });
+  assert.equal(second.credited, 0);
+  assert.equal(second.withheld, 50);
+  assert.equal(db.read().storeCreditFromEdit, 0);
+  assert.equal(db.read().editDiscountGranted, 0);
+  assert.equal(db.read().storeCreditWithheldFromEdit, 50);
+});
+
+test("pedido cancelado nao manda reducao para a carteira", async () => {
+  const db = memoryStore(baseRow({ status: "cancelled", total: 100, paidAmount: 100 }));
+  const saved = await executeOrderEditOnStore({
+    orderId: "ped-1",
+    store: db.store,
+    patch: {},
+    chargeBase: 60,
+    nextDiscountAmount: 0,
+    skipWallet: false,
+    resolveUserId: async () => "cli-1",
+    credit: async () => { throw new Error("cancelado nao credita"); },
+  });
+  assert.equal(saved.skipped, "cancelled");
+  assert.equal(saved.credited, 0);
+  assert.equal(saved.withheld, 0);
+  assert.equal(db.read().storeCreditFromEdit, 0);
+  assert.equal(db.read().storeCreditWithheldFromEdit, 0);
 });
 
 test("claim respeita o que ja ficou retido", async () => {
