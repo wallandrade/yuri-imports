@@ -6,8 +6,10 @@ import {
   metersToRouteKm,
   parseGoogleDistanceMatrixKm,
   parseOsrmRouteKm,
+  MOTOBOY_ROUTE_TRANSIENT_TTL_MS,
   resetMotoboyRouteCacheForTests,
   resolveMotoboyDistanceKm,
+  setMotoboyRouteClockForTests,
   resolveMotoboyRouteProvider,
 } from "./motoboy-route";
 
@@ -117,6 +119,41 @@ test("prazo abortado não grava a falha da rota", async () => {
     assert.ok(first > 45 && first < 55, `esperava Haversine nesta consulta, veio ${first}`);
     const second = await resolveMotoboyDistanceKm(origin, dest);
     assert.equal(second, 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
+test("429 e 5xx da rota ficam só um minuto", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let now = 1_700_000_000_000;
+  let calls = 0;
+  setMotoboyRouteClockForTests(() => now);
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return new Response("{}", { status: 502, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.5503898, lng: -46.633081 };
+  const dest = { lat: -23.11694, lng: -46.55028 };
+  try {
+    const first = await resolveMotoboyDistanceKm(origin, dest);
+    assert.ok(first > 45 && first < 55);
+    const cached = await resolveMotoboyDistanceKm(origin, dest);
+    assert.ok(cached > 45 && cached < 55);
+    assert.equal(calls, 1);
+    now += MOTOBOY_ROUTE_TRANSIENT_TTL_MS + 1;
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), 65.2);
     assert.equal(calls, 2);
   } finally {
     globalThis.fetch = originalFetch;

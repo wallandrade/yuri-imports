@@ -7,7 +7,7 @@ import { NOMINATIM_SKIP, paceNominatim, resetNominatimPaceForTests } from "./nom
 
 export type GeoCoordinates = { lat: number; lng: number };
 
-type CacheEntry = { coords: GeoCoordinates | null; at: number };
+type CacheEntry = { coords: GeoCoordinates | null; at: number; ttlMs?: number };
 
 type SourceAttempt = { coords: GeoCoordinates | null; transient: boolean };
 
@@ -45,6 +45,10 @@ const originCache = new Map<string, CacheEntry>();
 const HIT_TTL_MS = 24 * 60 * 60 * 1000;
 /** Falha definitiva (4xx, CEP inexistente, sem coordenada). Timeout e HTTP 5xx não gravam. */
 export const MOTOBOY_GEOCODE_MISS_TTL_MS = 5 * 60 * 1000;
+/** Timeout da origem não espera 5 s em toda cotação, e não fica no cache longo. */
+export const MOTOBOY_ORIGIN_TRANSIENT_TTL_MS = 60 * 1000;
+/** Rua sem bairro só vale se estiver perto do centro do bairro do ViaCEP. */
+export const MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM = 3;
 /** "Sem resultado" do Nominatim não fica o dia inteiro. */
 export const MOTOBOY_NOMINATIM_EMPTY_TTL_MS = 60 * 60 * 1000;
 export const MOTOBOY_GEOCODE_CACHE_MAX = 5000;
@@ -248,7 +252,7 @@ function discardGenericStub(cep: string, coords: GeoCoordinates | null): GeoCoor
 function cacheGetFrom(store: Map<string, CacheEntry>, key: string): GeoCoordinates | null | undefined {
   const hit = store.get(key);
   if (!hit) return undefined;
-  const ttl = hit.coords ? HIT_TTL_MS : MOTOBOY_GEOCODE_MISS_TTL_MS;
+  const ttl = hit.ttlMs ?? (hit.coords ? HIT_TTL_MS : MOTOBOY_GEOCODE_MISS_TTL_MS);
   if (clock() - hit.at > ttl) {
     store.delete(key);
     return undefined;
@@ -324,8 +328,7 @@ async function requestJson(
   if (budget?.aborted) {
     return { ok: false, status: 0, data: null, elapsedMs: 0, timeout: true };
   }
-  const run = lane === "fallback" ? runFallbackFetch : runCepFetch;
-  const ran = await run(async (): Promise<HttpResult> => {
+  const task = async (): Promise<HttpResult> => {
   try {
     const res = await fetch(url, {
       signal: budget
@@ -360,7 +363,10 @@ async function requestJson(
       error: timeout ? undefined : errorText(err),
     };
   }
-  });
+  };
+  const ran = lane === "fallback"
+    ? await runFallbackFetch(task, url)
+    : await runCepFetch(task, url);
   if (ran === "busy") {
     return { ok: false, status: 0, data: null, elapsedMs: Date.now() - started, timeout: false, error: "ocupado" };
   }
@@ -778,13 +784,22 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
   return { coords: chosen.coords, transient: false };
 }
 
+function confirmedNeighborhood(viaBairro: string, neighborhood: NominatimHit | null): NominatimHit | null {
+  if (!neighborhood || !viaBairro) return null;
+  return neighborhoodMatches(viaBairro, neighborhood) ? neighborhood : null;
+}
+
 function pickNominatimHit(viaBairro: string, street: NominatimHit | null, neighborhood: NominatimHit | null): NominatimHit | null {
-  if (!street) return neighborhood;
-  if (!neighborhood || !viaBairro) return street;
-  const streetNamed = Boolean(normalizePlace(street.neighborhood ?? ""));
-  if (!streetNamed || neighborhoodMatches(viaBairro, street)) return street;
-  if (neighborhoodMatches(viaBairro, neighborhood)) return neighborhood;
-  return street;
+  const confirmed = confirmedNeighborhood(viaBairro, neighborhood);
+  if (!street) return confirmed;
+  const streetArea = normalizePlace(street.neighborhood ?? "");
+  const expected = normalizePlace(viaBairro);
+  if (streetArea && expected && streetArea === expected) return street;
+  if (streetArea && expected && streetArea !== expected) return confirmed;
+  if (!confirmed) return null;
+  const distance = haversineKm(street.coords.lat, street.coords.lng, confirmed.coords.lat, confirmed.coords.lng);
+  if (distance <= MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return street;
+  return null;
 }
 
 /**
@@ -852,5 +867,9 @@ async function resolveOriginCep(cepRaw: string): Promise<GeoCoordinates | null> 
     trimOldestEntries(originCache);
     return originConstant(cep);
   }
+  const fresh = cacheGetFrom(originCache, cep);
+  if (fresh) return fresh;
+  originCache.set(cep, { coords: null, at: clock(), ttlMs: MOTOBOY_ORIGIN_TRANSIENT_TTL_MS });
+  trimOldestEntries(originCache);
   return originConstant(cep);
 }

@@ -6,15 +6,23 @@ import type { GeoCoordinates } from "./motoboy-geocode";
 
 const HIT_TTL_MS = 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 60 * 60 * 1000;
+/** 429 e 5xx da rota não ficam uma hora. */
+export const MOTOBOY_ROUTE_TRANSIENT_TTL_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
 const DEFAULT_OSRM_URL = "https://router.project-osrm.org";
 
-type CacheEntry = { km: number | null; at: number };
+type CacheEntry = { km: number | null; at: number; ttlMs?: number };
 
 const cache = new Map<string, CacheEntry>();
+let routeClock: () => number = () => Date.now();
+
+export function setMotoboyRouteClockForTests(clock: (() => number) | null): void {
+  routeClock = clock ?? (() => Date.now());
+}
 
 export function resetMotoboyRouteCacheForTests(): void {
   cache.clear();
+  routeClock = () => Date.now();
 }
 
 function roundCoord(n: number): string {
@@ -28,8 +36,8 @@ function cacheKey(origin: GeoCoordinates, dest: GeoCoordinates): string {
 function cacheGet(key: string): number | null | undefined {
   const hit = cache.get(key);
   if (!hit) return undefined;
-  const ttl = hit.km != null ? HIT_TTL_MS : MISS_TTL_MS;
-  if (Date.now() - hit.at > ttl) {
+  const ttl = hit.ttlMs ?? (hit.km != null ? HIT_TTL_MS : MISS_TTL_MS);
+  if (routeClock() - hit.at > ttl) {
     cache.delete(key);
     return undefined;
   }
@@ -91,7 +99,9 @@ function osrmBaseUrl(): string {
   return raw || DEFAULT_OSRM_URL;
 }
 
-async function fetchJson(url: string, headers: Record<string, string> = {}, budget?: AbortSignal): Promise<unknown | null> {
+type RouteFetch = { km: number | null; status: number; timeout: boolean };
+
+async function fetchJson(url: string, headers: Record<string, string> = {}, budget?: AbortSignal): Promise<RouteFetch & { data: unknown | null }> {
   try {
     const res = await fetch(url, {
       signal: budget
@@ -100,21 +110,22 @@ async function fetchJson(url: string, headers: Record<string, string> = {}, budg
       headers: { Accept: "application/json", "User-Agent": "yury-imports-motoboy/1.0", ...headers },
       redirect: "error",
     });
-    if (!res.ok) return null;
-    return await res.json() as unknown;
+    if (!res.ok) return { data: null, km: null, status: res.status, timeout: false };
+    const data = await res.json() as unknown;
+    return { data, km: null, status: res.status, timeout: false };
   } catch {
-    return null;
+    return { data: null, km: null, status: 0, timeout: true };
   }
 }
 
-async function fetchOsrmKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<number | null> {
-  const data = await fetchJson(buildOsrmRouteUrl(origin, dest, osrmBaseUrl()), {}, budget);
-  return parseOsrmRouteKm(data);
+async function fetchOsrmKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<RouteFetch> {
+  const fetched = await fetchJson(buildOsrmRouteUrl(origin, dest, osrmBaseUrl()), {}, budget);
+  return { km: parseOsrmRouteKm(fetched.data), status: fetched.status, timeout: fetched.timeout };
 }
 
-async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<number | null> {
+async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<RouteFetch> {
   const key = googleMapsApiKey();
-  if (!key) return null;
+  if (!key) return { km: null, status: 0, timeout: false };
   const params = new URLSearchParams({
     origins: `${origin.lat},${origin.lng}`,
     destinations: `${dest.lat},${dest.lng}`,
@@ -122,8 +133,8 @@ async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates, budge
     language: "pt-BR",
     key,
   });
-  const data = await fetchJson(`https://maps.googleapis.com/maps/api/distancematrix/json?${params.toString()}`, {}, budget);
-  return parseGoogleDistanceMatrixKm(data);
+  const fetched = await fetchJson(`https://maps.googleapis.com/maps/api/distancematrix/json?${params.toString()}`, {}, budget);
+  return { km: parseGoogleDistanceMatrixKm(fetched.data), status: fetched.status, timeout: fetched.timeout };
 }
 
 /** Km de trajeto de rua; null se a API de rota falhar. */
@@ -133,18 +144,23 @@ export async function roadDistanceKm(origin: GeoCoordinates, dest: GeoCoordinate
   if (cached !== undefined) return cached;
 
   const provider = resolveMotoboyRouteProvider();
-  let km: number | null = null;
+  let found: RouteFetch = { km: null, status: 0, timeout: false };
   if (budget?.aborted) return null;
   if (provider === "google") {
-    km = await fetchGoogleKm(origin, dest, budget);
-    if (km == null && !budget?.aborted) km = await fetchOsrmKm(origin, dest, budget);
+    found = await fetchGoogleKm(origin, dest, budget);
+    if (found.km == null && !budget?.aborted && !found.timeout) found = await fetchOsrmKm(origin, dest, budget);
   } else {
-    km = await fetchOsrmKm(origin, dest, budget);
+    found = await fetchOsrmKm(origin, dest, budget);
   }
 
-  if (budget?.aborted && km == null) return null;
-  cache.set(key, { km, at: Date.now() });
-  return km;
+  if ((budget?.aborted || found.timeout) && found.km == null) return null;
+  const transientHttp = found.km == null && (found.status === 429 || found.status >= 500);
+  cache.set(key, {
+    km: found.km,
+    at: routeClock(),
+    ttlMs: transientHttp ? MOTOBOY_ROUTE_TRANSIENT_TTL_MS : undefined,
+  });
+  return found.km;
 }
 
 /** Preferência: rota de rua. Fallback: linha reta (Haversine) se a API de rota falhar. */

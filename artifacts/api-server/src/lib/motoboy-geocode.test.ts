@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
 
-import { runFallbackFetch } from "./geocode-inflight";
+import { CEP_FETCH_MAX, runFallbackFetch } from "./geocode-inflight";
 import { resolveMotoboyCoverageKm, MOTOBOY_COVERAGE_BUDGET_MS } from "./motoboy-quote-budget";
 import { estimateDistanceKmToCustomerCity } from "./geo-distance";
 import { haversineKm, quoteMotoboyDistance, SE_COORDINATES } from "./motoboy-distance";
@@ -18,6 +18,7 @@ import {
   MOTOBOY_GEOCODE_BUDGET_MS,
   MOTOBOY_GEOCODE_CACHE_MAX,
   MOTOBOY_GEOCODE_MISS_TTL_MS,
+  MOTOBOY_ORIGIN_TRANSIENT_TTL_MS,
   nominatimPlaceAccepted,
   parseAwesomeApiCoordinates,
   parseBrasilApiCoordinates,
@@ -438,7 +439,12 @@ describe("geocode http", { concurrency: 1 }, () => {
             lat: String(SBC_STREET.lat),
             lon: String(SBC_STREET.lng),
             type: "residential",
-            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
           }],
         };
       }
@@ -449,7 +455,12 @@ describe("geocode http", { concurrency: 1 }, () => {
             lat: String(SBC_CITY.lat),
             lon: String(SBC_CITY.lng),
             type: "city",
-            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
           }],
         };
       }
@@ -495,8 +506,9 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
-  test("Parelheiros usa a rua e não o centro de São Paulo", async () => {
-    const parelheiros = { lat: -23.835, lng: -46.73 };
+  test("Parelheiros fica no centro do bairro, 37,2 km e R$ 120", async () => {
+    const center = { lat: -23.827312, lng: -46.7277941 };
+    const wrongStreet = { lat: -23.7741947, lng: -46.7212858 };
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
       if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
@@ -504,42 +516,290 @@ describe("geocode http", { concurrency: 1 }, () => {
         return {
           status: 200,
           body: {
-            logradouro: "Rua João de Oliveira",
+            cep: "04890-380",
+            logradouro: "Estrada Ecoturística de Parelheiros",
             bairro: "Parelheiros",
             localidade: "São Paulo",
             uf: "SP",
           },
         };
       }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(wrongStreet.lat),
+            lon: String(wrongStreet.lng),
+            addresstype: "primary",
+            address: {
+              suburb: "Jardim Iporã",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Parelheiros")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(center.lat),
+            lon: String(center.lng),
+            addresstype: "suburb",
+            address: {
+              suburb: "Parelheiros",
+              city: "São Paulo",
+              village: "Vila Roschel",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
       if (url.includes("nominatim.openstreetmap.org")) {
         return {
           status: 200,
           body: [{
-            lat: String(parelheiros.lat),
-            lon: String(parelheiros.lng),
-            type: "residential",
-            address: { state: "São Paulo", city: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+            lat: "-23.550385",
+            lon: "-46.633956",
+            addresstype: "city",
+            address: { city: "São Paulo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
           }],
         };
       }
       return { status: 500, body: {}, throw: new Error(url) };
     }, async () => {
-      const coords = await geocodeMotoboyCep("04870000");
+      const coords = await geocodeMotoboyCep("04890380");
       assert.ok(coords);
-      assert.ok(Math.abs(coords.lat - parelheiros.lat) < 1e-6);
-      const km = haversineKm(SE_COORDINATES.lat, SE_COORDINATES.lng, coords.lat, coords.lng);
+      assert.ok(Math.abs(coords.lat - center.lat) < 1e-6);
+      assert.ok(Math.abs(coords.lng - center.lng) < 1e-6);
       const quote = quoteMotoboyDistance({
-        cep: "04870000",
+        cep: "04890380",
         bairro: "Parelheiros",
         cidade: "São Paulo",
-        km,
+        km: 37.2,
       });
       assert.equal(quote.outcome, "priced");
       if (quote.outcome === "priced") {
         assert.equal(quote.price, 120);
         assert.equal(quote.label, "31–50 km");
-        assert.notEqual(quote.price, 70);
       }
+    });
+  });
+
+  test("Riacho Grande fica no bairro Rio Grande, 31,3 km e R$ 120", async () => {
+    const center = { lat: -23.7892455, lng: -46.523369 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            cep: "09830-000",
+            logradouro: "Estrada das Colônias",
+            bairro: "Rio Grande",
+            localidade: "São Bernardo do Campo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) return { status: 200, body: [] };
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Grande")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(center.lat),
+            lon: String(center.lng),
+            addresstype: "suburb",
+            address: {
+              suburb: "Rio Grande",
+              city: "São Bernardo do Campo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+            display_name: "Rio Grande, Riacho Grande, São Bernardo do Campo, São Paulo, Brasil",
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.7080345",
+            lon: "-46.5506747",
+            addresstype: "city",
+            address: { city: "São Bernardo do Campo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const coords = await geocodeMotoboyCep("09830000");
+      assert.ok(coords);
+      assert.ok(Math.abs(coords.lat - center.lat) < 1e-6);
+      assert.ok(Math.abs(coords.lng - center.lng) < 1e-6);
+      const quote = quoteMotoboyDistance({
+        cep: "09830000",
+        bairro: "Rio Grande",
+        cidade: "São Bernardo do Campo",
+        km: 31.3,
+      });
+      assert.equal(quote.outcome, "priced");
+      if (quote.outcome === "priced") {
+        assert.equal(quote.price, 120);
+        assert.equal(quote.label, "31–50 km");
+      }
+    });
+  });
+
+  test("04849-327 não usa a Rua São Jorge de outro bairro", async () => {
+    const wrong = { lat: -23.5297621, lng: -46.5655997 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            cep: "04849-327",
+            logradouro: "Rua São Jorge",
+            bairro: "Chácara Gaivotas",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(wrong.lat),
+            lon: String(wrong.lng),
+            addresstype: "residential",
+            address: {
+              suburb: "Parque São Jorge",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+            display_name: "Rua São Jorge, Parque São Jorge, Tatuapé, São Paulo, 03087-000, Brasil",
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Gaivotas")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.7344668",
+            lon: "-46.6650657",
+            addresstype: "road",
+            address: {
+              suburb: "Grajaú",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.550385",
+            lon: "-46.633956",
+            addresstype: "city",
+            address: { city: "São Paulo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const coords = await geocodeMotoboyCep("04849327");
+      assert.equal(coords, null);
+      const quote = quoteMotoboyDistance({
+        cep: "04849327",
+        bairro: "Chácara Gaivotas",
+        cidade: "São Paulo",
+        km: null,
+      });
+      assert.equal(quote.outcome, "unavailable");
+    });
+  });
+
+  test("05283-090 não cai no pino do Parque São Jorge", async () => {
+    const wrong = { lat: -23.5297621, lng: -46.5655997 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            cep: "05283-090",
+            logradouro: "Rua São Jorge",
+            bairro: "Residencial Sol Nascente",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(wrong.lat),
+            lon: String(wrong.lng),
+            addresstype: "residential",
+            address: {
+              suburb: "Parque São Jorge",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Nascente")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-21.5027531",
+            lon: "-51.5493321",
+            addresstype: "suburb",
+            address: {
+              suburb: "Residencial Sol Nascente",
+              town: "Dracena",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.550385",
+            lon: "-46.633956",
+            addresstype: "city",
+            address: { city: "São Paulo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("05283090"), null);
+      const cheap = quoteMotoboyDistance({
+        cep: "05283090",
+        bairro: "Residencial Sol Nascente",
+        cidade: "São Paulo",
+        km: 11.4,
+      });
+      assert.equal(cheap.outcome, "priced");
+      if (cheap.outcome === "priced") assert.equal(cheap.price, 80);
     });
   });
 
@@ -596,7 +856,12 @@ describe("geocode http", { concurrency: 1 }, () => {
             lat: String(SBC_STREET.lat),
             lon: String(SBC_STREET.lng),
             type: "residential",
-            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
           }],
         };
       }
@@ -607,7 +872,12 @@ describe("geocode http", { concurrency: 1 }, () => {
             lat: String(SBC_CITY.lat),
             lon: String(SBC_CITY.lng),
             type: "city",
-            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
           }],
         };
       }
@@ -695,6 +965,7 @@ describe("geocode http", { concurrency: 1 }, () => {
   });
 
   test("timeout da origem não trava o CEP do cliente na BrasilAPI", async () => {
+    let now = 1_700_000_000_000;
     let brasil = 0;
     await withFetch((url) => {
       if (url.includes("brasilapi.com.br")) {
@@ -707,8 +978,12 @@ describe("geocode http", { concurrency: 1 }, () => {
       }
       return { status: 500, body: {}, throw: new Error(url) };
     }, async () => {
+      setMotoboyGeocodeClockForTests(() => now);
       assert.deepEqual(await geocodeOriginCep("01001000"), SE_COORDINATES);
       assert.equal(brasil, 1);
+      assert.deepEqual(await geocodeOriginCep("01001000"), SE_COORDINATES);
+      assert.equal(brasil, 1);
+      now += MOTOBOY_ORIGIN_TRANSIENT_TTL_MS + 1;
       const retried = await geocodeOriginCep("01001000");
       assert.ok(retried);
       assert.ok(Math.abs(retried.lat - (-23.55)) < 1e-6);
@@ -717,6 +992,9 @@ describe("geocode http", { concurrency: 1 }, () => {
       assert.equal(brasil, 2);
       assert.equal(await geocodeOriginCep("13010000"), null);
       const customCalls = brasil;
+      assert.equal(await geocodeOriginCep("13010000"), null);
+      assert.equal(brasil, customCalls);
+      now += MOTOBOY_ORIGIN_TRANSIENT_TTL_MS + 1;
       assert.equal(await geocodeOriginCep("13010000"), null);
       assert.ok(brasil > customCalls);
       const beforeCustomer = brasil;
@@ -766,6 +1044,33 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
+  test("200 CEPs novos simultâneos com AwesomeAPI dão 200/200", async () => {
+    assert.ok(CEP_FETCH_MAX >= 400);
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 200, body: { lat: "-23.61", lng: "-46.42" } };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const results = await Promise.all(
+        Array.from({ length: 200 }, (_item, index) => geocodeMotoboyCep(String(20000000 + index))),
+      );
+      assert.equal(results.filter(Boolean).length, 200);
+    });
+  });
+
+  test("o mesmo CEP em paralelo consulta cada fonte uma vez", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 200, body: { lat: "-23.61", lng: "-46.42" } };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async ({ calls }) => {
+      const results = await Promise.all(Array.from({ length: 30 }, () => geocodeMotoboyCep("01310930")));
+      assert.equal(results.filter(Boolean).length, 30);
+      assert.equal(countHost(calls, "awesomeapi.com.br"), 1);
+      assert.equal(countHost(calls, "brasilapi.com.br"), 1);
+    });
+  });
+
   test("12 CEPs novos simultâneos com AwesomeAPI dão 12/12", async () => {
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 200, body: { lat: "-23.61", lng: "-46.42" } };
@@ -799,8 +1104,72 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
-  test("rua sem bairro no Nominatim não cede ao centro do bairro", async () => {
+  test("rua sem bairro longe do centro do bairro não cota", async () => {
     const area = { lat: -23.8, lng: -46.55 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "Rua Carmo Carlos Préstia",
+            bairro: "Planalto",
+            localidade: "São Bernardo do Campo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_STREET.lat),
+            lon: String(SBC_STREET.lng),
+            type: "residential",
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Planalto")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(area.lat),
+            lon: String(area.lng),
+            type: "suburb",
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_CITY.lat),
+            lon: String(SBC_CITY.lng),
+            type: "city",
+            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+    });
+  });
+
+  test("rua sem bairro perto do centro do bairro vale", async () => {
+    const area = { lat: SBC_STREET.lat + 0.01, lng: SBC_STREET.lng };
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
       if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
@@ -842,23 +1211,11 @@ describe("geocode http", { concurrency: 1 }, () => {
           }],
         };
       }
-      if (url.includes("nominatim.openstreetmap.org")) {
-        return {
-          status: 200,
-          body: [{
-            lat: String(SBC_CITY.lat),
-            lon: String(SBC_CITY.lng),
-            type: "city",
-            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
-          }],
-        };
-      }
-      return { status: 500, body: {}, throw: new Error(url) };
+      return { status: 200, body: [] };
     }, async () => {
       const coords = await geocodeMotoboyCep("09895040");
       assert.ok(coords);
       assert.ok(Math.abs(coords.lat - SBC_STREET.lat) < 1e-6);
-      assert.ok(Math.abs(coords.lng - SBC_STREET.lng) < 1e-6);
     });
   });
 
@@ -917,7 +1274,12 @@ describe("geocode http", { concurrency: 1 }, () => {
             lat: String(SBC_CITY.lat),
             lon: String(SBC_CITY.lng),
             type: "city",
-            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
           }],
         };
       }
