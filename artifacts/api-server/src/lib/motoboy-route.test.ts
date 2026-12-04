@@ -92,6 +92,40 @@ test("resolveMotoboyDistanceKm usa rota e não Haversine quando OSRM responde", 
   }
 });
 
+test("prazo abortado não grava a falha da rota", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  const controller = new AbortController();
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      controller.abort();
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    }
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.5503898, lng: -46.633081 };
+  const dest = { lat: -23.11694, lng: -46.55028 };
+  try {
+    const first = await resolveMotoboyDistanceKm(origin, dest, controller.signal);
+    assert.ok(first > 45 && first < 55, `esperava Haversine nesta consulta, veio ${first}`);
+    const second = await resolveMotoboyDistanceKm(origin, dest);
+    assert.equal(second, 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
 test("resolveMotoboyDistanceKm cai no Haversine se a rota falhar", async () => {
   resetMotoboyRouteCacheForTests();
   const prev = process.env.MOTOBOY_ROUTE_PROVIDER;

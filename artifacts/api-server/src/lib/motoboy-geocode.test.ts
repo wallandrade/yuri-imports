@@ -799,6 +799,137 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
+  test("rua sem bairro no Nominatim não cede ao centro do bairro", async () => {
+    const area = { lat: -23.8, lng: -46.55 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "Rua Carmo Carlos Préstia",
+            bairro: "Planalto",
+            localidade: "São Bernardo do Campo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_STREET.lat),
+            lon: String(SBC_STREET.lng),
+            type: "residential",
+            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Planalto")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(area.lat),
+            lon: String(area.lng),
+            type: "suburb",
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_CITY.lat),
+            lon: String(SBC_CITY.lng),
+            type: "city",
+            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const coords = await geocodeMotoboyCep("09895040");
+      assert.ok(coords);
+      assert.ok(Math.abs(coords.lat - SBC_STREET.lat) < 1e-6);
+      assert.ok(Math.abs(coords.lng - SBC_STREET.lng) < 1e-6);
+    });
+  });
+
+  test("rua com outro bairro cede ao bairro do ViaCEP", async () => {
+    const area = { lat: -23.8, lng: -46.55 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "Rua do Outro Lado",
+            bairro: "Planalto",
+            localidade: "São Bernardo do Campo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_STREET.lat),
+            lon: String(SBC_STREET.lng),
+            type: "residential",
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Centro",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Planalto")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(area.lat),
+            lon: String(area.lng),
+            type: "suburb",
+            address: {
+              state: "São Paulo",
+              city: "São Bernardo do Campo",
+              suburb: "Planalto",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(SBC_CITY.lat),
+            lon: String(SBC_CITY.lng),
+            type: "city",
+            address: { state: "São Paulo", city: "São Bernardo do Campo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const coords = await geocodeMotoboyCep("09895040");
+      assert.ok(coords);
+      assert.ok(Math.abs(coords.lat - area.lat) < 1e-6);
+      assert.ok(Math.abs(coords.lng - area.lng) < 1e-6);
+    });
+  });
+
   test("vilarejo a 300 km de São Paulo é recusado", async () => {
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };

@@ -779,13 +779,12 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
 }
 
 function pickNominatimHit(viaBairro: string, street: NominatimHit | null, neighborhood: NominatimHit | null): NominatimHit | null {
-  if (street && neighborhood && viaBairro) {
-    const streetMatch = neighborhoodMatches(viaBairro, street);
-    const areaMatch = neighborhoodMatches(viaBairro, neighborhood);
-    if (areaMatch && !streetMatch) return neighborhood;
-    if (streetMatch && !areaMatch) return street;
-  }
-  return street ?? neighborhood;
+  if (!street) return neighborhood;
+  if (!neighborhood || !viaBairro) return street;
+  const streetNamed = Boolean(normalizePlace(street.neighborhood ?? ""));
+  if (!streetNamed || neighborhoodMatches(viaBairro, street)) return street;
+  if (neighborhoodMatches(viaBairro, neighborhood)) return neighborhood;
+  return street;
 }
 
 /**

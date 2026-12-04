@@ -137,11 +137,12 @@ export async function roadDistanceKm(origin: GeoCoordinates, dest: GeoCoordinate
   if (budget?.aborted) return null;
   if (provider === "google") {
     km = await fetchGoogleKm(origin, dest, budget);
-    if (km == null) km = await fetchOsrmKm(origin, dest, budget);
+    if (km == null && !budget?.aborted) km = await fetchOsrmKm(origin, dest, budget);
   } else {
     km = await fetchOsrmKm(origin, dest, budget);
   }
 
+  if (budget?.aborted && km == null) return null;
   cache.set(key, { km, at: Date.now() });
   return km;
 }
