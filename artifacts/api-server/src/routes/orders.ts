@@ -102,7 +102,7 @@ import {
 import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-logic";
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
-import { creditOrderEditSurplus } from "../lib/order-edit-surplus";
+import { saveOrderEditAtomically } from "../lib/order-edit-surplus";
 import {
   extraQuantityForItem,
   extraQuantityVsParent,
@@ -111,9 +111,9 @@ import {
   qtyByProductId,
 } from "../lib/reshipment-profit";
 import {
-  nextStatusAfterOrderEdit,
+  isCancelledOrderStatus,
+  resolveEditDiscountAmount,
   roundOrderMoney,
-  shouldFillMissingPaidAmount,
 } from "../lib/order-edit-surplus-policy";
 import {
   debitStoreCreditForOrder,
@@ -2533,13 +2533,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     // Read current order to decide if status should change
     const current = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!current[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
-
-    const currentTotal   = Number(current[0].total);
-    const currentStatus  = current[0].status;
-    const paidAmount     = current[0].paidAmount ? Number(current[0].paidAmount) : null;
-    const storeCreditFromEdit = roundOrderMoney(current[0].storeCreditFromEdit);
-    const storeCreditWithheldFromEdit = roundOrderMoney(current[0].storeCreditWithheldFromEdit);
-    const isPaid         = currentStatus === "paid" || currentStatus === "completed";
+    if (isCancelledOrderStatus(current[0].status)) {
+      res.status(409).json({ error: "ORDER_CANCELLED", message: "Pedido cancelado não pode ser editado." });
+      return;
+    }
 
     // Fetch catalog products to resolve prices with bulk-discount tiers.
     // Ids atuais entram para a foto do item que saiu na edição.
@@ -2627,9 +2624,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       return sum + lineNetAmount(product.price, billedQty, product.lineDiscount);
     }, 0);
     const computedShippingCost = Math.max(0, Number(current[0].shippingCost) || 0);
-    const computedDiscountAmount = discountAmount !== undefined
-      ? Math.max(0, Number(discountAmount) || 0)
-      : Math.max(0, Number(current[0].discountAmount) || 0);
     const insuranceConfig = await getCheckoutInsuranceConfig();
     const storedPlan = parseInsurancePlan(current[0].insurancePlan, Boolean(current[0].includeInsurance));
     const computedInsurance = resolveCheckoutInsurance({
@@ -2655,22 +2649,17 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       keepPercent: insuranceConfig.keepPercent,
       cashbackEnabled: insuranceConfig.cashbackEnabled || existingCashback > 0,
     });
-    const total = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - computedDiscountAmount);
-
-    let recordedPaidAmount = paidAmount;
-    if (shouldFillMissingPaidAmount({ paidAmount: recordedPaidAmount, isPaidStatus: isPaid })) {
-      recordedPaidAmount = currentTotal;
-    }
-
-    const newStatus = nextStatusAfterOrderEdit({
-      currentStatus,
-      newTotal: total,
-      paidAmount: recordedPaidAmount,
-      storeCreditFromEdit,
-      storeCreditWithheldFromEdit,
-      isPaidStatus: isPaid,
-      previousTotal: currentTotal,
+    const chargeBase = computedSubtotal + computedShippingCost + computedInsuranceAmount;
+    const discountDecision = resolveEditDiscountAmount({
+      raw: discountAmount,
+      provided: discountAmount !== undefined,
+      existingAmount: current[0].discountAmount,
+      chargeBase,
     });
+    if (!discountDecision.ok) {
+      res.status(400).json({ error: "INVALID_DISCOUNT", message: discountDecision.message });
+      return;
+    }
 
     const nextAddressCep = address?.cep !== undefined ? String(address.cep || "").trim() || null : undefined;
     const nextAddressStreet = address?.street !== undefined ? String(address.street || "").trim() || null : undefined;
@@ -2723,10 +2712,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       insuranceAmount: String(computedInsuranceAmount),
       insuranceKeepAmount: String(insuranceSnapshot.keepAmount),
       insuranceCashbackAmount: String(insuranceSnapshot.cashbackAmount),
-      discountAmount: String(computedDiscountAmount),
-      total: String(total),
-      status: newStatus,
-      updatedAt: new Date(),
     };
     if (convertedShippingType) updates.shippingType = convertedShippingType;
 
@@ -2740,13 +2725,33 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     if (typeof nextClientPhone === "string") updates.clientPhone = nextClientPhone;
     if (typeof nextClientEmail === "string") updates.clientEmail = nextClientEmail;
     if (typeof nextClientDocument === "string") updates.clientDocument = nextClientDocument;
-    if (recordedPaidAmount != null && recordedPaidAmount > 0 && paidAmount == null) {
-      updates.paidAmount = String(recordedPaidAmount);
+
+    const saved = await saveOrderEditAtomically({
+      orderId: id,
+      where: buildAdminOrderWhere(id, adminScope),
+      patch: updates,
+      chargeBase,
+      nextDiscountAmount: discountDecision.keptExisting ? null : discountDecision.amount,
+      skipWallet: skipWalletCredit === true,
+      clientEmail: nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail,
+      clientDocument: nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument,
+    });
+    if (!saved.found) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+    if (saved.skipped === "cancelled") {
+      res.status(409).json({ error: "ORDER_CANCELLED", message: "Pedido cancelado não pode ser editado." });
+      return;
     }
 
-    await db.update(ordersTable)
-      .set(updates)
-      .where(buildAdminOrderWhere(id, adminScope));
+    const newStatus = saved.newStatus;
+    const isPaid = saved.previousStatus === "paid" || saved.previousStatus === "completed";
+    const currentTotal = saved.previousTotal;
+    const walletCredit = {
+      credited: saved.credited,
+      withheld: saved.withheld,
+      skipped: saved.skipped,
+      balance: saved.balance,
+      userId: saved.userId,
+    };
 
     if (!isPaid && (newStatus === "paid" || newStatus === "completed")) {
       await scheduleFilmagemPaidNotice(id);
@@ -2767,41 +2772,23 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       }
     }
 
-    let walletCredit: Awaited<ReturnType<typeof creditOrderEditSurplus>> = {
-      credited: 0,
-      skipped: null,
-      balance: null,
-      userId: null,
-    };
-    try {
-      walletCredit = await creditOrderEditSurplus({
-        id,
-        userId: current[0].userId,
-        clientEmail: nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail,
-        clientDocument: nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument,
-        total,
-        paidAmount: recordedPaidAmount,
-        storeCreditFromEdit,
-        storeCreditWithheldFromEdit,
-        skipWallet: skipWalletCredit === true,
-        status: newStatus,
-      });
-    } catch (err) {
-      console.warn("[edit-order] wallet credit failed", id, err);
-      walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
-    }
-
     const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!updated[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
 
     broadcastNotification({ type: "order_updated", data: { id } });
-    const walletNote = walletCredit.credited > 0
-      ? ` · carteira +${walletCredit.credited.toFixed(2)}`
+    const walletNote = walletCredit.credited > 0.01
+      ? ` · carteira +${walletCredit.credited.toFixed(2)}${walletCredit.withheld > 0.01 ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)}` : ""}`
       : walletCredit.skipped === "no_account"
-        ? " · reducao sem conta (carteira nao creditada)"
-        : walletCredit.skipped === "admin_skipped"
-          ? " · reducao sem carteira"
-          : "";
+        ? (walletCredit.withheld > 0.01
+          ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)} · reducao de itens sem conta`
+          : " · reducao sem conta (carteira nao creditada)")
+        : walletCredit.skipped === "discount_withheld"
+          ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)}`
+          : walletCredit.skipped === "admin_skipped"
+            ? " · reducao sem carteira"
+            : walletCredit.withheld > 0.01
+            ? ` · desconto ficou na loja ${walletCredit.withheld.toFixed(2)}`
+            : "";
     const catalogImageById = new Map(
       Array.from(editProductRows.entries()).map(([productId, row]) => [productId, snapshotProductImage(row.image)] as const),
     );
@@ -3139,6 +3126,7 @@ function mapOrder(o: typeof ordersTable.$inferSelect) {
     storeCreditUsed:     o.storeCreditUsed ? Number(o.storeCreditUsed) : null,
     storeCreditFromEdit: o.storeCreditFromEdit ? Number(o.storeCreditFromEdit) : 0,
     storeCreditWithheldFromEdit: o.storeCreditWithheldFromEdit ? Number(o.storeCreditWithheldFromEdit) : 0,
+    editDiscountGranted: o.editDiscountGranted ? Number(o.editDiscountGranted) : 0,
     total:               Number(o.total),
     status:              o.status,
     paymentMethod:       o.paymentMethod || "pix",

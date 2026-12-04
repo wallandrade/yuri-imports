@@ -52,8 +52,8 @@ export async function claimGuestOrdersForCustomer(input: {
   for (const order of owned) {
     try {
       await creditOrderEditSurplus(order);
-    } catch (err) {
-      console.warn("[claim-guest-orders] order edit surplus failed", order.id, err);
+    } catch {
+      console.warn("[claim-guest-orders] order edit surplus failed", order.id);
     }
     if (!isOrderDeliveredForInsuranceCashback(order)) continue;
     try {

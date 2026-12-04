@@ -1,6 +1,6 @@
 # Arquitetura — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-12-04
 
 Stack, pastas e deploy **como existem no código**. Precedência: código > memória > tipagens.
 
@@ -8,6 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-04 | Coluna `orders.edit_discount_granted` (+ runtime) | Desconto de edição ainda vigente. NULL = 0. O ALTER do boot trata coluna duplicada (1060) como sucesso e segue o sync. A leitura do pedido só funciona depois do ALTER | Webhooks de PIX não gravam a coluna. `paidAmount` continua o PIX |
 | 2026-11-28 | Comprovante da pré-confirmação no R2, sem coluna nova | `GET /api/admin/orders/:id/payment-preconfirm/proof`. O objeto fica em `uploads/payment-proofs/` de `clayton-assets`, cifrado. A referência continua em `order_payment_preconfirms.proof_url` | `orders.status` igual. Sem `tenant_id`. A URL pública das fotos de produto igual |
 | 2026-11-28 | O `/api` da Vercel leva um segredo de borda | Os dois `vercel.json` mandam `/api` para a DigitalOcean na mesma rota que apaga e grava `x-storefront-proxy-secret`. O fallback da página continua no rewrite | Sem mudança de domínio. O DNS da loja segue na Cloudflare só como nameserver; o `www` aponta para a Vercel |
 | 2026-11-28 | Senha do site com liberação por data | `lib/site-release.ts` decide `GET /api/is-protected`. Chaves `site_release_*` em `site_settings`, fora de `PUBLIC_KEYS`. Sem ALTER | Pedido, PIX e a senha de baixa iguais. Sem `tenant_id` |
