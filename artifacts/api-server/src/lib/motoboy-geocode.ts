@@ -1,7 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { combineAbortSignals } from "./abort-signals";
-import { resetGeocodeInflightForTests, runCepFetch, runFallbackFetch } from "./geocode-inflight";
+import {
+  releaseCepFetch,
+  releaseFallbackFetch,
+  resetGeocodeInflightForTests,
+  runCepFetch,
+  runFallbackFetch,
+} from "./geocode-inflight";
 import { DEFAULT_MOTOBOY_ORIGIN_CEP, haversineKm, normalizeCep, SE_COORDINATES, stripAccents } from "./motoboy-distance";
 import { NOMINATIM_SKIP, paceNominatim, resetNominatimPaceForTests } from "./nominatim-pace";
 
@@ -24,6 +30,8 @@ type NominatimHit = {
   stateName: string | null;
   municipality: string | null;
   neighborhood: string | null;
+  names: string[];
+  zone: string | null;
   kind: string | null;
 };
 
@@ -38,7 +46,7 @@ type HttpResult = {
 
 const cache = new Map<string, CacheEntry>();
 const destinationCache = new Map<string, CacheEntry>();
-const nominatimCache = new Map<string, { hit: NominatimHit | null; at: number }>();
+const nominatimCache = new Map<string, { hit: NominatimHit | null; hits: NominatimHit[]; at: number }>();
 /** Falha da origem não entra no cache da BrasilAPI usado pelo CEP do cliente. */
 const originCache = new Map<string, CacheEntry>();
 
@@ -184,6 +192,7 @@ export function resetMotoboyGeocodeCacheForTests(): void {
   clock = () => Date.now();
   resetNominatimPaceForTests();
   resetGeocodeInflightForTests();
+  sharedFetches.clear();
   budgetMs = MOTOBOY_GEOCODE_BUDGET_MS;
 }
 
@@ -317,6 +326,52 @@ function httpStatus(res: { ok: boolean; status?: number }): number {
   return typeof res.status === "number" && res.status > 0 ? res.status : (res.ok ? 200 : 0);
 }
 
+type SharedFetch = { controller: AbortController; waiters: number; done: boolean };
+const sharedFetches = new Map<string, SharedFetch>();
+
+function joinSharedFetch(url: string): SharedFetch {
+  const current = sharedFetches.get(url);
+  if (current && !current.done) {
+    current.waiters += 1;
+    return current;
+  }
+  const created: SharedFetch = { controller: new AbortController(), waiters: 1, done: false };
+  sharedFetches.set(url, created);
+  return created;
+}
+
+function leaveSharedFetch(url: string, entry: SharedFetch, lane: "cep" | "fallback"): void {
+  entry.waiters -= 1;
+  if (entry.waiters > 0 || entry.done) return;
+  entry.done = true;
+  sharedFetches.delete(url);
+  if (lane === "fallback") releaseFallbackFetch(url);
+  else releaseCepFetch(url);
+  entry.controller.abort();
+}
+
+async function waitForCaller<T>(work: Promise<T>, budget?: AbortSignal): Promise<T | "aborted"> {
+  if (!budget) return work;
+  if (budget.aborted) return "aborted";
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      budget.removeEventListener("abort", onAbort);
+      resolve("aborted");
+    };
+    budget.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        budget.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        budget.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function requestJson(
   url: string,
   timeoutMs: number,
@@ -328,12 +383,11 @@ async function requestJson(
   if (budget?.aborted) {
     return { ok: false, status: 0, data: null, elapsedMs: 0, timeout: true };
   }
+  const shared = joinSharedFetch(url);
   const task = async (): Promise<HttpResult> => {
   try {
     const res = await fetch(url, {
-      signal: budget
-        ? combineAbortSignals([AbortSignal.timeout(timeoutMs), budget])
-        : AbortSignal.timeout(timeoutMs),
+      signal: combineAbortSignals([AbortSignal.timeout(timeoutMs), shared.controller.signal]),
       headers,
       redirect: "error",
     });
@@ -362,11 +416,22 @@ async function requestJson(
       timeout,
       error: timeout ? undefined : errorText(err),
     };
+  } finally {
+    shared.done = true;
   }
   };
-  const ran = lane === "fallback"
-    ? await runFallbackFetch(task, url)
-    : await runCepFetch(task, url);
+  const work = lane === "fallback" ? runFallbackFetch(task, url) : runCepFetch(task, url);
+  work.then(() => {
+    shared.done = true;
+  }, () => {
+    shared.done = true;
+  });
+  const ran = await waitForCaller(work, budget);
+  if (ran === "aborted") leaveSharedFetch(url, shared, lane);
+  else shared.waiters = Math.max(0, shared.waiters - 1);
+  if (ran === "aborted") {
+    return { ok: false, status: 0, data: null, elapsedMs: Date.now() - started, timeout: true };
+  }
   if (ran === "busy") {
     return { ok: false, status: 0, data: null, elapsedMs: Date.now() - started, timeout: false, error: "ocupado" };
   }
@@ -576,18 +641,31 @@ function parseNominatimHit(data: unknown): NominatimHit | null {
   const municipality = ["city", "town", "municipality", "village"]
     .map((key) => address[key])
     .find((value) => value != null && String(value).trim());
-  const neighborhood = ["suburb", "neighbourhood", "quarter", "city_district"]
+  const names = ["suburb", "neighbourhood", "quarter", "city_district"]
     .map((key) => address[key])
-    .find((value) => value != null && String(value).trim());
+    .filter((value) => value != null && String(value).trim())
+    .map((value) => String(value).trim());
+  const zoneValue = address.district ?? address.city_district;
+  const zone = zoneValue != null && String(zoneValue).trim() ? String(zoneValue).trim() : null;
   const kind = String(obj.addresstype || obj.type || "").trim() || null;
   return {
     coords,
     stateCode,
     stateName,
     municipality: municipality == null ? null : String(municipality).trim(),
-    neighborhood: neighborhood == null ? null : String(neighborhood).trim(),
+    neighborhood: names[0] ?? null,
+    names,
+    zone,
     kind,
   };
+}
+
+function parseNominatimHits(data: unknown): NominatimHit[] {
+  if (!Array.isArray(data)) return [];
+  return data.flatMap((row) => {
+    const hit = parseNominatimHit([row]);
+    return hit ? [hit] : [];
+  });
 }
 
 function nominatimStreetUrl(street: string, city: string, uf: string): string {
@@ -604,11 +682,11 @@ function nominatimStreetUrl(street: string, city: string, uf: string): string {
   return `${NOMINATIM_SEARCH}?${params.toString()}`;
 }
 
-function nominatimQueryUrl(query: string): string {
+function nominatimQueryUrl(query: string, limit = 1): string {
   const params = new URLSearchParams({
     format: "jsonv2",
     addressdetails: "1",
-    limit: "1",
+    limit: String(limit),
     countrycodes: "br",
     q: query,
   });
@@ -619,23 +697,29 @@ function nominatimTtl(hit: NominatimHit | null): number {
   return hit ? HIT_TTL_MS : MOTOBOY_NOMINATIM_EMPTY_TTL_MS;
 }
 
-function readNominatimCache(url: string): { hit: NominatimHit | null; transient: false; elapsedMs: number; status: number } | undefined {
+function readNominatimCache(url: string): { hit: NominatimHit | null; hits: NominatimHit[]; transient: false; elapsedMs: number; status: number } | undefined {
   const cached = nominatimCache.get(url);
   if (!cached || clock() - cached.at > nominatimTtl(cached.hit)) {
     if (cached) nominatimCache.delete(url);
     return undefined;
   }
-  return { hit: cached.hit, transient: false, elapsedMs: 0, status: 200 };
+  return { hit: cached.hit, hits: cached.hits, transient: false, elapsedMs: 0, status: 200 };
 }
 
 async function lookupNominatim(
   url: string,
   cep: string,
   consulta: string,
-): Promise<{ hit: NominatimHit | null; transient: boolean; elapsedMs: number; status: number }> {
+): Promise<{ hit: NominatimHit | null; hits: NominatimHit[]; transient: boolean; elapsedMs: number; status: number }> {
   const ready = readNominatimCache(url);
   if (ready) return ready;
-  const paced = await paceNominatim(async () => {
+  const paced = await paceNominatim(async (): Promise<{
+    hit: NominatimHit | null;
+    hits: NominatimHit[];
+    transient: boolean;
+    elapsedMs: number;
+    status: number;
+  }> => {
     const http = await requestJson(url, NOMINATIM_TIMEOUT_MS, {
       Accept: "application/json",
       "Accept-Language": "pt-BR",
@@ -651,7 +735,7 @@ async function lookupNominatim(
         error: http.error || (http.status === 429 ? "http_429" : http.status >= 500 ? "http_5xx" : undefined),
         elapsedMs: http.elapsedMs,
       });
-      return { hit: null, transient: true, elapsedMs: http.elapsedMs, status: http.status };
+      return { hit: null, hits: [], transient: true, elapsedMs: http.elapsedMs, status: http.status };
     }
     if (!http.ok) {
       logMotoboyGeocode({
@@ -662,10 +746,11 @@ async function lookupNominatim(
         error: messageOf(http.data) || "http_erro",
         elapsedMs: http.elapsedMs,
       });
-      return { hit: null, transient: false, elapsedMs: http.elapsedMs, status: http.status };
+      return { hit: null, hits: [], transient: false, elapsedMs: http.elapsedMs, status: http.status };
     }
-    const hit = parseNominatimHit(http.data);
-    nominatimCache.set(url, { hit, at: clock() });
+    const hits = parseNominatimHits(http.data);
+    const hit = hits[0] ?? null;
+    nominatimCache.set(url, { hit, hits, at: clock() });
     trimOldestEntries(nominatimCache);
     if (!hit) {
       logMotoboyGeocode({
@@ -677,7 +762,7 @@ async function lookupNominatim(
         elapsedMs: http.elapsedMs,
       });
     }
-    return { hit, transient: false, elapsedMs: http.elapsedMs, status: http.status };
+    return { hit, hits, transient: false, elapsedMs: http.elapsedMs, status: http.status };
   }, readNominatimCache.bind(null, url));
   if (paced === NOMINATIM_SKIP) {
     logMotoboyGeocode({
@@ -687,7 +772,7 @@ async function lookupNominatim(
       error: "fila",
       elapsedMs: 0,
     });
-    return { hit: null, transient: true, elapsedMs: 0, status: 0 };
+    return { hit: null, hits: [], transient: true, elapsedMs: 0, status: 0 };
   }
   return paced;
 }
@@ -730,8 +815,19 @@ function refusalReason(
 
 function neighborhoodMatches(viaBairro: string, hit: NominatimHit): boolean {
   const expected = normalizePlace(viaBairro);
-  const found = normalizePlace(hit.neighborhood ?? "");
-  return Boolean(expected && found && expected === found);
+  if (!expected) return false;
+  const names = hit.names.length > 0 ? hit.names : (hit.neighborhood ? [hit.neighborhood] : []);
+  return names.some((name) => normalizePlace(name) === expected);
+}
+
+function placesSpreadKm(points: GeoCoordinates[]): number {
+  let max = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    for (let j = i + 1; j < points.length; j += 1) {
+      max = Math.max(max, haversineKm(points[i].lat, points[i].lng, points[j].lat, points[j].lng));
+    }
+  }
+  return max;
 }
 
 async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
@@ -769,10 +865,23 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
   };
 
   const street = logradouro ? await tryPlace("rua", nominatimStreetUrl(logradouro, localidade, uf)) : null;
-  const neighborhood = bairro
-    ? await tryPlace("bairro", nominatimQueryUrl(`${bairro}, ${localidade}, ${uf}, Brasil`))
+  const area = bairro
+    ? await lookupNominatim(nominatimQueryUrl(`${bairro}, ${localidade}, ${uf}, Brasil`, 5), cep, "bairro")
     : null;
-  const chosen = pickNominatimHit(bairro, street, neighborhood);
+  if (area) transient = transient || area.transient;
+  const neighborhoods = (area?.hits ?? []).filter((hit) => {
+    const reason = refusalReason(uf, localidade, hit, center);
+    if (!reason) return true;
+    logMotoboyGeocode({
+      source: "nominatim",
+      cep,
+      detail: `consulta=bairro recusado=${reason}`,
+      status: area?.status || undefined,
+      elapsedMs: area?.elapsedMs ?? 0,
+    });
+    return false;
+  });
+  const chosen = pickNominatimHit(bairro, localidade, street, neighborhoods);
   if (!chosen) return { coords: null, transient };
   logMotoboyGeocode({
     source: "nominatim",
@@ -784,19 +893,40 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
   return { coords: chosen.coords, transient: false };
 }
 
-function confirmedNeighborhood(viaBairro: string, neighborhood: NominatimHit | null): NominatimHit | null {
-  if (!neighborhood || !viaBairro) return null;
-  return neighborhoodMatches(viaBairro, neighborhood) ? neighborhood : null;
+function confirmedNeighborhood(
+  viaBairro: string,
+  viaCity: string,
+  street: NominatimHit | null,
+  hits: NominatimHit[],
+): NominatimHit | null {
+  const named = hits.filter((hit) => {
+    const city = normalizePlace(hit.municipality ?? "");
+    return city && city === normalizePlace(viaCity) && neighborhoodMatches(viaBairro, hit);
+  });
+  if (named.length === 0) return null;
+  if (placesSpreadKm(named.map((hit) => hit.coords)) > MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return null;
+  const center = named[0];
+  const streetNear = street != null && haversineKm(
+    street.coords.lat,
+    street.coords.lng,
+    center.coords.lat,
+    center.coords.lng,
+  ) <= MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM;
+  if (street && !neighborhoodMatches(viaBairro, street) && !streetNear) return null;
+  if (streetNear || normalizePlace(center.zone ?? "")) return center;
+  return null;
 }
 
-function pickNominatimHit(viaBairro: string, street: NominatimHit | null, neighborhood: NominatimHit | null): NominatimHit | null {
-  const confirmed = confirmedNeighborhood(viaBairro, neighborhood);
-  if (!street) return confirmed;
-  const streetArea = normalizePlace(street.neighborhood ?? "");
-  const expected = normalizePlace(viaBairro);
-  if (streetArea && expected && streetArea === expected) return street;
-  if (streetArea && expected && streetArea !== expected) return confirmed;
+function pickNominatimHit(
+  viaBairro: string,
+  viaCity: string,
+  street: NominatimHit | null,
+  neighborhoods: NominatimHit[],
+): NominatimHit | null {
+  if (street && neighborhoodMatches(viaBairro, street)) return street;
+  const confirmed = confirmedNeighborhood(viaBairro, viaCity, street, neighborhoods);
   if (!confirmed) return null;
+  if (!street) return confirmed;
   const distance = haversineKm(street.coords.lat, street.coords.lng, confirmed.coords.lat, confirmed.coords.lng);
   if (distance <= MOTOBOY_NOMINATIM_BAIRRO_RADIUS_KM) return street;
   return null;

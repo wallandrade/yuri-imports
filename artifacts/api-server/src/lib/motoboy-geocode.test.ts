@@ -506,7 +506,7 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
-  test("Parelheiros fica no centro do bairro, 37,2 km e R$ 120", async () => {
+  test("Parelheiros sem segunda pista cai na faixa de CEP", async () => {
     const center = { lat: -23.827312, lng: -46.7277941 };
     const wrongStreet = { lat: -23.7741947, lng: -46.7212858 };
     await withFetch((url) => {
@@ -570,21 +570,7 @@ describe("geocode http", { concurrency: 1 }, () => {
       }
       return { status: 500, body: {}, throw: new Error(url) };
     }, async () => {
-      const coords = await geocodeMotoboyCep("04890380");
-      assert.ok(coords);
-      assert.ok(Math.abs(coords.lat - center.lat) < 1e-6);
-      assert.ok(Math.abs(coords.lng - center.lng) < 1e-6);
-      const quote = quoteMotoboyDistance({
-        cep: "04890380",
-        bairro: "Parelheiros",
-        cidade: "São Paulo",
-        km: 37.2,
-      });
-      assert.equal(quote.outcome, "priced");
-      if (quote.outcome === "priced") {
-        assert.equal(quote.price, 120);
-        assert.equal(quote.label, "31–50 km");
-      }
+      assert.equal(await geocodeMotoboyCep("04890060"), null);
     });
   });
 
@@ -615,6 +601,7 @@ describe("geocode http", { concurrency: 1 }, () => {
             addresstype: "suburb",
             address: {
               suburb: "Rio Grande",
+              district: "Riacho Grande",
               city: "São Bernardo do Campo",
               state: "São Paulo",
               "ISO3166-2-lvl4": "BR-SP",
@@ -1219,7 +1206,7 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
-  test("rua com outro bairro cede ao bairro do ViaCEP", async () => {
+  test("rua com outro bairro longe do centro não cota", async () => {
     const area = { lat: -23.8, lng: -46.55 };
     await withFetch((url) => {
       if (url.includes("awesomeapi.com.br")) return { status: 403, body: {} };
@@ -1285,10 +1272,157 @@ describe("geocode http", { concurrency: 1 }, () => {
       }
       return { status: 500, body: {}, throw: new Error(url) };
     }, async () => {
-      const coords = await geocodeMotoboyCep("09895040");
-      assert.ok(coords);
-      assert.ok(Math.abs(coords.lat - area.lat) < 1e-6);
-      assert.ok(Math.abs(coords.lng - area.lng) < 1e-6);
+      assert.equal(await geocodeMotoboyCep("09895040"), null);
+    });
+  });
+
+  test("08143-310 não usa o Jardim Miriam da zona sul", async () => {
+    const south = { lat: -23.6810039, lng: -46.6396596 };
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            cep: "08143-310",
+            logradouro: "Rua Bela Vista",
+            bairro: "Jardim Miriam",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("street=")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.8789010",
+            lon: "-46.7729970",
+            addresstype: "residential",
+            address: {
+              suburb: "Marsilac",
+              city: "São Paulo",
+              state: "São Paulo",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+            display_name: "Rua Bela Vista, Marsilac, São Paulo, 06900-971, Brasil",
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Miriam")) {
+        return {
+          status: 200,
+          body: [{
+            lat: String(south.lat),
+            lon: String(south.lng),
+            addresstype: "suburb",
+            address: {
+              suburb: "Jardim Miriam",
+              city: "São Paulo",
+              state: "São Paulo",
+              postcode: "04365-001",
+              "ISO3166-2-lvl4": "BR-SP",
+            },
+            display_name: "Jardim Miriam, Cidade Ademar, São Paulo, 04365-001, Brasil",
+          }],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.550385",
+            lon: "-46.633956",
+            addresstype: "city",
+            address: { city: "São Paulo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("08143310"), null);
+      const cheap = quoteMotoboyDistance({
+        cep: "08143310",
+        bairro: "Jardim Miriam",
+        cidade: "São Paulo",
+        km: 18.3,
+      });
+      const real = quoteMotoboyDistance({
+        cep: "08143310",
+        bairro: "Jardim Miriam",
+        cidade: "São Paulo",
+        km: 37.7,
+      });
+      assert.equal(cheap.outcome, "priced");
+      assert.equal(real.outcome, "priced");
+      if (cheap.outcome === "priced" && real.outcome === "priced") {
+        assert.equal(cheap.price, 100);
+        assert.equal(real.price, 120);
+      }
+    });
+  });
+
+  test("dois bairros de mesmo nome no município não cotam", async () => {
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      if (url.includes("viacep.com.br")) {
+        return {
+          status: 200,
+          body: {
+            logradouro: "",
+            bairro: "Jardim Miriam",
+            localidade: "São Paulo",
+            uf: "SP",
+          },
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org") && url.includes("Miriam")) {
+        return {
+          status: 200,
+          body: [
+            {
+              lat: "-23.6810039",
+              lon: "-46.6396596",
+              addresstype: "suburb",
+              address: {
+                suburb: "Jardim Miriam",
+                district: "Cidade Ademar",
+                city: "São Paulo",
+                state: "São Paulo",
+                "ISO3166-2-lvl4": "BR-SP",
+              },
+            },
+            {
+              lat: "-23.524",
+              lon: "-46.387",
+              addresstype: "suburb",
+              address: {
+                suburb: "Jardim Miriam",
+                district: "Lajeado",
+                city: "São Paulo",
+                state: "São Paulo",
+                "ISO3166-2-lvl4": "BR-SP",
+              },
+            },
+          ],
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org")) {
+        return {
+          status: 200,
+          body: [{
+            lat: "-23.550385",
+            lon: "-46.633956",
+            addresstype: "city",
+            address: { city: "São Paulo", state: "São Paulo", "ISO3166-2-lvl4": "BR-SP" },
+          }],
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.equal(await geocodeMotoboyCep("08143310"), null);
     });
   });
 

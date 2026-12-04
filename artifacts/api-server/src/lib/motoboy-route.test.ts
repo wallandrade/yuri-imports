@@ -116,6 +116,7 @@ test("prazo abortado não grava a falha da rota", async () => {
   const dest = { lat: -23.11694, lng: -46.55028 };
   try {
     const first = await resolveMotoboyDistanceKm(origin, dest, controller.signal);
+    assert.ok(first);
     assert.ok(first > 45 && first < 55, `esperava Haversine nesta consulta, veio ${first}`);
     const second = await resolveMotoboyDistanceKm(origin, dest);
     assert.equal(second, 65.2);
@@ -147,10 +148,8 @@ test("429 e 5xx da rota ficam só um minuto", async () => {
   const origin = { lat: -23.5503898, lng: -46.633081 };
   const dest = { lat: -23.11694, lng: -46.55028 };
   try {
-    const first = await resolveMotoboyDistanceKm(origin, dest);
-    assert.ok(first > 45 && first < 55);
-    const cached = await resolveMotoboyDistanceKm(origin, dest);
-    assert.ok(cached > 45 && cached < 55);
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), null);
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), null);
     assert.equal(calls, 1);
     now += MOTOBOY_ROUTE_TRANSIENT_TTL_MS + 1;
     assert.equal(await resolveMotoboyDistanceKm(origin, dest), 65.2);
@@ -168,8 +167,8 @@ test("resolveMotoboyDistanceKm cai no Haversine se a rota falhar", async () => {
   const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
   process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response("{}", {
-    status: 502,
+  globalThis.fetch = async () => new Response(JSON.stringify({ code: "NoRoute", routes: [] }), {
+    status: 200,
     headers: { "content-type": "application/json" },
   });
   try {
@@ -177,6 +176,7 @@ test("resolveMotoboyDistanceKm cai no Haversine se a rota falhar", async () => {
       { lat: -23.5503898, lng: -46.633081 },
       { lat: -23.11694, lng: -46.55028 },
     );
+    assert.ok(km);
     assert.ok(km > 45 && km < 55, `esperava ~49 km em linha reta, veio ${km}`);
   } finally {
     globalThis.fetch = originalFetch;

@@ -52,6 +52,14 @@ export function runFallbackFetch<T>(task: () => Promise<T>, key?: string): Promi
   );
 }
 
+export function releaseCepFetch(key: string): void {
+  cepInflightByKey.delete(key);
+}
+
+export function releaseFallbackFetch(key: string): void {
+  fallbackInflightByKey.delete(key);
+}
+
 export function resetGeocodeInflightForTests(): void {
   cepInflight = 0;
   fallbackInflight = 0;

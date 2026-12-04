@@ -11,7 +11,7 @@ export const MOTOBOY_ROUTE_TRANSIENT_TTL_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
 const DEFAULT_OSRM_URL = "https://router.project-osrm.org";
 
-type CacheEntry = { km: number | null; at: number; ttlMs?: number };
+type CacheEntry = { km: number | null; at: number; ttlMs?: number; httpError?: boolean };
 
 const cache = new Map<string, CacheEntry>();
 let routeClock: () => number = () => Date.now();
@@ -33,7 +33,7 @@ function cacheKey(origin: GeoCoordinates, dest: GeoCoordinates): string {
   return `${roundCoord(origin.lat)},${roundCoord(origin.lng)}|${roundCoord(dest.lat)},${roundCoord(dest.lng)}`;
 }
 
-function cacheGet(key: string): number | null | undefined {
+function cacheGet(key: string): { km: number | null; httpError: boolean } | undefined {
   const hit = cache.get(key);
   if (!hit) return undefined;
   const ttl = hit.ttlMs ?? (hit.km != null ? HIT_TTL_MS : MISS_TTL_MS);
@@ -41,7 +41,7 @@ function cacheGet(key: string): number | null | undefined {
     cache.delete(key);
     return undefined;
   }
-  return hit.km;
+  return { km: hit.km, httpError: hit.httpError === true };
 }
 
 export function metersToRouteKm(meters: number): number | null {
@@ -113,8 +113,10 @@ async function fetchJson(url: string, headers: Record<string, string> = {}, budg
     if (!res.ok) return { data: null, km: null, status: res.status, timeout: false };
     const data = await res.json() as unknown;
     return { data, km: null, status: res.status, timeout: false };
-  } catch {
-    return { data: null, km: null, status: 0, timeout: true };
+  } catch (err) {
+    const name = err && typeof err === "object" ? String((err as { name?: unknown }).name ?? "") : "";
+    const timeout = budget?.aborted === true || name === "TimeoutError" || name === "AbortError";
+    return { data: null, km: null, status: 0, timeout };
   }
 }
 
@@ -137,41 +139,50 @@ async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates, budge
   return { km: parseGoogleDistanceMatrixKm(fetched.data), status: fetched.status, timeout: fetched.timeout };
 }
 
-/** Km de trajeto de rua; null se a API de rota falhar. */
-export async function roadDistanceKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<number | null> {
+/** Km de trajeto de rua. 429 e 5xx não viram linha reta. */
+export async function roadDistanceKm(
+  origin: GeoCoordinates,
+  dest: GeoCoordinates,
+  budget?: AbortSignal,
+): Promise<{ km: number | null; httpError: boolean }> {
   const key = cacheKey(origin, dest);
   const cached = cacheGet(key);
-  if (cached !== undefined) return cached;
+  if (cached) return cached;
 
   const provider = resolveMotoboyRouteProvider();
   let found: RouteFetch = { km: null, status: 0, timeout: false };
-  if (budget?.aborted) return null;
+  if (budget?.aborted) return { km: null, httpError: false };
   if (provider === "google") {
     found = await fetchGoogleKm(origin, dest, budget);
-    if (found.km == null && !budget?.aborted && !found.timeout) found = await fetchOsrmKm(origin, dest, budget);
+    if (found.km == null && !budget?.aborted) found = await fetchOsrmKm(origin, dest, budget);
   } else {
     found = await fetchOsrmKm(origin, dest, budget);
   }
 
-  if ((budget?.aborted || found.timeout) && found.km == null) return null;
-  const transientHttp = found.km == null && (found.status === 429 || found.status >= 500);
+  if ((budget?.aborted || found.timeout) && found.km == null) return { km: null, httpError: false };
+  const httpError = found.km == null && (found.status === 429 || found.status >= 500);
   cache.set(key, {
     km: found.km,
     at: routeClock(),
-    ttlMs: transientHttp ? MOTOBOY_ROUTE_TRANSIENT_TTL_MS : undefined,
+    ttlMs: httpError ? MOTOBOY_ROUTE_TRANSIENT_TTL_MS : undefined,
+    httpError,
   });
-  return found.km;
+  return { km: found.km, httpError };
 }
 
-/** Preferência: rota de rua. Fallback: linha reta (Haversine) se a API de rota falhar. */
+/**
+ * Rota de rua. 429 e 5xx devolvem null para a cotação cair na faixa de CEP.
+ * Outra falha da rota usa a linha reta.
+ */
 export async function resolveMotoboyDistanceKm(
   origin: GeoCoordinates,
   dest: GeoCoordinates,
   budget?: AbortSignal,
-): Promise<number> {
+): Promise<number | null> {
   if (budget?.aborted) return haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
   const road = await roadDistanceKm(origin, dest, budget);
   if (budget?.aborted) return haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
-  if (road != null && road > 0) return road;
+  if (road.httpError) return null;
+  if (road.km != null && road.km > 0) return road.km;
   return haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
 }
