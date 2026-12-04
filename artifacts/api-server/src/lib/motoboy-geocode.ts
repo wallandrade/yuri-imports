@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { resetGeocodeInflightForTests, runGeocodeExternal } from "./geocode-inflight";
-import { haversineKm, normalizeCep, SE_COORDINATES, stripAccents } from "./motoboy-distance";
+import { combineAbortSignals } from "./abort-signals";
+import { resetGeocodeInflightForTests, runCepFetch, runFallbackFetch } from "./geocode-inflight";
+import { DEFAULT_MOTOBOY_ORIGIN_CEP, haversineKm, normalizeCep, SE_COORDINATES, stripAccents } from "./motoboy-distance";
 import { NOMINATIM_SKIP, paceNominatim, resetNominatimPaceForTests } from "./nominatim-pace";
 
 export type GeoCoordinates = { lat: number; lng: number };
@@ -22,6 +23,7 @@ type NominatimHit = {
   stateCode: string | null;
   stateName: string | null;
   municipality: string | null;
+  neighborhood: string | null;
   kind: string | null;
 };
 
@@ -49,6 +51,8 @@ export const MOTOBOY_GEOCODE_CACHE_MAX = 5000;
 export const MOTOBOY_AWESOME_TIMEOUT_MS = 8000;
 /** Prazo da geolocalização inteira. Estourou, a cotação cai na faixa de CEP. */
 export const MOTOBOY_GEOCODE_BUDGET_MS = 12_000;
+/** Acima disto o ponto não é o município, mesmo com o nome certo. */
+export const MOTOBOY_NOMINATIM_CITY_RADIUS_KM = 60;
 
 const BRASIL_TIMEOUT_MS = 5000;
 const VIA_CEP_TIMEOUT_MS = 8000;
@@ -206,15 +210,19 @@ export function nominatimPlaceAccepted(input: {
   stateName?: string | null;
   municipality?: string | null;
   kind?: string | null;
+  distanceFromCenterKm?: number | null;
 }): boolean {
   if (!stateMatchesUf(input.uf, input.stateCode, input.stateName)) return false;
   const expected = normalizePlace(input.viaCepCity);
   const found = normalizePlace(String(input.municipality ?? ""));
-  if (found && expected && found !== expected) return false;
+  if (!found || (expected && found !== expected)) return false;
   const kind = String(input.kind ?? "").trim().toLowerCase();
   if (kind === "city" || kind === "administrative" || kind === "state" || kind === "county" || kind === "boundary") {
     return false;
   }
+  const distance = input.distanceFromCenterKm;
+  if (distance != null && distance > MOTOBOY_NOMINATIM_CITY_RADIUS_KM) return false;
+  if (kind === "village" && (distance == null || distance > MOTOBOY_NOMINATIM_CITY_RADIUS_KM)) return false;
   return true;
 }
 
@@ -259,10 +267,11 @@ function maskCepsInText(text: string): string {
 }
 
 function sanitizeLogText(text: string): string {
-  let out = maskCepsInText(String(text ?? ""));
+  let out = String(text ?? "");
   const key = String(process.env.AWESOMEAPI_KEY ?? "").trim();
   if (key) out = out.split(key).join("[redacted]");
   out = out.replace(/x-api-key\s*[:=]\s*\S+/gi, "x-api-key=[redacted]");
+  out = maskCepsInText(out);
   return out.replace(/\s+/g, " ").trim().slice(0, 140);
 }
 
@@ -304,45 +313,53 @@ function httpStatus(res: { ok: boolean; status?: number }): number {
   return typeof res.status === "number" && res.status > 0 ? res.status : (res.ok ? 200 : 0);
 }
 
-async function requestJson(url: string, timeoutMs: number, headers: Record<string, string>): Promise<HttpResult> {
+async function requestJson(
+  url: string,
+  timeoutMs: number,
+  headers: Record<string, string>,
+  lane: "cep" | "fallback" = "cep",
+): Promise<HttpResult> {
   const started = Date.now();
   const budget = budgetStore.getStore();
   if (budget?.aborted) {
     return { ok: false, status: 0, data: null, elapsedMs: 0, timeout: true };
   }
-  const ran = await runGeocodeExternal(async (): Promise<HttpResult> => {
+  const run = lane === "fallback" ? runFallbackFetch : runCepFetch;
+  const ran = await run(async (): Promise<HttpResult> => {
+  try {
+    const res = await fetch(url, {
+      signal: budget
+        ? combineAbortSignals([AbortSignal.timeout(timeoutMs), budget])
+        : AbortSignal.timeout(timeoutMs),
+      headers,
+      redirect: "error",
+    });
+    const status = httpStatus(res);
     try {
-      const res = await fetch(url, {
-        signal: budget ? AbortSignal.any([AbortSignal.timeout(timeoutMs), budget]) : AbortSignal.timeout(timeoutMs),
-        headers,
-        redirect: headers["x-api-key"] ? "error" : "follow",
-      });
-      const status = httpStatus(res);
-      try {
-        const data = await res.json() as unknown;
-        return { ok: res.ok, status, data, elapsedMs: Date.now() - started, timeout: false };
-      } catch (err) {
-        const timeout = isTimeoutError(err);
-        return {
-          ok: false,
-          status,
-          data: null,
-          elapsedMs: Date.now() - started,
-          timeout,
-          error: timeout ? undefined : "corpo_invalido",
-        };
-      }
+      const data = await res.json() as unknown;
+      return { ok: res.ok, status, data, elapsedMs: Date.now() - started, timeout: false };
     } catch (err) {
       const timeout = isTimeoutError(err);
       return {
         ok: false,
-        status: 0,
+        status,
         data: null,
         elapsedMs: Date.now() - started,
         timeout,
-        error: timeout ? undefined : errorText(err),
+        error: timeout ? undefined : "corpo_invalido",
       };
     }
+  } catch (err) {
+    const timeout = isTimeoutError(err);
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      elapsedMs: Date.now() - started,
+      timeout,
+      error: timeout ? undefined : errorText(err),
+    };
+  }
   });
   if (ran === "busy") {
     return { ok: false, status: 0, data: null, elapsedMs: Date.now() - started, timeout: false, error: "ocupado" };
@@ -425,7 +442,7 @@ async function lookupAwesome(cep: string): Promise<SourceAttempt> {
 }
 
 async function fetchBrasilApi(cep: string): Promise<SourceAttempt> {
-  const http = await requestJson(`${BRASIL_API_CEP_V2}/${cep}`, BRASIL_TIMEOUT_MS, { Accept: "application/json" });
+  const http = await requestJson(`${BRASIL_API_CEP_V2}/${cep}`, BRASIL_TIMEOUT_MS, { Accept: "application/json" }, "cep");
   if (http.timeout || http.error) {
     logMotoboyGeocode({
       source: "brasilapi",
@@ -507,7 +524,7 @@ function parseViaCepAddress(data: unknown): ViaCepAddress | null {
 }
 
 async function lookupViaCep(cep: string): Promise<{ address: ViaCepAddress | null; transient: boolean }> {
-  const http = await requestJson(`${VIA_CEP}/${cep}/json/`, VIA_CEP_TIMEOUT_MS, { Accept: "application/json" });
+  const http = await requestJson(`${VIA_CEP}/${cep}/json/`, VIA_CEP_TIMEOUT_MS, { Accept: "application/json" }, "fallback");
   if (http.timeout || http.error || http.status >= 500 || http.status === 429) {
     logMotoboyGeocode({
       source: "viacep",
@@ -550,7 +567,10 @@ function parseNominatimHit(data: unknown): NominatimHit | null {
   const iso = String(address["ISO3166-2-lvl4"] ?? "");
   const stateCode = /^BR-[A-Z]{2}$/.test(iso) ? iso.slice(3) : null;
   const stateName = address.state != null ? String(address.state) : null;
-  const municipality = ["city", "town", "municipality"]
+  const municipality = ["city", "town", "municipality", "village"]
+    .map((key) => address[key])
+    .find((value) => value != null && String(value).trim());
+  const neighborhood = ["suburb", "neighbourhood", "quarter", "city_district"]
     .map((key) => address[key])
     .find((value) => value != null && String(value).trim());
   const kind = String(obj.addresstype || obj.type || "").trim() || null;
@@ -559,6 +579,7 @@ function parseNominatimHit(data: unknown): NominatimHit | null {
     stateCode,
     stateName,
     municipality: municipality == null ? null : String(municipality).trim(),
+    neighborhood: neighborhood == null ? null : String(neighborhood).trim(),
     kind,
   };
 }
@@ -613,7 +634,7 @@ async function lookupNominatim(
       Accept: "application/json",
       "Accept-Language": "pt-BR",
       "User-Agent": NOMINATIM_UA,
-    });
+    }, "fallback");
     if (http.timeout || http.error || http.status >= 500 || http.status === 429) {
       logMotoboyGeocode({
         source: "nominatim",
@@ -665,7 +686,17 @@ async function lookupNominatim(
   return paced;
 }
 
-function refusalReason(uf: string, viaCepCity: string, hit: NominatimHit): string | null {
+function distanceFromCenter(point: GeoCoordinates, center: GeoCoordinates | null): number | null {
+  if (!center) return null;
+  return haversineKm(point.lat, point.lng, center.lat, center.lng);
+}
+
+function refusalReason(
+  uf: string,
+  viaCepCity: string,
+  hit: NominatimHit,
+  center: GeoCoordinates | null,
+): string | null {
   if (!stateMatchesUf(uf, hit.stateCode, hit.stateName)) return "fora_da_uf";
   if (isBrasilApiSpStub(hit.coords)) return "pino_generico";
   const expected = normalizePlace(viaCepCity);
@@ -675,6 +706,10 @@ function refusalReason(uf: string, viaCepCity: string, hit: NominatimHit): strin
   if (kind === "city" || kind === "administrative" || kind === "state" || kind === "county" || kind === "boundary") {
     return "tipo_cidade";
   }
+  const distance = distanceFromCenter(hit.coords, center);
+  if (distance != null && distance > MOTOBOY_NOMINATIM_CITY_RADIUS_KM) return "longe_do_centro";
+  const needsRadius = !found || kind === "village";
+  if (needsRadius && distance == null) return "sem_centro";
   if (!nominatimPlaceAccepted({
     uf,
     viaCepCity,
@@ -682,8 +717,15 @@ function refusalReason(uf: string, viaCepCity: string, hit: NominatimHit): strin
     stateName: hit.stateName,
     municipality: hit.municipality,
     kind: hit.kind,
+    distanceFromCenterKm: distance,
   })) return "recusado";
   return null;
+}
+
+function neighborhoodMatches(viaBairro: string, hit: NominatimHit): boolean {
+  const expected = normalizePlace(viaBairro);
+  const found = normalizePlace(hit.neighborhood ?? "");
+  return Boolean(expected && found && expected === found);
 }
 
 async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
@@ -691,12 +733,22 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
   if (!via.address) return { coords: null, transient: via.transient };
 
   const { logradouro, bairro, localidade, uf } = via.address;
-  let transient = false;
-  const tryPlace = async (consulta: "rua" | "bairro", url: string): Promise<GeoCoordinates | null> => {
+  const city = await lookupNominatim(
+    nominatimQueryUrl(`${localidade}, ${uf}, Brasil`),
+    cep,
+    "cidade",
+  );
+  const center = city.hit && stateMatchesUf(uf, city.hit.stateCode, city.hit.stateName)
+    && (!city.hit.municipality || normalizePlace(city.hit.municipality) === normalizePlace(localidade))
+    ? city.hit.coords
+    : null;
+  let transient = city.transient;
+
+  const tryPlace = async (consulta: "rua" | "bairro", url: string): Promise<NominatimHit | null> => {
     const found = await lookupNominatim(url, cep, consulta);
     transient = transient || found.transient;
     if (!found.hit) return null;
-    const reason = refusalReason(uf, localidade, found.hit);
+    const reason = refusalReason(uf, localidade, found.hit, center);
     if (reason) {
       logMotoboyGeocode({
         source: "nominatim",
@@ -707,28 +759,33 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
       });
       return null;
     }
-    logMotoboyGeocode({
-      source: "nominatim",
-      cep,
-      detail: `consulta=${consulta} aceito=${consulta}`,
-      status: found.status || 200,
-      elapsedMs: found.elapsedMs,
-    });
-    return found.hit.coords;
+    return found.hit;
   };
 
-  if (logradouro) {
-    const street = await tryPlace("rua", nominatimStreetUrl(logradouro, localidade, uf));
-    if (street) return { coords: street, transient: false };
+  const street = logradouro ? await tryPlace("rua", nominatimStreetUrl(logradouro, localidade, uf)) : null;
+  const neighborhood = bairro
+    ? await tryPlace("bairro", nominatimQueryUrl(`${bairro}, ${localidade}, ${uf}, Brasil`))
+    : null;
+  const chosen = pickNominatimHit(bairro, street, neighborhood);
+  if (!chosen) return { coords: null, transient };
+  logMotoboyGeocode({
+    source: "nominatim",
+    cep,
+    detail: `consulta=${chosen === street ? "rua" : "bairro"} aceito=${chosen === street ? "rua" : "bairro"}`,
+    status: 200,
+    elapsedMs: 0,
+  });
+  return { coords: chosen.coords, transient: false };
+}
+
+function pickNominatimHit(viaBairro: string, street: NominatimHit | null, neighborhood: NominatimHit | null): NominatimHit | null {
+  if (street && neighborhood && viaBairro) {
+    const streetMatch = neighborhoodMatches(viaBairro, street);
+    const areaMatch = neighborhoodMatches(viaBairro, neighborhood);
+    if (areaMatch && !streetMatch) return neighborhood;
+    if (streetMatch && !areaMatch) return street;
   }
-  if (bairro) {
-    const neighborhood = await tryPlace(
-      "bairro",
-      nominatimQueryUrl(`${bairro}, ${localidade}, ${uf}, Brasil`),
-    );
-    if (neighborhood) return { coords: neighborhood, transient: false };
-  }
-  return { coords: null, transient };
+  return street ?? neighborhood;
 }
 
 /**
@@ -736,14 +793,14 @@ async function lookupViaCepNominatim(cep: string): Promise<SourceAttempt> {
  * AwesomeAPI primeiro (chave opcional), BrasilAPI em seguida.
  * Sem pino confiável de rua ou bairro, devolve null e a cotação cai na faixa de CEP.
  */
-export async function geocodeMotoboyCep(cepRaw: string): Promise<GeoCoordinates | null> {
+export async function geocodeMotoboyCep(cepRaw: string, budget?: AbortSignal): Promise<GeoCoordinates | null> {
   const cep = normalizeCep(cepRaw);
   if (cep.length !== 8) return null;
   const cached = cacheGetFrom(destinationCache, cep);
   if (cached !== undefined) return cached;
 
-  const budget = AbortSignal.timeout(budgetMs);
-  return budgetStore.run(budget, () => resolveMotoboyCep(cep));
+  const signal = budget ?? AbortSignal.timeout(budgetMs);
+  return budgetStore.run(signal, () => resolveMotoboyCep(cep));
 }
 
 async function resolveMotoboyCep(cep: string): Promise<GeoCoordinates | null> {
@@ -770,13 +827,31 @@ async function resolveMotoboyCep(cep: string): Promise<GeoCoordinates | null> {
   return fallback.coords;
 }
 
-export async function geocodeOriginCep(cepRaw: string): Promise<GeoCoordinates> {
+function originConstant(cep: string): GeoCoordinates | null {
+  return cep === DEFAULT_MOTOBOY_ORIGIN_CEP ? SE_COORDINATES : null;
+}
+
+export async function geocodeOriginCep(cepRaw: string, budget?: AbortSignal): Promise<GeoCoordinates | null> {
+  if (budget) return budgetStore.run(budget, () => resolveOriginCep(cepRaw));
+  return resolveOriginCep(cepRaw);
+}
+
+async function resolveOriginCep(cepRaw: string): Promise<GeoCoordinates | null> {
   const cep = normalizeCep(cepRaw);
-  if (cep.length !== 8) return SE_COORDINATES;
+  if (cep.length !== 8) return originConstant(cep);
   const cached = cacheGetFrom(originCache, cep);
-  if (cached !== undefined) return cached ?? SE_COORDINATES;
+  if (cached) return cached;
+  if (cached === null) return originConstant(cep);
   const result = await lookupBrasilApi(cep);
-  originCache.set(cep, { coords: result.transient ? null : result.coords, at: clock() });
-  trimOldestEntries(originCache);
-  return result.coords ?? SE_COORDINATES;
+  if (result.coords) {
+    originCache.set(cep, { coords: result.coords, at: clock() });
+    trimOldestEntries(originCache);
+    return result.coords;
+  }
+  if (!result.transient) {
+    originCache.set(cep, { coords: null, at: clock() });
+    trimOldestEntries(originCache);
+    return originConstant(cep);
+  }
+  return originConstant(cep);
 }

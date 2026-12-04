@@ -1,5 +1,6 @@
 /** Distância de rua (carro/moto) para cotação Motoboy por km. Haversine só se a rota falhar. */
 
+import { combineAbortSignals } from "./abort-signals";
 import { haversineKm } from "./motoboy-distance";
 import type { GeoCoordinates } from "./motoboy-geocode";
 
@@ -90,11 +91,14 @@ function osrmBaseUrl(): string {
   return raw || DEFAULT_OSRM_URL;
 }
 
-async function fetchJson(url: string, headers: Record<string, string> = {}): Promise<unknown | null> {
+async function fetchJson(url: string, headers: Record<string, string> = {}, budget?: AbortSignal): Promise<unknown | null> {
   try {
     const res = await fetch(url, {
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal: budget
+        ? combineAbortSignals([AbortSignal.timeout(FETCH_TIMEOUT_MS), budget])
+        : AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: { Accept: "application/json", "User-Agent": "yury-imports-motoboy/1.0", ...headers },
+      redirect: "error",
     });
     if (!res.ok) return null;
     return await res.json() as unknown;
@@ -103,12 +107,12 @@ async function fetchJson(url: string, headers: Record<string, string> = {}): Pro
   }
 }
 
-async function fetchOsrmKm(origin: GeoCoordinates, dest: GeoCoordinates): Promise<number | null> {
-  const data = await fetchJson(buildOsrmRouteUrl(origin, dest, osrmBaseUrl()));
+async function fetchOsrmKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<number | null> {
+  const data = await fetchJson(buildOsrmRouteUrl(origin, dest, osrmBaseUrl()), {}, budget);
   return parseOsrmRouteKm(data);
 }
 
-async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates): Promise<number | null> {
+async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<number | null> {
   const key = googleMapsApiKey();
   if (!key) return null;
   const params = new URLSearchParams({
@@ -118,23 +122,24 @@ async function fetchGoogleKm(origin: GeoCoordinates, dest: GeoCoordinates): Prom
     language: "pt-BR",
     key,
   });
-  const data = await fetchJson(`https://maps.googleapis.com/maps/api/distancematrix/json?${params.toString()}`);
+  const data = await fetchJson(`https://maps.googleapis.com/maps/api/distancematrix/json?${params.toString()}`, {}, budget);
   return parseGoogleDistanceMatrixKm(data);
 }
 
 /** Km de trajeto de rua; null se a API de rota falhar. */
-export async function roadDistanceKm(origin: GeoCoordinates, dest: GeoCoordinates): Promise<number | null> {
+export async function roadDistanceKm(origin: GeoCoordinates, dest: GeoCoordinates, budget?: AbortSignal): Promise<number | null> {
   const key = cacheKey(origin, dest);
   const cached = cacheGet(key);
   if (cached !== undefined) return cached;
 
   const provider = resolveMotoboyRouteProvider();
   let km: number | null = null;
+  if (budget?.aborted) return null;
   if (provider === "google") {
-    km = await fetchGoogleKm(origin, dest);
-    if (km == null) km = await fetchOsrmKm(origin, dest);
+    km = await fetchGoogleKm(origin, dest, budget);
+    if (km == null) km = await fetchOsrmKm(origin, dest, budget);
   } else {
-    km = await fetchOsrmKm(origin, dest);
+    km = await fetchOsrmKm(origin, dest, budget);
   }
 
   cache.set(key, { km, at: Date.now() });
@@ -142,8 +147,14 @@ export async function roadDistanceKm(origin: GeoCoordinates, dest: GeoCoordinate
 }
 
 /** Preferência: rota de rua. Fallback: linha reta (Haversine) se a API de rota falhar. */
-export async function resolveMotoboyDistanceKm(origin: GeoCoordinates, dest: GeoCoordinates): Promise<number> {
-  const road = await roadDistanceKm(origin, dest);
+export async function resolveMotoboyDistanceKm(
+  origin: GeoCoordinates,
+  dest: GeoCoordinates,
+  budget?: AbortSignal,
+): Promise<number> {
+  if (budget?.aborted) return haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
+  const road = await roadDistanceKm(origin, dest, budget);
+  if (budget?.aborted) return haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
   if (road != null && road > 0) return road;
   return haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
 }

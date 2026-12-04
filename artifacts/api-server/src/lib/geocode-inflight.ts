@@ -1,19 +1,40 @@
-/** Teto de consultas externas de geolocalização ao mesmo tempo, no processo. */
+/**
+ * AwesomeAPI e BrasilAPI aguentam muitas cotações juntas.
+ * O teto apertado fica só no ViaCEP e no Nominatim.
+ * O rastreio (geo-distance) não entra aqui.
+ * "Ocupado" só pula aquela fonte: não é falha gravada.
+ */
 
-export const GEOCODE_INFLIGHT_MAX = 5;
+export const CEP_FETCH_MAX = 60;
+export const FALLBACK_FETCH_MAX = 5;
 
-let inflight = 0;
+let cepInflight = 0;
+let fallbackInflight = 0;
 
-export async function runGeocodeExternal<T>(task: () => Promise<T>): Promise<T | "busy"> {
-  if (inflight >= GEOCODE_INFLIGHT_MAX) return "busy";
-  inflight += 1;
+async function runLimited<T>(
+  current: () => number,
+  set: (value: number) => void,
+  max: number,
+  task: () => Promise<T>,
+): Promise<T | "busy"> {
+  if (current() >= max) return "busy";
+  set(current() + 1);
   try {
     return await task();
   } finally {
-    inflight -= 1;
+    set(current() - 1);
   }
 }
 
+export function runCepFetch<T>(task: () => Promise<T>): Promise<T | "busy"> {
+  return runLimited(() => cepInflight, (value) => { cepInflight = value; }, CEP_FETCH_MAX, task);
+}
+
+export function runFallbackFetch<T>(task: () => Promise<T>): Promise<T | "busy"> {
+  return runLimited(() => fallbackInflight, (value) => { fallbackInflight = value; }, FALLBACK_FETCH_MAX, task);
+}
+
 export function resetGeocodeInflightForTests(): void {
-  inflight = 0;
+  cepInflight = 0;
+  fallbackInflight = 0;
 }

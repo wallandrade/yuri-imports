@@ -3,7 +3,6 @@
  * Usa BrasilAPI (CEP) + Nominatim (cidade), com cache em memória.
  */
 
-import { runGeocodeExternal } from "./geocode-inflight";
 import { NOMINATIM_SKIP, paceNominatim } from "./nominatim-pace";
 
 export type GeoPoint = { lat: number; lng: number };
@@ -77,9 +76,10 @@ async function geocodeCepBrasilApi(cep: string): Promise<GeoPoint | null> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(`https://brasilapi.com.br/api/cep/v2/${digits}`, {
+        const res = await fetch(`https://brasilapi.com.br/api/cep/v2/${digits}`, {
       signal: controller.signal,
       headers: { Accept: "application/json" },
+      redirect: "error",
     });
     clearTimeout(timer);
     if (!res.ok) {
@@ -113,7 +113,7 @@ async function geocodeCityNominatim(city: string, state?: string | null): Promis
 
   const paced = await paceNominatim(async (): Promise<GeoPoint | null> => {
     if (geocodeCache.has(key)) return geocodeCache.get(key) ?? null;
-    const ran = await runGeocodeExternal(async () => {
+    const ran = await (async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 6000);
       try {
@@ -131,6 +131,7 @@ async function geocodeCityNominatim(city: string, state?: string | null): Promis
             Accept: "application/json",
             "User-Agent": "YuriImport-TrackingDistance/1.0 (customer-orders)",
           },
+          redirect: "error",
         });
         if (!res.ok) return null;
         const data = await res.json() as Array<{ lat?: string; lon?: string }>;
@@ -141,8 +142,7 @@ async function geocodeCityNominatim(city: string, state?: string | null): Promis
       } finally {
         clearTimeout(timer);
       }
-    });
-    if (ran === "busy") return null;
+    })();
     if (!ran) {
       geocodeCache.set(key, null);
       return null;
