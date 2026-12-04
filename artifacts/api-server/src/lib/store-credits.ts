@@ -73,6 +73,8 @@ export async function listStoreCreditBalances(limit = 200) {
  * Credito (amount > 0) ou debito (amount < 0).
  * type+orderId unico: cashback/estorno/uso no mesmo pedido nao duplica.
  */
+type StoreCreditTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 export async function applyStoreCredit(input: {
   userId: string;
   amount: number;
@@ -83,6 +85,8 @@ export async function applyStoreCredit(input: {
   accumulate?: boolean;
   /** Id estável. A Rota Shopee usa `shopee-route:${orderId}`. */
   id?: string | null;
+  /** Quando a edição do pedido já está numa transação, o crédito entra nela. */
+  tx?: StoreCreditTx;
 }): Promise<{ applied: number; balance: number; duplicate: boolean }> {
   const userId = String(input.userId || "").trim();
   const amount = roundMoney(input.amount);
@@ -90,7 +94,7 @@ export async function applyStoreCredit(input: {
     return { applied: 0, balance: await getStoreCreditBalance(userId), duplicate: false };
   }
 
-  return db.transaction(async (tx) => {
+  const run = async (tx: StoreCreditTx) => {
     if (input.orderId) {
       const existing = await tx
         .select({ id: customerStoreCreditLedgerTable.id, amount: customerStoreCreditLedgerTable.amount })
@@ -192,7 +196,10 @@ export async function applyStoreCredit(input: {
     });
 
     return { applied, balance: next, duplicate: false };
-  });
+  };
+
+  if (input.tx) return run(input.tx);
+  return db.transaction(async (tx) => run(tx));
 }
 
 export async function applyStoreCreditToOrder(input: {

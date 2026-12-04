@@ -68,30 +68,6 @@ function editPrepaidReference(order: { paidAmount?: number | null; total?: numbe
   return Math.max(0, paid - wallet - withheld);
 }
 
-function roundEditMoney(value: unknown): number {
-  const n = Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
-  return Number.isFinite(n) ? n : 0;
-}
-
-/** Mesma conta de orderEditDiscountEffect / splitOrderEditSurplus no servidor. */
-function splitEditWalletPreview(input: {
-  chargeBase: number;
-  previousDiscount: number;
-  nextDiscount: number;
-  diff: number;
-}): { surplus: number; discountPortion: number; itemPortion: number } {
-  const surplus = input.diff < -0.005 ? roundEditMoney(-input.diff) : 0;
-  const base = roundEditMoney(Math.max(0, input.chargeBase));
-  const previous = roundEditMoney(Math.max(0, input.previousDiscount));
-  const next = roundEditMoney(Math.max(0, input.nextDiscount));
-  const before = roundEditMoney(Math.max(0, base - previous));
-  const after = roundEditMoney(Math.max(0, base - next));
-  const effect = roundEditMoney(Math.max(0, before - after));
-  const discountPortion = roundEditMoney(Math.min(surplus, effect));
-  const itemPortion = roundEditMoney(Math.max(0, surplus - discountPortion));
-  return { surplus, discountPortion, itemPortion };
-}
-
 function daysSince(date: string | Date | undefined | null): number {
   if (!date) return 0;
   const d = typeof date === "string" ? new Date(date) : date;
@@ -972,6 +948,7 @@ import {
 } from "@/lib/site-password-status";
 import { formatCurrency, formatDateOnlyBR, sellerListTitle, whatsAppSendUrl, type SavedSellerItem } from "@/lib/utils";
 import { clampLineDiscount, lineNetAmount } from "@/lib/line-discount";
+import { clampEditDiscount, previewOrderEditWallet } from "@/lib/order-edit-wallet-preview";
 import { cartLineKey, orderCopyItemName, orderLineNameWithVariants, parseVariantGroups, readEditorVariantGroups, readOrderVariantChoices, toggleVariantOption, variantImageFromSelection, variantSelectionError, type SelectedVariant, type VariantGroup } from "@/lib/product-variants";
 import { OrderVariantChoices } from "@/components/order/OrderVariantChoices";
 import {
@@ -4362,14 +4339,9 @@ export default function Admin() {
             fallbackSubtotal: subtotal,
           })
         : 0;
-      const discountAmount = editDiscount || 0;
-      const total = Math.max(0, subtotal + Number(shippingCost || 0) + insuranceAmount - discountAmount);
-      const walletPreview = splitEditWalletPreview({
-        chargeBase: subtotal + Number(shippingCost || 0) + insuranceAmount,
-        previousDiscount: Number(editOrderModal.discountAmount) || 0,
-        nextDiscount: discountAmount,
-        diff: total - editPrepaidReference(editOrderModal),
-      });
+      const chargeBase = subtotal + Number(shippingCost || 0) + insuranceAmount;
+      const discountAmount = clampEditDiscount(editDiscount || 0, chargeBase);
+      const total = Math.max(0, chargeBase - discountAmount);
       const nextOrderSnapshot = {
         ...editOrderModal,
         products: editItems,
@@ -4386,7 +4358,7 @@ export default function Admin() {
           clientPhone: editContact.phone,
           clientEmail: editContact.email,
           clientDocument: editContact.document,
-          skipWalletCredit: walletPreview.discountPortion > 0.01 ? false : skipEditWalletCredit,
+          skipWalletCredit: skipEditWalletCredit,
           address: {
             cep: editAddress.cep,
             street: editAddress.street,
@@ -4423,6 +4395,8 @@ export default function Admin() {
         toast.success(withheldWallet > 0.01
           ? "Pedido editado. O desconto ficou na loja. A redução dos itens espera o cliente ter conta."
           : "Pedido editado. Cliente sem conta — a redução não foi para a carteira.");
+      } else if (data.walletCredit?.skipped === "discount_withheld") {
+        toast.success("Pedido editado. O desconto ficou na loja e não foi para a carteira.");
       } else if (data.walletCredit?.skipped === "admin_skipped") {
         toast.success("Pedido editado. O saldo não foi para a carteira do cliente.");
       } else if (data.walletCredit?.skipped === "credit_error") {
@@ -9177,7 +9151,28 @@ export default function Admin() {
                     <input
                       type="number"
                       value={editDiscount}
-                      onChange={(e) => setEditDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                      onChange={(e) => {
+                        const modal = editOrderModal;
+                        if (!modal) return;
+                        const raw = Math.max(0, parseFloat(e.target.value) || 0);
+                        const subtotalNow = editItems.reduce((sum, item) => sum + lineNetAmount(item.price, item.quantity, item.lineDiscount), 0);
+                        const insuranceNow = modal.includeInsurance
+                          ? computeCartInsuranceAmount({
+                              includeInsurance: true,
+                              defaultPercent: parseInsurancePercent(settings["checkout_insurance_percent"]),
+                              specialPercent: parseOptionalInsurancePercent(settings["checkout_insurance_product_percent"]),
+                              specialProductIds: parseInsuranceProductIds(settings["checkout_insurance_product_ids"]),
+                              items: editItems.map((item) => {
+                                const net = lineNetAmount(item.price, item.quantity, item.lineDiscount);
+                                const unit = item.quantity > 0 ? net / item.quantity : item.price;
+                                return { id: item.id, quantity: item.quantity, price: unit };
+                              }),
+                              fallbackSubtotal: subtotalNow,
+                            })
+                          : 0;
+                        const ceiling = subtotalNow + Number(modal.shippingCost || 0) + insuranceNow;
+                        setEditDiscount(clampEditDiscount(raw, ceiling));
+                      }}
                       placeholder="Valor do desconto"
                       className="w-full h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary"
                     />
@@ -9201,26 +9196,29 @@ export default function Admin() {
                           fallbackSubtotal: subtotal,
                         })
                       : 0;
-                    const total = Math.max(0, subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount - (editDiscount || 0));
+                    const chargeBase = subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount;
+                    const discountShown = clampEditDiscount(editDiscount || 0, chargeBase);
+                    const total = Math.max(0, chargeBase - discountShown);
                     const hasPaidAmount = (editOrderModal.paidAmount ?? 0) > 0;
                     const { wallet: alreadyInWallet, withheld: alreadyWithheld } = orderEditCreditParts(editOrderModal);
-                    const refValue = editPrepaidReference(editOrderModal);
-                    const diff = total - refValue;
-                    const walletPreview = splitEditWalletPreview({
-                      chargeBase: subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount,
+                    const walletPreview = previewOrderEditWallet({
+                      status: String(editOrderModal.status || ""),
+                      paidAmount: editOrderModal.paidAmount ?? null,
+                      previousTotal: Number(editOrderModal.total || 0),
                       previousDiscount: Number(editOrderModal.discountAmount) || 0,
-                      nextDiscount: editDiscount || 0,
-                      diff,
+                      nextDiscount: discountShown,
+                      chargeBase,
+                      storeCreditFromEdit: alreadyInWallet,
+                      storeCreditWithheldFromEdit: alreadyWithheld,
+                      skipItems: skipEditWalletCredit,
                     });
-                    const discountLocksWallet = walletPreview.discountPortion > 0.01;
-                    const skipItems = !discountLocksWallet && skipEditWalletCredit;
                     return (
                       <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
                         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>
                         {productDiscount > 0 && <div className="flex justify-between text-green-700"><span>Desconto dos produtos</span><span>-{formatCurrency(productDiscount)}</span></div>}
                         <div className="flex justify-between"><span className="text-muted-foreground">Frete</span><span>{formatCurrency(editOrderModal.shippingCost)}</span></div>
                         {editOrderModal.includeInsurance && <div className="flex justify-between"><span className="text-muted-foreground">Seguro</span><span>{formatCurrency(insuranceAmount)}</span></div>}
-                        {(editDiscount || 0) > 0 && <div className="flex justify-between text-green-700"><span>Desconto</span><span>-{formatCurrency(editDiscount)}</span></div>}
+                        {discountShown > 0 && <div className="flex justify-between text-green-700"><span>Desconto</span><span>-{formatCurrency(discountShown)}</span></div>}
                         <div className="flex justify-between font-bold border-t border-border/50 pt-1 mt-1"><span>Novo Total</span><span>{formatCurrency(total)}</span></div>
                         {hasPaidAmount && (
                           <div className="flex justify-between text-xs text-muted-foreground">
@@ -9237,46 +9235,58 @@ export default function Admin() {
                             <span>Ficou na loja</span><span>{formatCurrency(alreadyWithheld)}</span>
                           </div>
                         )}
-                        {diff > 0.01 && (
+                        {walletPreview.pixDue > 0.01 && (
                           <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-orange-700 bg-orange-50">
-                            <span>{hasPaidAmount ? "PIX de diferença" : "Acréscimo"}</span>
-                            <span>+{formatCurrency(diff)}</span>
+                            <span>PIX de diferença</span>
+                            <span>+{formatCurrency(walletPreview.pixDue)}</span>
                           </div>
                         )}
-                        {walletPreview.discountPortion > 0.01 && (
+                        {walletPreview.increase > 0.01 && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-orange-700 bg-orange-50">
+                            <span>Acréscimo</span>
+                            <span>+{formatCurrency(walletPreview.increase)}</span>
+                          </div>
+                        )}
+                        {walletPreview.discountKept > 0.01 && (
                           <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-stone-700 bg-stone-100">
                             <span>Não vai para a carteira</span>
-                            <span>{formatCurrency(-walletPreview.discountPortion)}</span>
+                            <span>{formatCurrency(-walletPreview.discountKept)}</span>
                           </div>
                         )}
-                        {walletPreview.itemPortion > 0.01 && (
-                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${skipItems ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
-                            <span>{skipItems ? "Não vai para a carteira" : "Vai para a carteira"}</span>
-                            <span>{formatCurrency(-walletPreview.itemPortion)}</span>
+                        {walletPreview.itemToWallet > 0.01 && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-green-700 bg-green-50">
+                            <span>Vai para a carteira</span>
+                            <span>{formatCurrency(-walletPreview.itemToWallet)}</span>
                           </div>
                         )}
-                        {walletPreview.surplus > 0.01 && (
-                          <label className={`flex items-start gap-2 pt-2 ${discountLocksWallet ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                        {walletPreview.itemKept > 0.01 && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-stone-700 bg-stone-100">
+                            <span>Redução dos itens não vai para a carteira</span>
+                            <span>{formatCurrency(-walletPreview.itemKept)}</span>
+                          </div>
+                        )}
+                        {walletPreview.checkboxVisible && (
+                          <label className="flex items-start gap-2 pt-2 cursor-pointer">
                             <input
                               type="checkbox"
-                              className="mt-0.5 rounded border-border disabled:opacity-60"
-                              checked={discountLocksWallet || skipEditWalletCredit}
-                              disabled={discountLocksWallet}
-                              onChange={(e) => { if (!discountLocksWallet) setSkipEditWalletCredit(e.target.checked); }}
+                              className="mt-0.5 rounded border-border"
+                              checked={walletPreview.checkboxChecked}
+                              disabled={walletPreview.checkboxDisabled}
+                              onChange={(e) => setSkipEditWalletCredit(e.target.checked)}
                             />
                             <span className="text-xs text-foreground leading-snug">
-                              {discountLocksWallet
-                                ? "O desconto não vai para a carteira do cliente"
+                              {walletPreview.discountKept > 0.01
+                                ? "Não enviar a redução dos itens para a carteira"
                                 : "Não enviar saldo para a carteira do cliente"}
                             </span>
                           </label>
                         )}
-                        {walletPreview.surplus > 0.01 && (
-                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${discountLocksWallet || skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
+                        {(walletPreview.showWalletLines || walletPreview.checkboxVisible) && (
+                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${walletPreview.discountKept > 0.01 || skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            {discountLocksWallet
-                              ? (walletPreview.itemPortion > 0.01
-                                ? "O desconto nunca vai para a carteira. A redução dos itens entra se o cliente tiver conta."
+                            {walletPreview.discountKept > 0.01
+                              ? (walletPreview.checkboxVisible
+                                ? "O desconto nunca vai para a carteira. A opção vale só para a redução dos itens."
                                 : "O desconto nunca vai para a carteira do cliente.")
                               : skipEditWalletCredit
                                 ? "Ao salvar, este saldo fica na loja e não entra na carteira do cliente."

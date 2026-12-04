@@ -4,9 +4,15 @@ import {
   computeOrderEditSurplus,
   effectivePrepaidAmount,
   nextStatusAfterOrderEdit,
+  orderEditCreditIncrementSql,
   orderEditDiscountEffect,
+  orderEditWalletSkipReason,
+  planClaimGuestOrderSurplus,
+  planOrderEditMoney,
+  resolveEditDiscountAmount,
   shouldFillMissingPaidAmount,
   splitOrderEditSurplus,
+  type OrderEditMoneyState,
 } from "./order-edit-surplus-policy";
 
 test("reducao 440 pago vs 350 total vira 90 de carteira", () => {
@@ -270,40 +276,123 @@ test("desconto ja retido nao volta na edicao seguinte", () => {
   assert.equal(split.creditNow, 0);
 });
 
-test("sem conta do cliente: desconto fica retido e a reducao de itens espera o cadastro", () => {
-  const both = splitOrderEditSurplus({
-    surplus: 130,
-    chargeBase: 350,
-    previousDiscountAmount: 0,
-    nextDiscountAmount: 40,
+function paidOrder(extra: Partial<OrderEditMoneyState> = {}): OrderEditMoneyState {
+  return {
+    discountAmount: 0,
+    total: 200,
+    paidAmount: 200,
+    storeCreditFromEdit: 0,
+    storeCreditWithheldFromEdit: 0,
+    status: "paid",
+    ...extra,
+  };
+}
+
+test("desconto Infinity, NaN ou texto nao apaga o desconto existente", () => {
+  for (const raw of [Infinity, -Infinity, Number.NaN, "abc", "1e999", "", null, -5]) {
+    const decision = resolveEditDiscountAmount({
+      raw,
+      provided: true,
+      existingAmount: 30,
+      chargeBase: 200,
+    });
+    assert.equal(decision.ok, false);
+  }
+  const kept = resolveEditDiscountAmount({
+    raw: undefined,
+    provided: false,
+    existingAmount: 30,
+    chargeBase: 200,
+  });
+  assert.equal(kept.ok, true);
+  if (kept.ok) {
+    assert.equal(kept.amount, 30);
+    assert.equal(kept.keptExisting, true);
+  }
+  const over = resolveEditDiscountAmount({ raw: 250, provided: true, existingAmount: 0, chargeBase: 200 });
+  assert.equal(over.ok, false);
+  const exact = resolveEditDiscountAmount({ raw: 200, provided: true, existingAmount: 0, chargeBase: 200 });
+  assert.equal(exact.ok, true);
+  if (exact.ok) assert.equal(exact.amount, 200);
+});
+
+test("reduzir o desconto devolve o retido e nao pede PIX", () => {
+  const first = planOrderEditMoney(paidOrder(), { chargeBase: 200, nextDiscountAmount: 30 });
+  assert.equal(first.withholdAdded, 30);
+  assert.equal(first.pixDue, 0);
+  assert.equal(first.newStatus, "paid");
+  assert.equal(orderEditWalletSkipReason({
+    discountPortion: first.discountPortion,
+    itemPortion: first.itemPortion,
+    surplus: first.surplus,
+    withholdAdded: first.withholdAdded,
     skipWallet: false,
-    hasCustomerAccount: false,
-  });
-  assert.equal(both.withholdNow, 40);
-  assert.equal(both.creditNow, 0);
-  assert.equal(both.pendingWallet, 90);
+    credited: 0,
+    creditFailed: false,
+    noAccount: false,
+  }), "discount_withheld");
 
-  const discountOnly = splitOrderEditSurplus({
-    surplus: 40,
-    chargeBase: 440,
-    previousDiscountAmount: 0,
-    nextDiscountAmount: 40,
-    hasCustomerAccount: false,
-  });
-  assert.equal(discountOnly.withholdNow, 40);
-  assert.equal(discountOnly.creditNow, 0);
-  assert.equal(discountOnly.pendingWallet, 0);
+  const afterThirty: OrderEditMoneyState = {
+    ...paidOrder(),
+    discountAmount: 30,
+    total: 170,
+    storeCreditWithheldFromEdit: 30,
+  };
+  const backToZero = planOrderEditMoney(afterThirty, { chargeBase: 200, nextDiscountAmount: 0 });
+  assert.equal(backToZero.releaseWithheld, 30);
+  assert.equal(backToZero.netWithheldDelta, -30);
+  assert.equal(backToZero.pixDue, 0);
+  assert.equal(backToZero.newStatus, "paid");
+  assert.equal(backToZero.newTotal, 200);
 
-  const itemsOnly = splitOrderEditSurplus({
-    surplus: 90,
+  const downToTen = planOrderEditMoney(afterThirty, { chargeBase: 200, nextDiscountAmount: 10 });
+  assert.equal(downToTen.releaseWithheld, 20);
+  assert.equal(downToTen.netWithheldDelta, -20);
+  assert.equal(downToTen.pixDue, 0);
+  assert.equal(downToTen.newTotal, 190);
+
+  const upToFifty = planOrderEditMoney(afterThirty, { chargeBase: 200, nextDiscountAmount: 50 });
+  assert.equal(upToFifty.releaseWithheld, 0);
+  assert.equal(upToFifty.withholdAdded, 20);
+  assert.equal(upToFifty.netWithheldDelta, 20);
+  assert.equal(upToFifty.pixDue, 0);
+  assert.equal(upToFifty.newTotal, 150);
+});
+
+test("desconto e reducao de itens na mesma edicao separam retido e carteira", () => {
+  const plan = planOrderEditMoney(paidOrder({ total: 440, paidAmount: 440 }), {
     chargeBase: 350,
-    previousDiscountAmount: 0,
-    nextDiscountAmount: 0,
-    hasCustomerAccount: false,
+    nextDiscountAmount: 40,
   });
-  assert.equal(itemsOnly.withholdNow, 0);
-  assert.equal(itemsOnly.creditNow, 0);
-  assert.equal(itemsOnly.pendingWallet, 90);
+  assert.equal(plan.discountPortion, 40);
+  assert.equal(plan.itemPortion, 90);
+  assert.equal(plan.withholdAdded, 40);
+  assert.equal(plan.creditNow, 90);
+  assert.equal(plan.pixDue, 0);
+});
+
+test("falha da carteira nao devolve o desconto ao claim", () => {
+  const edited = planOrderEditMoney(paidOrder(), { chargeBase: 200, nextDiscountAmount: 30 });
+  const held: OrderEditMoneyState = {
+    ...paidOrder(),
+    discountAmount: edited.nextDiscount,
+    total: edited.newTotal,
+    storeCreditWithheldFromEdit: edited.netWithheldDelta,
+  };
+  assert.equal(planClaimGuestOrderSurplus(held).creditNow, 0);
+  const leaked: OrderEditMoneyState = { ...held, storeCreditWithheldFromEdit: 0 };
+  assert.equal(planClaimGuestOrderSurplus(leaked).creditNow, 30);
+});
+
+test("incremento de credito soma na coluna e aceita devolucao", () => {
+  assert.equal(
+    orderEditCreditIncrementSql("store_credit_withheld_from_edit", 30),
+    "ROUND(COALESCE(`store_credit_withheld_from_edit`, 0) + (30.00), 2)",
+  );
+  assert.equal(
+    orderEditCreditIncrementSql("store_credit_from_edit", -20),
+    "ROUND(COALESCE(`store_credit_from_edit`, 0) + (-20.00), 2)",
+  );
 });
 
 test("chamada sem base da edicao nao retém desconto antigo de novo", () => {
