@@ -183,7 +183,7 @@ export function PreconfirmQueueCardView({
                   event.stopPropagation();
                   onOpenOrder(item);
                 }}
-                className="flex flex-col gap-1.5 rounded-lg px-3 py-1.5 border cursor-pointer hover:brightness-[0.98] bg-white border-violet-200"
+                className="flex flex-col gap-1.5 rounded-lg px-3 py-1.5 border cursor-pointer bg-white border-violet-200 hover:bg-violet-50"
               >
                 <div className="flex items-center gap-2">
                   <div className="flex items-center shrink-0">
