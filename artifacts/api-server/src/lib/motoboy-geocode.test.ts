@@ -638,6 +638,29 @@ describe("geocode http", { concurrency: 1 }, () => {
     });
   });
 
+  test("timeout da origem não trava o CEP do cliente na BrasilAPI", async () => {
+    let brasil = 0;
+    await withFetch((url) => {
+      if (url.includes("brasilapi.com.br")) {
+        brasil += 1;
+        if (brasil === 1) return { status: 0, body: {}, throw: timeoutError() };
+        return {
+          status: 200,
+          body: { location: { coordinates: { latitude: "-23.55", longitude: "-46.63" } } },
+        };
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      assert.deepEqual(await geocodeOriginCep("01001000"), SE_COORDINATES);
+      assert.deepEqual(await geocodeOriginCep("01001000"), SE_COORDINATES);
+      assert.equal(brasil, 1);
+      const customer = await geocodeCepBrasilApi("01001000");
+      assert.ok(customer);
+      assert.ok(Math.abs(customer.lat - (-23.55)) < 1e-6);
+      assert.equal(brasil, 2);
+    });
+  });
+
   test("prazo total da geolocalização não grava falha", async () => {
     let aborted = 0;
     await withFetch((url, init) => {

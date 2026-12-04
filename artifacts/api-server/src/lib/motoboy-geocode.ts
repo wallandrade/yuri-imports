@@ -37,6 +37,8 @@ type HttpResult = {
 const cache = new Map<string, CacheEntry>();
 const destinationCache = new Map<string, CacheEntry>();
 const nominatimCache = new Map<string, { hit: NominatimHit | null; at: number }>();
+/** Falha da origem não entra no cache da BrasilAPI usado pelo CEP do cliente. */
+const originCache = new Map<string, CacheEntry>();
 
 const HIT_TTL_MS = 24 * 60 * 60 * 1000;
 /** Falha definitiva (4xx, CEP inexistente, sem coordenada). Timeout e HTTP 5xx não gravam. */
@@ -170,6 +172,7 @@ export function resetMotoboyGeocodeCacheForTests(): void {
   cache.clear();
   destinationCache.clear();
   nominatimCache.clear();
+  originCache.clear();
   clock = () => Date.now();
   resetNominatimPaceForTests();
   resetGeocodeInflightForTests();
@@ -770,13 +773,10 @@ async function resolveMotoboyCep(cep: string): Promise<GeoCoordinates | null> {
 export async function geocodeOriginCep(cepRaw: string): Promise<GeoCoordinates> {
   const cep = normalizeCep(cepRaw);
   if (cep.length !== 8) return SE_COORDINATES;
-  const cached = cacheGetFrom(cache, cep);
+  const cached = cacheGetFrom(originCache, cep);
   if (cached !== undefined) return cached ?? SE_COORDINATES;
   const result = await lookupBrasilApi(cep);
-  if (result.coords) return result.coords;
-  if (result.transient) {
-    cache.set(cep, { coords: null, at: clock() });
-    trimOldestEntries(cache);
-  }
-  return SE_COORDINATES;
+  originCache.set(cep, { coords: result.transient ? null : result.coords, at: clock() });
+  trimOldestEntries(originCache);
+  return result.coords ?? SE_COORDINATES;
 }
