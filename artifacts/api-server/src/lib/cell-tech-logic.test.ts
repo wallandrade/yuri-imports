@@ -1062,6 +1062,18 @@ test("o DRE gerencial fecha novembro e outubro com os mesmos números da tela", 
   assert.equal(osWithoutCost.sales, 1200);
   assert.equal(osWithoutCost.cost, 450);
   assert.equal(osWithoutCost.profit, 750);
+  const once = weekCloseMoney(
+    { totais: { valor_total: "1000.00", custo_total: "400.00" } },
+    null,
+    {
+      totais: { valor_total: "200.00", custo_total: "50.00", lucro_liquido: "150.00" },
+      data: { totais: { valor_total: "200.00", custo_total: "50.00", lucro_liquido: "150.00" } },
+    },
+  );
+  assert.equal(once.sales, 1200);
+  assert.equal(once.cost, 450);
+  assert.equal(once.profit, 750);
+  assert.equal(once.profit, Math.round(((once.sales ?? 0) - (once.cost ?? 0)) * 100) / 100);
 });
 
 test("o mês fechado sai no dia 1 dentro da janela, mesmo sem caixa, e não repete", () => {
@@ -1177,7 +1189,7 @@ test("DRE incompleto não envia, não grava a chave e o tick seguinte envia", as
     return deliverMonthClose({
       clock,
       alreadySent: keys.has(monthClosePeriodKey(clock.dayKey)),
-      body,
+      load: async () => body,
       windowOpen: () => true,
       prepareTransport: async () => {},
       claim: async (periodKey) => {
@@ -1224,6 +1236,49 @@ test("DRE incompleto não envia, não grava a chave e o tick seguinte envia", as
   assert.equal(again, "idle");
   assert.equal(sent.length, 1);
   assert.equal(keys.size, 1);
+
+  await assert.rejects(() => deliverMonthClose({
+    clock,
+    alreadySent: false,
+    load: async () => {
+      throw new Error("gestao fora");
+    },
+    windowOpen: () => true,
+    prepareTransport: async () => {},
+    claim: async () => {
+      keys.set("erro", "x");
+      return "x";
+    },
+    release: async () => {},
+    send: async () => {
+      sent.push("erro");
+    },
+  }), (error: unknown) => error instanceof Error && error.message === "gestao fora");
+  assert.equal(sent.length, 1);
+  assert.equal(keys.has("erro"), false);
+
+  const dec5 = saoPauloClock(new Date("2026-12-05T15:00:00.000Z"));
+  assert.equal(dec5.dayKey, "2026-12-05");
+  assert.equal(monthCloseDue(dec5), false);
+  let lateClaim = 0;
+  const late = await deliverMonthClose({
+    clock: dec5,
+    alreadySent: false,
+    load: async () => DRE_OUT_NOV,
+    windowOpen: () => true,
+    prepareTransport: async () => {},
+    claim: async () => {
+      lateClaim += 1;
+      return "nao";
+    },
+    release: async () => {},
+    send: async () => {
+      sent.push("tarde");
+    },
+  });
+  assert.equal(late, "closed");
+  assert.equal(lateClaim, 0);
+  assert.equal(sent.length, 1);
 });
 
 test("uma chamada pendurada do Gestão Click estoura em 30 segundos", async () => {

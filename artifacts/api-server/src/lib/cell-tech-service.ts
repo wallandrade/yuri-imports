@@ -388,11 +388,10 @@ async function sendMonthClose(settings: CellTechSettings, readNow: () => Date): 
   if (!monthCloseShouldSend(clock, alreadySent)) return alreadySent ? "idle" : "closed";
   const closedKey = previousMonthKey(clock.dayKey);
   const priorKey = previousMonthKey(`${closedKey}-01`);
-  const body = await loadGestaoDre(settings, priorKey, closedKey);
   return deliverMonthClose({
     clock,
     alreadySent,
-    body,
+    load: () => loadGestaoDre(settings, priorKey, closedKey),
     windowOpen: () => cellTechAutomaticGroupSendOpen(saoPauloClock(readNow())),
     prepareTransport: () => assertCellTechTransport(settings),
     claim: (key) => claimCellTechAlert("month", "mes", key),

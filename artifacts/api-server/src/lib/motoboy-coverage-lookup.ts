@@ -13,8 +13,7 @@ import {
   stripAccents,
   type MotoboyDistanceConfig,
 } from "./motoboy-distance";
-import { geocodeMotoboyCep, geocodeOriginCep } from "./motoboy-geocode";
-import { resolveMotoboyDistanceKm } from "./motoboy-route";
+import { resolveMotoboyCoverageKm } from "./motoboy-quote-budget";
 
 export type MotoboyCoverageMatch = {
   source: "neighborhood" | "distance" | "cep_range";
@@ -130,14 +129,12 @@ export async function lookupMotoboyCoverage(input: {
   }
 
   if (settings.enabled && cep.length === 8) {
-    const destCoords = await geocodeMotoboyCep(cep);
-    let km: number | null = null;
-    if (destCoords) {
-      const originCoords = await geocodeOriginCep(settings.originCep);
-      km = await resolveMotoboyDistanceKm(originCoords, destCoords);
-    }
+    const distance = await resolveMotoboyCoverageKm({ cep, originCep: settings.originCep });
+    const km = distance.timedOut ? null : distance.km;
 
-    const quote = quoteMotoboyDistance({
+    const quote = distance.timedOut
+      ? { outcome: "unavailable" as const }
+      : quoteMotoboyDistance({
       cep,
       bairro,
       cidade,

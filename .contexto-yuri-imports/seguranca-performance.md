@@ -1,6 +1,6 @@
 # Segurança e performance — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-12-04
 
 Controles de segurança/performance **no código** (`artifacts/api-server/src/app.ts` e afins).
 
@@ -8,6 +8,10 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-04 | Consulta de CEP do motoboy não acumula no mapa | `sharedFetches` sai quando o fetch termina, no busy e no aborto. Cache de rota e de geo-distance para em 5.000. HTTP 403 da rota cai na faixa de CEP por 60 s | PIX, senha de baixa e CORS iguais |
+| 2026-12-04 | Pico de CEP do motoboy não derruba a cotação | Até 500 fetches de AwesomeAPI/BrasilAPI, com dedupe pela URL. O teto de 5 continua só no ViaCEP e no Nominatim. Timeout da origem fica 60 s no cache dela, sem null longo e sem entrar no cache do cliente | PIX, senha de baixa e CORS iguais |
+| 2026-12-04 | Lookup de motoboy tem teto por IP e por consulta externa | 40 leituras por IP a cada 10 min, 429 em português, sem token de checkout. 5 geocodificações ao mesmo tempo. Fila do Nominatim com 5 esperando ou 3 s. Cache de 5.000 e “sem resultado” por 1 h. CEP dentro do texto do log sai mascarado | PIX, senha de baixa e CORS iguais |
+| 2026-12-04 | Log do CEP do Motoboy não leva token | `[MotoboyGeocode]` mostra fonte, CEP `09895-***`, status, timeout ou erro e duração. `AWESOMEAPI_KEY` fica só no header `x-api-key` e não entra no log nem no repositório. Falha definitiva fica 5 min na memória do processo; timeout e HTTP 5xx não gravam. Nominatim no máximo 1 req/s | PIX, senha de baixa e CORS iguais |
 | 2026-11-28 | Comprovante novo exige `PAYMENT_PROOF_SECRET` | 32 caracteres aleatórios ou mais, depois do trim. Sem ela, se for curta, ou se for igual à chave do R2, o upload do arquivo responde erro e o pedido não muda. O aviso no boot não mostra o valor. `CLOUDFLARE_R2_SECRET_ACCESS_KEY` só decifra comprovante já gravado com essa chave | Cifra continua SHA-256. PDF, permissão de ver, rate limit e retenção iguais |
 | 2026-11-28 | Comprovante da pré-confirmação não fica público | Tipo e tamanho são conferidos pelos bytes. O arquivo vai cifrado para `uploads/payment-proofs/` no R2, ou cifrado na própria fila se o R2 falhar. A lista não devolve o arquivo. Qualquer login do admin abre. `Cache-Control: private, no-store` | CORS e a senha de baixa iguais. Aprovar continua só com o admin principal |
 | 2026-11-28 | Cookie da senha relê o hash se a gravação falhar | Se outra passagem já gravou o scrypt, o cookie usa esse valor. Se a releitura também falhar, usa o texto que conferiu e não responde 500 | Sem IP em claro |
@@ -96,6 +100,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 - FE: React Query stale/gc, lazy routes, manual chunks Vite.
 - Admin pedidos: texto da busca **não** fica no `Admin.tsx` pai (`AdminOrdersChargesSearchShell` + debounce 300 ms). Poll de visitantes ao vivo (5 s) em `AdminLiveVisitorStats`. Refresh silencioso de pedidos/cobranças usa `startTransition`. Fila de expedição: **um** `GET /api/admin/shipping-queue` (mapa `allocations`), não um GET por pedido pago.
 - SSE com heartbeat; geo IP assíncrono.
+- Geocode do Motoboy: acerto 24 h, falha definitiva 5 min, timeout e HTTP 5xx sem cache. Nominatim no máximo 1 requisição por segundo no processo.
 - Docs de análise de performance na raiz são **históricos** — validar no código antes de seguir recomendações antigas.
 
 ## Incertezas

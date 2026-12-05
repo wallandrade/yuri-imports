@@ -1316,7 +1316,7 @@ export function dreMonthClose(body: unknown, key: string, required = false): Cel
 export async function deliverMonthClose(input: {
   clock: CellTechClock;
   alreadySent: boolean;
-  body: unknown;
+  load: () => Promise<unknown>;
   windowOpen: () => boolean;
   prepareTransport: () => Promise<void>;
   claim: (periodKey: string) => Promise<string | null>;
@@ -1324,10 +1324,11 @@ export async function deliverMonthClose(input: {
   send: (message: string) => Promise<void>;
 }): Promise<"sent" | "idle" | "closed"> {
   if (!monthCloseShouldSend(input.clock, input.alreadySent)) return input.alreadySent ? "idle" : "closed";
+  const body = await input.load();
   const closedKey = previousMonthKey(input.clock.dayKey);
   const priorKey = previousMonthKey(`${closedKey}-01`);
-  const money = dreMonthClose(input.body, closedKey, true);
-  const previous = dreMonthClose(input.body, priorKey);
+  const money = dreMonthClose(body, closedKey, true);
+  const previous = dreMonthClose(body, priorKey);
   const message = buildMonthCloseMessage(closedKey, money, previous);
   if (!input.windowOpen()) return "closed";
   await input.prepareTransport();
