@@ -16,6 +16,12 @@ import {
 const BASE = "https://api.gestaoclick.com/api";
 const CACHE_MS = 60_000;
 const GESTAO_TIMEOUT_MS = 30_000;
+let gestaoTimeoutMs = GESTAO_TIMEOUT_MS;
+
+/** Só para teste. A produção usa 30 s. */
+export function setGestaoRequestTimeout(ms: number): void {
+  gestaoTimeoutMs = ms;
+}
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 8;
 
@@ -85,9 +91,10 @@ async function gestaoGet(
   if (creds.usuarioId) url.searchParams.set("usuario_id", creds.usuarioId);
   if (creds.lojaId) url.searchParams.set("loja_id", creds.lojaId);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GESTAO_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), gestaoTimeoutMs);
+  let response: Response | undefined;
   try {
-    const response = await fetchImpl(url, {
+    response = await fetchImpl(url, {
       signal: controller.signal,
       headers: {
         Accept: "application/json",
@@ -110,6 +117,7 @@ async function gestaoGet(
     recordCellTechGestao(true, "");
     return body;
   } catch (error) {
+    if (response) cancelGestaoBody(response);
     if (error instanceof GestaoClickError) throw error;
     const aborted = controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     const message = aborted ? "O Gestão Click não respondeu a tempo." : (error instanceof Error ? error.message : "");
@@ -121,26 +129,57 @@ async function gestaoGet(
   }
 }
 
-/** O prazo do GET vale até o corpo acabar. Abortar o sinal solta text() mesmo se o stream não fechar. */
+/** Solta o socket. A promessa do cancel não pode ficar sem catch. */
+function cancelGestaoBody(response: Response): void {
+  const body = response.body;
+  if (!body) return;
+  void body.cancel().catch(() => {});
+}
+
+/** O prazo do GET vale até o corpo acabar. No abort, o stream é cancelado. */
 function readGestaoBody(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    cancelGestaoBody(response);
+    return Promise.reject(new DOMException("The operation was aborted", "AbortError"));
+  }
+  const body = response.body;
+  if (!body) return response.text();
+  const reader = body.getReader();
   return new Promise((resolve, reject) => {
     let settled = false;
-    const finish = (run: () => void) => {
+    const chunks: Uint8Array[] = [];
+    const fail = (error: unknown) => {
       if (settled) return;
       settled = true;
       signal.removeEventListener("abort", onAbort);
-      run();
+      reject(error);
     };
-    const onAbort = () => finish(() => reject(new DOMException("The operation was aborted", "AbortError")));
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+      fail(new DOMException("The operation was aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    const pump = (): void => {
+      reader.read().then(
+        ({ done, value }) => {
+          if (settled) return;
+          if (done) {
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            resolve(Buffer.concat(chunks).toString("utf8"));
+            return;
+          }
+          if (value) chunks.push(value);
+          pump();
+        },
+        (error) => fail(error),
+      );
+    };
     if (signal.aborted) {
       onAbort();
       return;
     }
-    signal.addEventListener("abort", onAbort, { once: true });
-    response.text().then(
-      (text) => finish(() => resolve(text)),
-      (error) => finish(() => reject(error)),
-    );
+    pump();
   });
 }
 

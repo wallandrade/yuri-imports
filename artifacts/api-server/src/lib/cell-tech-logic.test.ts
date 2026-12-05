@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { GestaoClickError, gestaoDreQuery, loadCashMonthReports, loadGestaoDre, loadGestaoSituations, type CellTechCredentials } from "./cell-tech-client";
+import { GestaoClickError, gestaoDreQuery, loadCashMonthReports, loadGestaoDre, loadGestaoSituations, setGestaoRequestTimeout, type CellTechCredentials } from "./cell-tech-client";
 import {
   buildDailyReport,
   buildMonthlyReport,
@@ -1300,7 +1300,12 @@ test("DRE incompleto não envia, não grava a chave e o tick seguinte envia", as
 });
 
 test("o corpo que não termina estoura em 30 segundos e o mês não grava a chave", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
+  setGestaoRequestTimeout(20);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
   try {
     const creds: CellTechCredentials = {
       accessToken: "token-teste",
@@ -1308,26 +1313,31 @@ test("o corpo que não termina estoura em 30 segundos e o mês não grava a chav
       usuarioId: "",
       lojaId: "3",
     };
-    const fetchImpl: typeof fetch = async (_input, init) => new Response(
+    let cancelled = 0;
+    const hangingResponse = () => new Response(
       new ReadableStream({
-        start(controller) {
-          const abort = () => {
-            try {
-              controller.error(new DOMException("The operation was aborted", "AbortError"));
-            } catch {
-              /* o stream já fechou */
-            }
-          };
-          if (init?.signal?.aborted) abort();
-          else init?.signal?.addEventListener("abort", abort, { once: true });
+        cancel() {
+          cancelled += 1;
         },
       }),
       { status: 200, headers: { "content-type": "application/json" } },
     );
+    const fetchImpl: typeof fetch = async (_input, _init) => hangingResponse();
+    const lateFetch: typeof fetch = async (_input, init) => {
+      await new Promise<void>((resolve) => {
+        if (init?.signal?.aborted) resolve();
+        else init?.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return hangingResponse();
+    };
     const clock = saoPauloClock(new Date("2026-12-01T11:00:00.000Z"));
     const keys = new Map<string, string>();
     const sent: string[] = [];
-    const pending = deliverMonthClose({
+    const caught = <T>(promise: Promise<T>) => promise.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    const pending = caught(deliverMonthClose({
       clock,
       alreadySent: false,
       load: () => loadGestaoDre(creds, "2026-10", "2026-11", fetchImpl),
@@ -1341,24 +1351,27 @@ test("o corpo que não termina estoura em 30 segundos e o mês não grava a chav
       send: async (message) => {
         sent.push(message);
       },
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(1_000);
-    await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(30_000);
-    await assert.rejects(pending, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
+    }));
+    const closed = await pending;
+    assert.equal(closed.ok, false);
+    assert.ok(!closed.ok && closed.error instanceof GestaoClickError && closed.error.message === "O Gestão Click não respondeu a tempo.");
     assert.equal(keys.size, 0);
     assert.equal(sent.length, 0);
 
-    const situations = loadGestaoSituations(creds, fetchImpl);
+    const situations = caught(loadGestaoSituations(creds, fetchImpl));
+    const listed = await situations;
+    assert.equal(listed.ok, false);
+    const beforeLate = cancelled;
+    const lateBody = caught(loadGestaoDre(creds, "2026-11", "2026-11", lateFetch));
+    const late = await lateBody;
+    assert.equal(late.ok, false);
+    assert.ok(cancelled > beforeLate);
     await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(1_000);
-    await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(30_000);
-    await assert.rejects(situations, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
+    assert.deepEqual(unhandled, []);
+    assert.ok(cancelled >= 3);
   } finally {
-    mock.timers.reset();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    process.off("unhandledRejection", onUnhandled);
+    setGestaoRequestTimeout(30_000);
   }
 });
 
