@@ -13,7 +13,26 @@ export type DistanceEstimate = {
   customerCityLabel: string;
 };
 
+export const GEO_DISTANCE_CACHE_MAX = 5000;
 const geocodeCache = new Map<string, GeoPoint | null>();
+
+function rememberGeo(key: string, value: GeoPoint | null): void {
+  if (geocodeCache.has(key)) geocodeCache.delete(key);
+  geocodeCache.set(key, value);
+  while (geocodeCache.size > GEO_DISTANCE_CACHE_MAX) {
+    const oldest = geocodeCache.keys().next().value;
+    if (oldest === undefined) break;
+    geocodeCache.delete(oldest);
+  }
+}
+
+export function geoDistanceCacheSizeForTests(): number {
+  return geocodeCache.size;
+}
+
+export function rememberGeoDistanceForTests(key: string, point: GeoPoint | null): void {
+  rememberGeo(key, point);
+}
 
 function cacheKey(kind: string, value: string): string {
   return `${kind}:${value.trim().toLowerCase()}`;
@@ -83,7 +102,7 @@ async function geocodeCepBrasilApi(cep: string): Promise<GeoPoint | null> {
     });
     clearTimeout(timer);
     if (!res.ok) {
-      geocodeCache.set(key, null);
+      rememberGeo(key, null);
       return null;
     }
     const data = await res.json() as {
@@ -94,14 +113,14 @@ async function geocodeCepBrasilApi(cep: string): Promise<GeoPoint | null> {
     const lat = Number(data.location?.coordinates?.latitude);
     const lng = Number(data.location?.coordinates?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      geocodeCache.set(key, null);
+      rememberGeo(key, null);
       return null;
     }
     const point = { lat, lng };
-    geocodeCache.set(key, point);
+    rememberGeo(key, point);
     return point;
   } catch {
-    geocodeCache.set(key, null);
+    rememberGeo(key, null);
     return null;
   }
 }
@@ -144,10 +163,10 @@ async function geocodeCityNominatim(city: string, state?: string | null): Promis
       }
     })();
     if (!ran) {
-      geocodeCache.set(key, null);
+      rememberGeo(key, null);
       return null;
     }
-    geocodeCache.set(key, ran);
+    rememberGeo(key, ran);
     return ran;
   }, () => (geocodeCache.has(key) ? geocodeCache.get(key) ?? null : undefined));
   if (paced === NOMINATIM_SKIP) return null;

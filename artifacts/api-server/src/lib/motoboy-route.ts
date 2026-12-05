@@ -2,12 +2,13 @@
 
 import { combineAbortSignals } from "./abort-signals";
 import { haversineKm } from "./motoboy-distance";
-import type { GeoCoordinates } from "./motoboy-geocode";
+import { trimOldestEntries, type GeoCoordinates } from "./motoboy-geocode";
 
 const HIT_TTL_MS = 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 60 * 60 * 1000;
-/** 429 e 5xx da rota não ficam uma hora. */
+/** 403, 429 e 5xx da rota não ficam uma hora. */
 export const MOTOBOY_ROUTE_TRANSIENT_TTL_MS = 60 * 1000;
+export const MOTOBOY_ROUTE_CACHE_MAX = 5000;
 const FETCH_TIMEOUT_MS = 8000;
 const DEFAULT_OSRM_URL = "https://router.project-osrm.org";
 
@@ -23,6 +24,10 @@ export function setMotoboyRouteClockForTests(clock: (() => number) | null): void
 export function resetMotoboyRouteCacheForTests(): void {
   cache.clear();
   routeClock = () => Date.now();
+}
+
+export function motoboyRouteCacheSizeForTests(): number {
+  return cache.size;
 }
 
 function roundCoord(n: number): string {
@@ -162,13 +167,14 @@ export async function roadDistanceKm(
   if ((budget?.aborted || found.timeout || found.status === 0) && found.km == null) {
     return { km: null, httpError: false };
   }
-  const httpError = found.km == null && (found.status === 429 || found.status >= 500);
+  const httpError = found.km == null && (found.status === 403 || found.status === 429 || found.status >= 500);
   cache.set(key, {
     km: found.km,
     at: routeClock(),
     ttlMs: httpError ? MOTOBOY_ROUTE_TRANSIENT_TTL_MS : undefined,
     httpError,
   });
+  trimOldestEntries(cache, MOTOBOY_ROUTE_CACHE_MAX);
   return { km: found.km, httpError };
 }
 

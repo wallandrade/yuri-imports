@@ -184,6 +184,10 @@ export function setMotoboyGeocodeBudgetForTests(ms: number | null): void {
   budgetMs = ms == null ? MOTOBOY_GEOCODE_BUDGET_MS : ms;
 }
 
+export function sharedFetchCountForTests(): number {
+  return sharedFetches.size;
+}
+
 export function resetMotoboyGeocodeCacheForTests(): void {
   cache.clear();
   destinationCache.clear();
@@ -421,18 +425,17 @@ async function requestJson(
   }
   };
   const work = lane === "fallback" ? runFallbackFetch(task, url) : runCepFetch(task, url);
-  work.then(() => {
-    shared.done = true;
-  }, () => {
-    shared.done = true;
+  const finished = work.finally(() => {
+    if (sharedFetches.get(url) === shared) sharedFetches.delete(url);
   });
-  const ran = await waitForCaller(work, budget);
+  const ran = await waitForCaller(finished, budget);
   if (ran === "aborted") leaveSharedFetch(url, shared, lane);
   else shared.waiters = Math.max(0, shared.waiters - 1);
   if (ran === "aborted") {
     return { ok: false, status: 0, data: null, elapsedMs: Date.now() - started, timeout: true };
   }
   if (ran === "busy") {
+    if (sharedFetches.get(url) === shared) sharedFetches.delete(url);
     return { ok: false, status: 0, data: null, elapsedMs: Date.now() - started, timeout: false, error: "ocupado" };
   }
   return ran;

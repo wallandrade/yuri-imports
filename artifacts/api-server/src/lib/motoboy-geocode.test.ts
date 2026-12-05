@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
 
-import { CEP_FETCH_MAX, runFallbackFetch } from "./geocode-inflight";
+import { CEP_FETCH_MAX, runCepFetch, runFallbackFetch } from "./geocode-inflight";
 import { resolveMotoboyCoverageKm, MOTOBOY_COVERAGE_BUDGET_MS } from "./motoboy-quote-budget";
-import { estimateDistanceKmToCustomerCity } from "./geo-distance";
+import { estimateDistanceKmToCustomerCity, GEO_DISTANCE_CACHE_MAX, geoDistanceCacheSizeForTests, rememberGeoDistanceForTests } from "./geo-distance";
 import { haversineKm, quoteMotoboyDistance, SE_COORDINATES } from "./motoboy-distance";
 import { motoboyCoverageLookupRateRule, MOTOBOY_LOOKUP_RATE_MESSAGE } from "./motoboy-lookup-rate";
 import { NOMINATIM_SKIP, paceNominatim, resetNominatimPaceForTests } from "./nominatim-pace";
@@ -13,6 +13,7 @@ import {
   geocodeCepBrasilApi,
   geocodeMotoboyCep,
   geocodeOriginCep,
+  sharedFetchCountForTests,
   maskMotoboyCep,
   MOTOBOY_AWESOME_TIMEOUT_MS,
   MOTOBOY_GEOCODE_BUDGET_MS,
@@ -275,6 +276,94 @@ function countHost(calls: FetchCall[], host: string): number {
 }
 
 describe("geocode http", { concurrency: 1 }, () => {
+  test("sharedFetches volta a zero depois de CEPs distintos", async () => {
+    const n = 12;
+    const assertEmpty = () => assert.equal(sharedFetchCountForTests(), 0);
+
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br")) return { status: 200, body: { lat: "-23.55", lng: "-46.63" } };
+      if (url.includes("brasilapi.com.br")) return { status: 404, body: {} };
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const results = await Promise.all(Array.from({ length: n }, (_item, index) => geocodeMotoboyCep(`01000${String(index).padStart(3, "0")}`)));
+      assert.equal(results.filter(Boolean).length, n);
+      assertEmpty();
+    });
+
+    await withFetch((url) => {
+      if (url.includes("awesomeapi.com.br") || url.includes("brasilapi.com.br")) return { status: 500, body: {} };
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      await Promise.all(Array.from({ length: n }, (_item, index) => geocodeMotoboyCep(`02000${String(index).padStart(3, "0")}`)));
+      assertEmpty();
+    });
+
+    await withFetch((url, init) => {
+      if (url.includes("awesomeapi.com.br") || url.includes("brasilapi.com.br")) {
+        return new Promise((resolve) => {
+          const finish = () => resolve({ status: 0, body: {}, throw: timeoutError() });
+          const timer = setTimeout(finish, 5000);
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            clearTimeout(timer);
+            finish();
+            return;
+          }
+          signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            finish();
+          }, { once: true });
+        });
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      setMotoboyGeocodeBudgetForTests(40);
+      await Promise.all(Array.from({ length: n }, (_item, index) => geocodeMotoboyCep(`03000${String(index).padStart(3, "0")}`)));
+      assertEmpty();
+    });
+
+    await withFetch((url, init) => {
+      if (url.includes("awesomeapi.com.br") || url.includes("brasilapi.com.br")) {
+        return new Promise((resolve) => {
+          const signal = init?.signal;
+          const finish = () => resolve({ status: 0, body: {}, throw: Object.assign(new Error("aborted"), { name: "AbortError" }) });
+          if (signal?.aborted) {
+            finish();
+            return;
+          }
+          signal?.addEventListener("abort", finish, { once: true });
+        });
+      }
+      return { status: 500, body: {}, throw: new Error(url) };
+    }, async () => {
+      const controllers = Array.from({ length: n }, () => new AbortController());
+      const pending = controllers.map((controller, index) => geocodeMotoboyCep(`04000${String(index).padStart(3, "0")}`, controller.signal));
+      await Promise.resolve();
+      for (const controller of controllers) controller.abort();
+      await Promise.all(pending);
+      assertEmpty();
+    });
+
+    await withFetch(() => ({ status: 200, body: { lat: "-23.55", lng: "-46.63" } }), async () => {
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const held = Promise.all(Array.from({ length: CEP_FETCH_MAX }, (_item, index) => runCepFetch(() => gate.then(() => 1), `hold-${index}`)));
+      await Promise.resolve();
+      await Promise.all(Array.from({ length: n }, (_item, index) => geocodeMotoboyCep(`05000${String(index).padStart(3, "0")}`)));
+      assertEmpty();
+      release();
+      await held;
+      assertEmpty();
+    });
+  });
+
+  test("cache de geo-distance para em 5000", () => {
+    for (let index = 0; index < GEO_DISTANCE_CACHE_MAX + 25; index += 1) {
+      rememberGeoDistanceForTests(`cep:${index}`, { lat: -23.5, lng: -46.6 });
+    }
+    assert.equal(geoDistanceCacheSizeForTests(), GEO_DISTANCE_CACHE_MAX);
+  });
+
   test("geocodeMotoboyCep troca o pino genérico pela AwesomeAPI", async () => {
     await withFetch((url) => {
       if (url.includes("brasilapi.com.br")) {
