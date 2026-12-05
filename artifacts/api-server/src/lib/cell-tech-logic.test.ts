@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { GestaoClickError, gestaoDreQuery, loadCashMonthReports, loadGestaoDre, type CellTechCredentials } from "./cell-tech-client";
+import { GestaoClickError, gestaoDreQuery, loadCashMonthReports, loadGestaoDre, loadGestaoSituations, type CellTechCredentials } from "./cell-tech-client";
 import {
   buildDailyReport,
   buildMonthlyReport,
@@ -23,6 +23,7 @@ import {
   monthCloseShouldSend,
   monthCloseMoney,
   weekBounds,
+  weekCloseFromReports,
   weekCloseMoney,
   buildCreatedMessage,
   buildDeadlineMissedMessage,
@@ -1074,6 +1075,23 @@ test("o DRE gerencial fecha novembro e outubro com os mesmos números da tela", 
   assert.equal(once.cost, 450);
   assert.equal(once.profit, 750);
   assert.equal(once.profit, Math.round(((once.sales ?? 0) - (once.cost ?? 0)) * 100) / 100);
+  const vendas = { totais: { valor_total: "1000.00", custo_total: "400.00" } };
+  const osOk = { totais: { valor_total: "200.00", custo_total: "50.00", lucro_liquido: "150.00" } };
+  const ready = { vendas, produtos: null, os: osOk, osFailed: false };
+  const broken = { vendas, produtos: null, os: null, osFailed: true };
+  for (const [current, previous] of [[ready, broken], [broken, ready]] as const) {
+    const pair = weekCloseFromReports(current, previous);
+    assert.equal(pair.osLeftOut, true);
+    assert.equal(pair.current.sales, 1000);
+    assert.equal(pair.current.cost, 400);
+    assert.equal(pair.current.profit, 600);
+    assert.equal(pair.previous.sales, 1000);
+    assert.equal(pair.previous.cost, 400);
+    assert.equal(pair.previous.profit, 600);
+    const message = buildWeekCloseMessage("2026-11-07", pair.current, pair.previous, pair.osLeftOut);
+    assert.match(message, /As OS ficaram de fora\./);
+    assert.match(message, /Fechamos igual à semana anterior/);
+  }
 });
 
 test("o mês fechado sai no dia 1 dentro da janela, mesmo sem caixa, e não repete", () => {
@@ -1281,6 +1299,69 @@ test("DRE incompleto não envia, não grava a chave e o tick seguinte envia", as
   assert.equal(sent.length, 1);
 });
 
+test("o corpo que não termina estoura em 30 segundos e o mês não grava a chave", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const creds: CellTechCredentials = {
+      accessToken: "token-teste",
+      secretAccessToken: "secret-teste",
+      usuarioId: "",
+      lojaId: "3",
+    };
+    const fetchImpl: typeof fetch = async (_input, init) => new Response(
+      new ReadableStream({
+        start(controller) {
+          const abort = () => {
+            try {
+              controller.error(new DOMException("The operation was aborted", "AbortError"));
+            } catch {
+              /* o stream já fechou */
+            }
+          };
+          if (init?.signal?.aborted) abort();
+          else init?.signal?.addEventListener("abort", abort, { once: true });
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+    const clock = saoPauloClock(new Date("2026-12-01T11:00:00.000Z"));
+    const keys = new Map<string, string>();
+    const sent: string[] = [];
+    const pending = deliverMonthClose({
+      clock,
+      alreadySent: false,
+      load: () => loadGestaoDre(creds, "2026-10", "2026-11", fetchImpl),
+      windowOpen: () => true,
+      prepareTransport: async () => {},
+      claim: async (periodKey) => {
+        keys.set(periodKey, "marca");
+        return "marca";
+      },
+      release: async () => {},
+      send: async (message) => {
+        sent.push(message);
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(30_000);
+    await assert.rejects(pending, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
+    assert.equal(keys.size, 0);
+    assert.equal(sent.length, 0);
+
+    const situations = loadGestaoSituations(creds, fetchImpl);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(30_000);
+    await assert.rejects(situations, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
+  } finally {
+    mock.timers.reset();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+});
+
 test("uma chamada pendurada do Gestão Click estoura em 30 segundos", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
@@ -1303,6 +1384,7 @@ test("uma chamada pendurada do Gestão Click estoura em 30 segundos", async () =
     await assert.rejects(pending, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
   } finally {
     mock.timers.reset();
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
 });
 

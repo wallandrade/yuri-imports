@@ -1377,6 +1377,26 @@ export function weekCloseMoney(vendas: unknown, produtos: unknown, os: unknown):
   };
 }
 
+export type CellTechRangeReports = {
+  vendas: unknown;
+  produtos: unknown;
+  os: unknown;
+  osFailed: boolean;
+};
+
+/** Se uma das semanas não trouxe OS, as duas ficam sem OS, para a comparação não misturar critérios. */
+export function weekCloseFromReports(
+  current: CellTechRangeReports,
+  previous: CellTechRangeReports,
+): { current: CellTechMonthClose; previous: CellTechMonthClose; osLeftOut: boolean } {
+  const osLeftOut = current.osFailed || previous.osFailed;
+  return {
+    osLeftOut,
+    current: weekCloseMoney(current.vendas, current.produtos, osLeftOut ? null : current.os),
+    previous: weekCloseMoney(previous.vendas, previous.produtos, osLeftOut ? null : previous.os),
+  };
+}
+
 export function periodDeltaLine(current: number | null, previous: number | null, comparedWith: string): string {
   if (current == null || previous == null) return `Comparação com ${comparedWith}: não veio no relatório.`;
   const delta = roundMoney(current - previous);

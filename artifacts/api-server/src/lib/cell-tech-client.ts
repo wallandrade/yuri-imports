@@ -86,9 +86,8 @@ async function gestaoGet(
   if (creds.lojaId) url.searchParams.set("loja_id", creds.lojaId);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GESTAO_TIMEOUT_MS);
-  let response: Response;
   try {
-    response = await fetchImpl(url, {
+    const response = await fetchImpl(url, {
       signal: controller.signal,
       headers: {
         Accept: "application/json",
@@ -96,8 +95,23 @@ async function gestaoGet(
         "secret-access-token": creds.secretAccessToken,
       },
     });
+    const text = await readGestaoBody(response, controller.signal);
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    if (!response.ok) {
+      const error = new GestaoClickError(messageFrom(body, response.status), response.status);
+      if (cellTechGestaoFailureCounts(response.status)) recordCellTechGestao(false, error.message);
+      throw error;
+    }
+    recordCellTechGestao(true, "");
+    return body;
   } catch (error) {
-    const aborted = error instanceof Error && error.name === "AbortError";
+    if (error instanceof GestaoClickError) throw error;
+    const aborted = controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     const message = aborted ? "O Gestão Click não respondeu a tempo." : (error instanceof Error ? error.message : "");
     recordCellTechGestao(false, message);
     if (aborted) throw new GestaoClickError(message, 408);
@@ -105,20 +119,29 @@ async function gestaoGet(
   } finally {
     clearTimeout(timer);
   }
-  const text = await response.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = null;
-  }
-  if (!response.ok) {
-    const error = new GestaoClickError(messageFrom(body, response.status), response.status);
-    if (cellTechGestaoFailureCounts(response.status)) recordCellTechGestao(false, error.message);
-    throw error;
-  }
-  recordCellTechGestao(true, "");
-  return body;
+}
+
+/** O prazo do GET vale até o corpo acabar. Abortar o sinal solta text() mesmo se o stream não fechar. */
+function readGestaoBody(response: Response, signal: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (run: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      run();
+    };
+    const onAbort = () => finish(() => reject(new DOMException("The operation was aborted", "AbortError")));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    response.text().then(
+      (text) => finish(() => resolve(text)),
+      (error) => finish(() => reject(error)),
+    );
+  });
 }
 
 async function listPages(

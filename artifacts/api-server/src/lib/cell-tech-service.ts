@@ -22,7 +22,7 @@ import {
   previousWeekBounds,
   buildWeekCloseMessage,
   weekBounds,
-  weekCloseMoney,
+  weekCloseFromReports,
   cellTechCounts,
   cellTechWebhookBody,
   filterCellTechOrders,
@@ -375,10 +375,15 @@ async function sendWeekClose(settings: CellTechSettings, dayKey: string, readNow
   const previousBounds = previousWeekBounds(dayKey);
   const currentReports = await loadCashMonthReports(settings, currentBounds.from, currentBounds.to);
   const previousReports = await loadCashMonthReports(settings, previousBounds.from, previousBounds.to);
-  const current = weekCloseMoney(currentReports.vendas, currentReports.produtos, currentReports.os);
-  const previous = weekCloseMoney(previousReports.vendas, previousReports.produtos, previousReports.os);
-  const osLeftOut = currentReports.osFailed || previousReports.osFailed;
-  return sendAutomaticClaimed(settings, "week", "sem", periodKey, buildWeekCloseMessage(dayKey, current, previous, osLeftOut), readNow);
+  const pair = weekCloseFromReports(currentReports, previousReports);
+  return sendAutomaticClaimed(
+    settings,
+    "week",
+    "sem",
+    periodKey,
+    buildWeekCloseMessage(dayKey, pair.current, pair.previous, pair.osLeftOut),
+    readNow,
+  );
 }
 
 async function sendMonthClose(settings: CellTechSettings, readNow: () => Date): Promise<AutomaticSend> {
