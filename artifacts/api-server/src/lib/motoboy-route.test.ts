@@ -6,8 +6,12 @@ import {
   metersToRouteKm,
   parseGoogleDistanceMatrixKm,
   parseOsrmRouteKm,
+  MOTOBOY_ROUTE_CACHE_MAX,
+  MOTOBOY_ROUTE_TRANSIENT_TTL_MS,
+  motoboyRouteCacheSizeForTests,
   resetMotoboyRouteCacheForTests,
   resolveMotoboyDistanceKm,
+  setMotoboyRouteClockForTests,
   resolveMotoboyRouteProvider,
 } from "./motoboy-route";
 
@@ -92,13 +96,166 @@ test("resolveMotoboyDistanceKm usa rota e não Haversine quando OSRM responde", 
   }
 });
 
+test("prazo abortado não grava a falha da rota", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  const controller = new AbortController();
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      controller.abort();
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    }
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.5503898, lng: -46.633081 };
+  const dest = { lat: -23.11694, lng: -46.55028 };
+  try {
+    const first = await resolveMotoboyDistanceKm(origin, dest, controller.signal);
+    assert.ok(first);
+    assert.ok(first > 45 && first < 55, `esperava Haversine nesta consulta, veio ${first}`);
+    const second = await resolveMotoboyDistanceKm(origin, dest);
+    assert.equal(second, 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
+test("403 da rota cai sem linha reta e fica um minuto", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let now = 1_700_000_000_000;
+  let calls = 0;
+  setMotoboyRouteClockForTests(() => now);
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return new Response("{}", { status: 403, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.55, lng: -46.63 };
+  const dest = { lat: -23.7, lng: -46.55 };
+  try {
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), null);
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), null);
+    assert.equal(calls, 1);
+    now += MOTOBOY_ROUTE_TRANSIENT_TTL_MS + 1;
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
+test("cache da rota para em 5000", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 1000 }] }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+  try {
+    for (let index = 0; index < MOTOBOY_ROUTE_CACHE_MAX + 10; index += 1) {
+      await resolveMotoboyDistanceKm({ lat: -23, lng: -46 }, { lat: -23, lng: -46 + index / 100_000 });
+    }
+    assert.equal(motoboyRouteCacheSizeForTests(), MOTOBOY_ROUTE_CACHE_MAX);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
+test("429 e 5xx da rota ficam só um minuto", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let now = 1_700_000_000_000;
+  let calls = 0;
+  setMotoboyRouteClockForTests(() => now);
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return new Response("{}", { status: 502, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.5503898, lng: -46.633081 };
+  const dest = { lat: -23.11694, lng: -46.55028 };
+  try {
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), null);
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), null);
+    assert.equal(calls, 1);
+    now += MOTOBOY_ROUTE_TRANSIENT_TTL_MS + 1;
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
+test("falha de rede da rota não fica em cache", async () => {
+  resetMotoboyRouteCacheForTests();
+  const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
+  process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("econnreset");
+    return new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 65200 }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const origin = { lat: -23.5503898, lng: -46.633081 };
+  const dest = { lat: -23.2, lng: -46.55 };
+  try {
+    const first = await resolveMotoboyDistanceKm(origin, dest);
+    assert.ok(first);
+    assert.notEqual(first, 65.2);
+    assert.equal(await resolveMotoboyDistanceKm(origin, dest), 65.2);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev != null) process.env.MOTOBOY_ROUTE_PROVIDER = prev;
+    else delete process.env.MOTOBOY_ROUTE_PROVIDER;
+    resetMotoboyRouteCacheForTests();
+  }
+});
+
 test("resolveMotoboyDistanceKm cai no Haversine se a rota falhar", async () => {
   resetMotoboyRouteCacheForTests();
   const prev = process.env.MOTOBOY_ROUTE_PROVIDER;
   process.env.MOTOBOY_ROUTE_PROVIDER = "osrm";
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response("{}", {
-    status: 502,
+  globalThis.fetch = async () => new Response(JSON.stringify({ code: "NoRoute", routes: [] }), {
+    status: 200,
     headers: { "content-type": "application/json" },
   });
   try {
@@ -106,6 +263,7 @@ test("resolveMotoboyDistanceKm cai no Haversine se a rota falhar", async () => {
       { lat: -23.5503898, lng: -46.633081 },
       { lat: -23.11694, lng: -46.55028 },
     );
+    assert.ok(km);
     assert.ok(km > 45 && km < 55, `esperava ~49 km em linha reta, veio ${km}`);
   } finally {
     globalThis.fetch = originalFetch;

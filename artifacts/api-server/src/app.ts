@@ -10,6 +10,11 @@ import { acceptedCheckoutTokenSecret, hmacSignaturesMatch } from "./lib/checkout
 import { sensitivePostCredentialBypass } from "./lib/checkout-write-guard";
 import { VERIFY_PASSWORD_PATH, passwordAttemptLimiter } from "./lib/site-password-attempts";
 import { clientIpEnforceEnabled, clientIpLogFields, clientIpSampleLog, limitForSource, selectRateLimitClient, shouldSampleClientIp } from "./lib/client-ip";
+import {
+  MOTOBOY_COVERAGE_LOOKUP_PATH,
+  MOTOBOY_LOOKUP_RATE_MESSAGE,
+  motoboyCoverageLookupRateRule,
+} from "./lib/motoboy-lookup-rate";
 import { isServerToServerPath } from "./lib/server-to-server-paths";
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -85,6 +90,7 @@ const sensitivePublicWritePathPatterns = [
 
 const sensitivePublicReadPaths = new Set([
   "/api/raffles/reservations/lookup",
+  MOTOBOY_COVERAGE_LOOKUP_PATH,
 ]);
 
 const sensitivePublicReadPathPatterns = [
@@ -235,6 +241,7 @@ const publicReadRateRules: Record<string, RateLimitRule> = {
     windowMs: Number(process.env.RL_PUBLIC_KYC_LOOKUP_WINDOW_MS || 10 * 60 * 1000),
     max: Number(process.env.RL_PUBLIC_KYC_LOOKUP_MAX || 25),
   },
+  [MOTOBOY_COVERAGE_LOOKUP_PATH]: motoboyCoverageLookupRateRule(),
 };
 
 const rateBuckets = new Map<string, RateBucket>();
@@ -618,7 +625,8 @@ app.use((req, res, next) => {
     return;
   }
 
-  if (!verifyCheckoutTokenOrReject(req, res)) return;
+  const motoboyLookup = req.path === MOTOBOY_COVERAGE_LOOKUP_PATH;
+  if (!motoboyLookup && !verifyCheckoutTokenOrReject(req, res)) return;
 
   const baseRule = resolvePublicReadRule(req.path);
   const who = rateClient(req);
@@ -648,7 +656,9 @@ app.use((req, res, next) => {
     res.setHeader("Retry-After", String(retryAfterSec));
     res.status(429).json({
       error: "RATE_LIMITED",
-      message: "Muitas tentativas. Tente novamente em instantes.",
+      message: motoboyLookup
+        ? MOTOBOY_LOOKUP_RATE_MESSAGE
+        : "Muitas tentativas. Tente novamente em instantes.",
       retryAfterSec,
     });
     return;
