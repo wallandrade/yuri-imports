@@ -145,13 +145,27 @@ export const useCart = create<CartState>()(
             items: state.items.flatMap((item) => {
               if (item.isBump) {
                 const productId = String(item.bumpProductId || "");
-                const changeIndex = pending.findIndex((row) =>
-                  productId !== "" && row.id === productId && Math.abs(row.sentPrice - Number(item.price)) < 0.001,
-                );
-                if (changeIndex < 0) return [item];
-                const accepted = pending.splice(changeIndex, 1)[0]?.currentPrice;
-                if (!(typeof accepted === "number") || !(accepted > 0)) return [item];
-                return [{ ...item, price: accepted }];
+                if (!productId) return [item];
+                const charged = Number(item.price);
+                const list = Number(item.regularPrice ?? item.price);
+                const take = (sent: number) => {
+                  const index = pending.findIndex((row) =>
+                    row.id === productId && Math.abs(row.sentPrice - sent) < 0.001,
+                  );
+                  if (index < 0) return null;
+                  const accepted = pending[index]?.currentPrice;
+                  if (typeof accepted !== "number" || !(accepted > 0)) return null;
+                  pending.splice(index, 1);
+                  return accepted;
+                };
+                const nextCharged = take(charged);
+                const nextList = Math.abs(list - charged) < 0.001 ? nextCharged : take(list);
+                if (nextCharged == null && nextList == null) return [item];
+                return [{
+                  ...item,
+                  price: nextCharged ?? item.price,
+                  regularPrice: nextList ?? item.regularPrice,
+                }];
               }
               const product = byId?.get(item.id);
               if (byId && (!product || isProductUnavailable(product))) return [];
