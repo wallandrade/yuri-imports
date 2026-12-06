@@ -4,6 +4,7 @@ import {
   inventoryMinasBalancesTable,
   inventoryMotoboyBalancesTable,
   inventorySantaCatarinaBalancesTable,
+  ordersTable,
   productStockReservationsTable,
   productsTable,
 } from "@workspace/db";
@@ -12,9 +13,13 @@ import { customerStockQtyForProduct, customerStockTotals } from "./customer-visi
 import {
   applyInventoryDebitToHold,
   applyInventoryRestoreToHold,
+  activeReservationOrderCount,
+  customerIdentityKeys,
+  customerMayReserve,
   pageStockTotals,
-  quantitiesToReserve,
   reservationExpiresAt,
+  reservationUnits,
+  sentPriceMatchesLine,
   unitPriceForOrderLine,
   type PageStockCommitLine,
   type PageStockReservationView,
@@ -31,6 +36,9 @@ export class PageStockPriceChangedError extends Error {
     this.items = items;
   }
 }
+
+const PHYSICAL_CACHE_MS = 8_000;
+let physicalCache: { at: number; totals: Map<string, number> } | null = null;
 
 /** Mesma soma da promo "até durar o estoque": Motoboy + Minas + Santa Catarina. */
 async function physicalTotals(executor: Pick<typeof db, "select">) {
@@ -59,7 +67,13 @@ export async function loadPageStockViews(
   const result = new Map<string, { available: number; reserved: number }>();
   if (ids.length === 0) return result;
 
-  const physical = await physicalTotals(db);
+  const nowMs = Date.now();
+  const physical = physicalCache && nowMs - physicalCache.at < PHYSICAL_CACHE_MS
+    ? physicalCache.totals
+    : await physicalTotals(db);
+  if (!physicalCache || physicalCache.totals !== physical) {
+    physicalCache = { at: nowMs, totals: physical };
+  }
   const rows = await db
     .select({
       productId: productStockReservationsTable.productId,
@@ -245,6 +259,7 @@ export async function reservePageStockInTransaction(
   orderId: string,
   lines: PageStockCommitLine[],
   now = new Date(),
+  customer?: { document?: string | null; phone?: string | null; email?: string | null } | null,
 ): Promise<void> {
   const ids = [...new Set(lines.map((line) => String(line.productId || "").trim()).filter(Boolean))].sort();
   if (ids.length === 0) return;
@@ -260,6 +275,7 @@ export async function reservePageStockInTransaction(
   const physical = await physicalTotals(tx);
   const openRows = await tx
     .select({
+      orderId: productStockReservationsTable.orderId,
       productId: productStockReservationsTable.productId,
       quantity: productStockReservationsTable.quantity,
       settledQuantity: productStockReservationsTable.settledQuantity,
@@ -291,33 +307,78 @@ export async function reservePageStockInTransaction(
     grouped.set(key, list);
   }
 
-  const availableOf = (productId: string) => pageStockTotals(
-    customerStockQtyForProduct(physical, productId),
-    grouped.get(productId.toLowerCase()) ?? [],
-    now,
-  ).available;
+  const stockLeft = new Map<string, number>();
+  const availableOf = (productId: string) => {
+    const key = productId.toLowerCase();
+    if (!stockLeft.has(key)) {
+      stockLeft.set(key, pageStockTotals(
+        customerStockQtyForProduct(physical, productId),
+        grouped.get(key) ?? [],
+        now,
+      ).available);
+    }
+    return stockLeft.get(key) ?? 0;
+  };
+
+  const buyerKeys = customerIdentityKeys(customer ?? {});
+  const ordersByProduct = new Map<string, Array<{ orderId: string; keys: string[] }>>();
+  if (buyerKeys.length > 0) {
+    const orderIds = [...new Set(openRows.map((row) => String(row.orderId || "").trim()).filter(Boolean))];
+    const customers = orderIds.length === 0 ? [] : await tx
+      .select({
+        id: ordersTable.id,
+        clientDocument: ordersTable.clientDocument,
+        clientPhone: ordersTable.clientPhone,
+        clientEmail: ordersTable.clientEmail,
+      })
+      .from(ordersTable)
+      .where(inArray(ordersTable.id, orderIds));
+    const keysByOrder = new Map(customers.map((row) => [row.id, customerIdentityKeys({
+      document: row.clientDocument,
+      phone: row.clientPhone,
+      email: row.clientEmail,
+    })]));
+    for (const row of openRows) {
+      const key = String(row.productId || "").trim().toLowerCase();
+      const list = ordersByProduct.get(key) ?? [];
+      list.push({
+        orderId: String(row.orderId || ""),
+        keys: keysByOrder.get(String(row.orderId || "")) ?? [],
+      });
+      ordersByProduct.set(key, list);
+    }
+  }
 
   const mismatches: Array<{ id: string; name: string; sentPrice: number; currentPrice: number }> = [];
+  const holds: Array<{ productId: string; quantity: number }> = [];
   for (const line of lines) {
     const product = byId.get(line.productId);
-    if (!product || product.showPageStock !== true || line.skipPriceCheck) continue;
-    const expected = unitPriceForOrderLine(product, line.quantity, availableOf(line.productId), now);
-    if (Math.abs(Number(line.unitPrice) - expected) > 0.001) {
-      mismatches.push({
-        id: line.productId,
-        name: line.name || product.name,
-        sentPrice: Number(line.unitPrice),
-        currentPrice: expected,
-      });
+    if (!product || product.showPageStock !== true) continue;
+    const available = availableOf(line.productId);
+    const activeOrders = activeReservationOrderCount(ordersByProduct.get(line.productId.toLowerCase()) ?? [], buyerKeys);
+    const mayReserve = buyerKeys.length === 0 || customerMayReserve(activeOrders);
+    const reserved = mayReserve ? reservationUnits(line.quantity, available) : 0;
+    if (!line.skipPriceCheck) {
+      const expected = unitPriceForOrderLine(product, line.quantity, available, now);
+      const mixed = product.showPageStock === true && available > 0 && line.quantity > available
+        && pageStockPromoStillMixed(product, now);
+      if (!sentPriceMatchesLine(Number(line.unitPrice), expected, mixed)) {
+        mismatches.push({
+          id: line.productId,
+          name: line.name || product.name,
+          sentPrice: Number(line.unitPrice),
+          currentPrice: expected,
+        });
+      }
+    }
+    stockLeft.set(line.productId.toLowerCase(), Math.max(0, available - reserved));
+    if (reserved > 0) {
+      const existing = holds.find((hold) => hold.productId === line.productId);
+      if (existing) existing.quantity += reserved;
+      else holds.push({ productId: line.productId, quantity: reserved });
     }
   }
   if (mismatches.length > 0) throw new PageStockPriceChangedError(mismatches);
-
-  const holds = quantitiesToReserve(lines.map((line) => ({
-    productId: line.productId,
-    quantity: line.quantity,
-    showPageStock: byId.get(line.productId)?.showPageStock === true,
-  })));
   if (holds.length === 0) return;
 
   const expiresAt = reservationExpiresAt(now);
@@ -328,4 +389,17 @@ export async function reservePageStockInTransaction(
     quantity: hold.quantity,
     expiresAt,
   })));
+}
+
+function pageStockPromoStillMixed(product: {
+  price: string | number;
+  promoPrice?: string | number | null;
+  promoEndsAt?: Date | string | null;
+  promoUntilStock?: boolean | null;
+  promoStockLeft?: number | null;
+}, now: Date): boolean {
+  const regular = Number(product.price || 0);
+  const promo = product.promoPrice == null ? null : Number(product.promoPrice);
+  if (!Number.isFinite(promo) || promo == null || promo <= 0 || promo === regular) return false;
+  return unitPriceForOrderLine({ ...product, showPageStock: false }, 1, null, now) === promo;
 }

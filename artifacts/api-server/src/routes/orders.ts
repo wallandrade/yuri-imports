@@ -25,6 +25,7 @@ import {
 import { getReshipmentByOrderIds } from "../lib/reshipments";
 import {
   applyOrderInventoryDelta,
+  debitOrderInventoryOnce,
   inventoryPoolLabel,
   isInventoryPoolChangeAllowed,
   parseInventoryPool,
@@ -92,7 +93,15 @@ import { resolveCheckoutSeller } from "../lib/assign-checkout-seller";
 import { claimGuestOrdersForCustomer } from "../lib/claim-guest-orders";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
 import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReservations } from "../lib/page-stock";
-import { unitPriceForOrderLine, type PageStockCommitLine } from "../lib/page-stock-logic";
+import {
+  maxLineQuantityFromEnv,
+  orderLinePrices,
+  parseOrderLineQuantity,
+  sentPriceMatchesLine,
+  unitPriceForOrderLine,
+  type PageStockCommitLine,
+} from "../lib/page-stock-logic";
+import { promoPriceStillApplies } from "../lib/promo-stock-logic";
 import { isOrderProductBlocked } from "../lib/product-purchase";
 import {
   FlashCheckoutError,
@@ -1070,6 +1079,17 @@ router.post("/orders", async (req, res) => {
       res.status(400).json({ error: "INVALID_INPUT", message: "Carrinho vazio." });
       return;
     }
+    const maxLineQty = maxLineQuantityFromEnv(process.env.PAGE_STOCK_MAX_LINE_QTY);
+    for (const item of productItems) {
+      if (!String(item?.id || "").trim()) continue;
+      if (!parseOrderLineQuantity(item?.quantity, maxLineQty).ok) {
+        res.status(400).json({
+          error: "INVALID_QUANTITY",
+          message: `Informe uma quantidade inteira de 1 até ${maxLineQty} por produto.`,
+        });
+        return;
+      }
+    }
 
     const productIds = Array.from(new Set(productItems.map((p: { id?: string }) => String(p?.id || "")).filter(Boolean)));
     let productRows = new Map<string, typeof productsTable.$inferSelect>();
@@ -1116,6 +1136,7 @@ router.post("/orders", async (req, res) => {
       }
     }
     const pageStockLines: PageStockCommitLine[] = [];
+    const pageStockLeft = new Map<string, number>();
 
     const unavailableProducts: string[] = [];
     const variantErrors: string[] = [];
@@ -1144,14 +1165,30 @@ router.post("/orders", async (req, res) => {
           anyLineMarkedFlash,
         });
         if (isFlashLine) flashUnits += quantity;
-        const pageAvailable = !current.showPageStock || !pageStockViews
-          ? null
-          : (pageStockViews.get(current.id)?.available ?? pageStockViews.get(current.id.toLowerCase())?.available ?? 0);
+        const stockKey = productId.toLowerCase();
+        if (current.showPageStock && pageStockViews && !pageStockLeft.has(stockKey)) {
+          pageStockLeft.set(stockKey, pageStockViews.get(current.id)?.available ?? pageStockViews.get(stockKey)?.available ?? 0);
+        }
+        const pageAvailable = !current.showPageStock || !pageStockViews ? null : (pageStockLeft.get(stockKey) ?? 0);
+        const promoStill = promoPriceStillApplies(current);
+        const priced = orderLinePrices({
+          quantity,
+          available: pageAvailable,
+          showPageStock: current.showPageStock === true,
+          promoUnit: promoStill ? Number(current.promoPrice) : null,
+          regularUnit: Number(current.price || 0),
+          reserve: current.showPageStock === true && pageAvailable != null,
+        });
+        const catalogUnit = unitPriceForOrderLine(current, quantity, pageAvailable);
+        const useBulk = current.bulkDiscountEnabled === true && Math.abs(catalogUnit - priced.compareUnit) > 0.001;
         const serverUnitPrice = isBump
           ? sentUnitPrice
           : isFlashLine
             ? flashPlan!.unitPrice
-            : resolveUnitPriceForQuantity(current, quantity, pageAvailable);
+            : (useBulk ? catalogUnit : priced.compareUnit);
+        if (current.showPageStock && pageAvailable != null) {
+          pageStockLeft.set(stockKey, Math.max(0, pageAvailable - priced.reservedQuantity));
+        }
         const rawSelectedVariants = normalizeOrderItemVariants(item.selectedVariants);
         const groups = parseVariantGroups(current.variantGroups);
         let selectedVariants = rawSelectedVariants;
@@ -1170,7 +1207,8 @@ router.post("/orders", async (req, res) => {
           ? `${rawName} - ${variantLabel}`
           : rawName;
 
-        if (!isBump && Math.abs(sentUnitPrice - serverUnitPrice) > 0.001) {
+        const mixed = !isBump && !isFlashLine && !useBulk && priced.slices.length > 1;
+        if (!isBump && !sentPriceMatchesLine(sentUnitPrice, serverUnitPrice, mixed)) {
           priceChanges.push({
             id: productId,
             name: current.name,
@@ -1187,19 +1225,22 @@ router.post("/orders", async (req, res) => {
           skipPriceCheck: isBump || isFlashLine,
         });
 
-        return {
+        const slices = isBump || isFlashLine || useBulk
+          ? [{ quantity, unitPrice: serverUnitPrice }]
+          : priced.slices;
+        return slices.map((slice) => ({
           id: productId,
           name: productName,
-          quantity,
-          price: serverUnitPrice,
+          quantity: slice.quantity,
+          price: slice.unitPrice,
           costPrice: Number(current.costPrice || 0),
           image: resolveLineImage(current.image, current.variantGroups, selectedVariants),
           selectedVariants: variantSnapshots.length > 0 ? variantSnapshots : undefined,
           variantLabel: variantLabel || undefined,
           flashOffer: isFlashLine ? true as const : undefined,
-        };
+        }));
       })
-      .flatMap((item) => (item ? [item] : []));
+      .flatMap((item) => item ?? []);
 
     if (variantErrors.length > 0) {
       res.status(400).json({
@@ -3919,28 +3960,42 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
       });
     }
 
-    if (reserveNow && resolvedItems.length > 0) {
+    let inventoryReserved = reserveNow;
+    if (reserveNow && !currentlyReserved) {
+      let picked: Array<{ productId: string; productName: string; quantity: number }> = [];
+      if (resolvedItems.length > 0) {
+        const nextPick = await pickOrderInventoryDebit(nextPool, resolvedItems);
+        if (!nextPick.ok) {
+          res.status(400).json({
+            error: "INSUFFICIENT_STOCK",
+            message: `Estoque ${inventoryPoolLabel(nextPool)} insuficiente para dar baixa: ${nextPick.details}.`,
+          });
+          return;
+        }
+        picked = nextPick.items;
+      }
+      const claimed = await debitOrderInventoryOnce({
+        orderId: id,
+        pool: nextPool,
+        items: picked,
+        orderNumber: order.orderNumber ?? null,
+        clientName: order.clientName || null,
+      });
+      if (!claimed.won) {
+        const [current] = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
+        res.json({
+          ok: true,
+          order: current ? mapOrder(current) : null,
+          inventoryPool: nextPool,
+          inventoryReserved: true,
+          reservedNow: false,
+          alreadyReserved: true,
+        });
+        return;
+      }
+    } else if (reserveNow && resolvedItems.length > 0 && currentPool && currentPool !== nextPool) {
       const nextPick = await pickOrderInventoryDebit(nextPool, resolvedItems);
       if (!nextPick.ok) {
-        if (currentlyReserved && currentPool && currentPool !== nextPool) {
-          try {
-            const rollbackPick = await pickOrderInventoryDebit(currentPool, resolvedItems);
-            await applyOrderInventoryDelta({
-              pool: currentPool,
-              items: rollbackPick.ok ? rollbackPick.items : resolvedItems.map((item) => ({
-                productId: item.productId,
-                productName: item.productName,
-                quantity: item.quantity,
-              })),
-              orderId: id,
-              orderNumber: order.orderNumber ?? null,
-              clientName: order.clientName || null,
-              kind: "reserve",
-            });
-          } catch (rollbackErr) {
-            console.error("Rollback inventory reserve failed:", rollbackErr);
-          }
-        }
         res.status(400).json({
           error: "INSUFFICIENT_STOCK",
           message: `Estoque ${inventoryPoolLabel(nextPool)} insuficiente para dar baixa: ${nextPick.details}.`,
@@ -3955,16 +4010,19 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
         clientName: order.clientName || null,
         kind: "reserve",
       });
+      await db.update(ordersTable)
+        .set({ inventoryPool: nextPool, inventoryReserved: true, updatedAt: new Date() } as any)
+        .where(buildAdminOrderWhere(id, adminScope));
+    } else {
+      inventoryReserved = reserveNow;
+      await db.update(ordersTable)
+        .set({
+          inventoryPool: nextPool,
+          inventoryReserved,
+          updatedAt: new Date(),
+        } as any)
+        .where(buildAdminOrderWhere(id, adminScope));
     }
-
-    const inventoryReserved = reserveNow;
-    await db.update(ordersTable)
-      .set({
-        inventoryPool: nextPool,
-        inventoryReserved,
-        updatedAt: new Date(),
-      } as any)
-      .where(buildAdminOrderWhere(id, adminScope));
 
     const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     broadcastNotification({

@@ -3,18 +3,26 @@ import test from "node:test";
 
 import { isOrderProductBlocked } from "./product-purchase";
 import {
+  activeReservationOrderCount,
   applyInventoryDebitToHold,
   applyInventoryRestoreToHold,
+  customerIdentityKeys,
+  customerMayReserve,
   isPageStockReservationActive,
   markHoldUntilDebit,
+  maxLineQuantityFromEnv,
+  orderLinePrices,
   pageStockAllowsPurchase,
   pageStockPromoApplies,
   pageStockTotals,
+  parseOrderLineQuantity,
   paymentAfterReservationExpiry,
   publicPageStockPayload,
   quantitiesToReserve,
   releaseDoesNotDebitInventory,
   reservationExpiresAt,
+  reservationUnits,
+  sentPriceMatchesLine,
   unitPriceForOrderLine,
 } from "./page-stock-logic";
 
@@ -121,6 +129,53 @@ test("pedido pago continua reservado depois de 1 hora até a baixa, sem desconta
 
   const oldPaidOrders: typeof unpaid[] = [];
   assert.deepEqual(oldPaidOrders.map((row) => markHoldUntilDebit(row)), []);
+});
+
+test("reserva só o disponível e o excedente sai no preço regular", () => {
+  assert.equal(reservationUnits(100, 1), 1);
+  assert.equal(reservationUnits(1000000, 0), 0);
+  assert.equal(pageStockAllowsPurchase(0), true);
+  const mixed = orderLinePrices({
+    quantity: 100,
+    available: 1,
+    showPageStock: true,
+    promoUnit: 80,
+    regularUnit: 100,
+    reserve: true,
+  });
+  assert.equal(mixed.reservedQuantity, 1);
+  assert.deepEqual(mixed.slices, [
+    { quantity: 1, unitPrice: 80 },
+    { quantity: 99, unitPrice: 100 },
+  ]);
+  assert.equal(unitPriceForOrderLine({
+    price: "100",
+    promoPrice: "80",
+    showPageStock: true,
+  }, 100, 1), mixed.compareUnit);
+  assert.equal(sentPriceMatchesLine(mixed.compareUnit, mixed.compareUnit, true), true);
+  assert.equal(sentPriceMatchesLine(80, mixed.compareUnit, true), false);
+});
+
+test("quantidade fora de 1 até o teto não entra, e o padrão é 50", () => {
+  assert.equal(maxLineQuantityFromEnv(undefined), 50);
+  assert.equal(maxLineQuantityFromEnv("abc"), 50);
+  assert.equal(maxLineQuantityFromEnv("20"), 20);
+  assert.equal(parseOrderLineQuantity(3, 50).ok, true);
+  assert.equal(parseOrderLineQuantity(1000000, 50).ok, false);
+  assert.equal(parseOrderLineQuantity(1.5, 50).ok, false);
+  assert.equal(parseOrderLineQuantity(0, 50).ok, false);
+});
+
+test("acima de 3 reservas do mesmo cliente o pedido segue sem reserva", () => {
+  const keys = customerIdentityKeys({ document: "123.456.789-00", phone: "(11) 98888-7777", email: "A@Loja.test" });
+  const rows = [1, 2, 3].map((n) => ({ orderId: `o${n}`, keys }));
+  assert.equal(activeReservationOrderCount(rows, keys), 3);
+  assert.equal(customerMayReserve(3), false);
+  assert.equal(customerMayReserve(2), true);
+  assert.equal(reservationUnits(2, 5), 2);
+  assert.equal(customerIdentityKeys({ document: "", phone: "", email: "" }).length, 0);
+  assert.equal(activeReservationOrderCount(rows, customerIdentityKeys({ email: "outro@loja.test" })), 0);
 });
 
 test("chave desligada não reserva e não muda o preço", () => {

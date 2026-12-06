@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
   db,
   inventoryBalancesTable,
@@ -19,6 +19,7 @@ import {
 import { enrichNameMapWithLegacyOrders, fetchCatalogIndex, loadCatalogContext } from "./inventory-resolve";
 import { inventoryOrderLabel } from "./inventory-movement-reason";
 import { settlePageStockForInventoryMove } from "./page-stock";
+import { mysqlAffectedRows } from "./mysql-affected-rows";
 import {
   registerInventoryEntry,
   registerMinasInventoryEntry,
@@ -269,6 +270,51 @@ export type EnsureOrderInventoryDebitedResult = {
   details?: string;
 };
 
+/** Só o UPDATE que afetou 1 linha ganhou a baixa. O outro clique encontra 0. */
+export function inventoryDebitWon(affectedRows: number): boolean {
+  return affectedRows === 1;
+}
+
+/**
+ * Marca o pedido como baixado só se ainda não estava, e só então mexe no depósito.
+ * A reserva da página sai dentro de applyOrderInventoryDelta, portanto só no clique que ganhou.
+ */
+export async function debitOrderInventoryOnce(params: {
+  orderId: string;
+  pool: InventoryPoolKind;
+  items: Array<{ productId: string; productName: string; quantity: number }>;
+  orderNumber?: number | null;
+  clientName?: string | null;
+  reason?: string;
+}): Promise<{ won: boolean }> {
+  return db.transaction(async (tx) => {
+    const claimed = await tx
+      .update(ordersTable)
+      .set({
+        inventoryReserved: true,
+        inventoryPool: params.pool,
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(ordersTable.id, params.orderId),
+        eq(ordersTable.inventoryReserved, false),
+      ));
+    if (!inventoryDebitWon(mysqlAffectedRows(claimed))) return { won: false };
+    if (params.items.length > 0) {
+      await applyOrderInventoryDelta({
+        pool: params.pool,
+        items: params.items,
+        orderId: params.orderId,
+        orderNumber: params.orderNumber ?? null,
+        clientName: params.clientName || null,
+        kind: "reserve",
+        reasonOverride: params.reason,
+      });
+    }
+    return { won: true };
+  });
+}
+
 /** Baixa o estoque do pedido uma vez (`inventory_reserved`). Só chamar no clique manual (Dar baixa agora). Não duplica. */
 export async function ensureOrderInventoryDebited(
   order: {
@@ -297,30 +343,25 @@ export async function ensureOrderInventoryDebited(
     return { ok: false, alreadyReserved: false, reserved: false, pool, details };
   }
 
+  let picked: Array<{ productId: string; productName: string; quantity: number }> = [];
   if (items.length > 0) {
     const pick = await pickOrderInventoryDebit(pool, items);
     if (!pick.ok) {
       return { ok: false, alreadyReserved: false, reserved: false, pool, details: pick.details };
     }
-    await applyOrderInventoryDelta({
-      pool,
-      items: pick.items,
-      orderId: order.id,
-      orderNumber: order.orderNumber ?? null,
-      clientName: order.clientName || null,
-      kind: "reserve",
-      reasonOverride: opts?.reason,
-    });
+    picked = pick.items;
   }
 
-  await db
-    .update(ordersTable)
-    .set({
-      inventoryPool: pool,
-      inventoryReserved: true,
-      updatedAt: new Date(),
-    } as Record<string, unknown>)
-    .where(eq(ordersTable.id, order.id));
-
+  const claimed = await debitOrderInventoryOnce({
+    orderId: order.id,
+    pool,
+    items: picked,
+    orderNumber: order.orderNumber ?? null,
+    clientName: order.clientName || null,
+    reason: opts?.reason,
+  });
+  if (!claimed.won) {
+    return { ok: true, alreadyReserved: true, reserved: true, pool };
+  }
   return { ok: true, alreadyReserved: false, reserved: true, pool };
 }

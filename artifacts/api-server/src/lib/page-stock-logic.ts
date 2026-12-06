@@ -115,19 +115,145 @@ export function unitPriceForOrderLine(
   now = new Date(),
 ): number {
   const regular = Number(product.price || 0);
-  const base = pageStockPromoApplies(product, available, now) ? Number(product.promoPrice) : regular;
-  const safeBase = Number.isFinite(base) ? base : (Number.isFinite(regular) ? regular : 0);
-  if (!product.bulkDiscountEnabled) return safeBase;
-  const tiers = parseTiers(product.bulkDiscountTiers);
-  if (tiers.length === 0) return safeBase;
+  const safeRegular = Number.isFinite(regular) ? regular : 0;
   const qty = Math.max(1, Math.trunc(Number(quantity) || 1));
-  const tier = tiers.find((item) => qty >= item.minQty && (item.maxQty == null || qty <= item.maxQty));
-  return tier?.unitPrice ?? safeBase;
+  if (product.bulkDiscountEnabled) {
+    const tiers = parseTiers(product.bulkDiscountTiers);
+    const tier = tiers.find((item) => qty >= item.minQty && (item.maxQty == null || qty <= item.maxQty));
+    if (tier) return tier.unitPrice;
+  }
+  const promoValid = pageStockPromoApplies(
+    { ...product, showPageStock: false },
+    null,
+    now,
+  );
+  const priced = orderLinePrices({
+    quantity: qty,
+    available,
+    showPageStock: product.showPageStock === true,
+    promoUnit: promoValid ? Number(product.promoPrice) : null,
+    regularUnit: safeRegular,
+    reserve: false,
+  });
+  return priced.compareUnit;
 }
 
-/** Comprar com disponível 0 segue permitido. */
+/** Comprar com disponível 0 segue permitido. A falta de estoque nunca recusa o pedido. */
 export function pageStockAllowsPurchase(_available: number): boolean {
   return true;
+}
+
+/** Teto por linha. Sem valor válido no ambiente, 50. */
+export const DEFAULT_MAX_LINE_QTY = 50;
+
+export function maxLineQuantityFromEnv(raw: string | undefined | null): number {
+  const n = Number(String(raw ?? "").trim());
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_MAX_LINE_QTY;
+  return Math.min(500, Math.trunc(n));
+}
+
+/** Inteiro de 1 até o teto. Acima disso o pedido nem nasce — não é recusa por estoque. */
+export function parseOrderLineQuantity(
+  raw: unknown,
+  max = DEFAULT_MAX_LINE_QTY,
+): { ok: true; quantity: number } | { ok: false } {
+  if (typeof raw === "boolean" || raw == null) return { ok: false };
+  if (typeof raw === "string" && raw.trim() === "") return { ok: false };
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > max) return { ok: false };
+  return { ok: true, quantity: n };
+}
+
+/** Reserva no máximo o que ainda está disponível. O resto do pedido segue sem reserva. */
+export function reservationUnits(requested: number, available: number): number {
+  const qty = Math.max(0, Math.trunc(Number(requested)) || 0);
+  const stock = Math.max(0, Math.trunc(Number(available)) || 0);
+  return Math.min(qty, stock);
+}
+
+export const MAX_ACTIVE_RESERVATIONS_PER_CUSTOMER = 3;
+
+export function customerIdentityKeys(input: {
+  document?: string | null;
+  phone?: string | null;
+  email?: string | null;
+}): string[] {
+  const keys: string[] = [];
+  const doc = String(input.document || "").replace(/\D/g, "");
+  if (doc.length >= 11) keys.push(`doc:${doc}`);
+  const phone = String(input.phone || "").replace(/\D/g, "");
+  if (phone.length >= 8) keys.push(`tel:${phone}`);
+  const email = String(input.email || "").trim().toLowerCase();
+  if (email.includes("@")) keys.push(`mail:${email}`);
+  return keys;
+}
+
+export function sharesCustomer(left: string[], right: string[]): boolean {
+  if (left.length === 0 || right.length === 0) return false;
+  const known = new Set(left);
+  return right.some((key) => known.has(key));
+}
+
+export function activeReservationOrderCount(
+  rows: Array<{ orderId: string; keys: string[] }>,
+  customerKeys: string[],
+): number {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!sharesCustomer(customerKeys, row.keys)) continue;
+    const id = String(row.orderId || "").trim();
+    if (id) ids.add(id);
+  }
+  return ids.size;
+}
+
+export function customerMayReserve(
+  activeOrders: number,
+  max = MAX_ACTIVE_RESERVATIONS_PER_CUSTOMER,
+): boolean {
+  return activeOrders < max;
+}
+
+export type PricedSlice = { quantity: number; unitPrice: number };
+
+/**
+ * Promoção só até o disponível. O que passa paga o preço regular, na mesma linha.
+ * Chave desligada: a linha inteira segue a regra antiga.
+ */
+export function orderLinePrices(input: {
+  quantity: number;
+  available: number | null;
+  showPageStock: boolean;
+  promoUnit: number | null;
+  regularUnit: number;
+  reserve: boolean;
+}): { slices: PricedSlice[]; reservedQuantity: number; compareUnit: number } {
+  const qty = Math.max(0, Math.trunc(Number(input.quantity)) || 0);
+  const regular = Number(input.regularUnit);
+  const safeRegular = Number.isFinite(regular) ? regular : 0;
+  const promo = input.promoUnit == null ? null : Number(input.promoUnit);
+  const promoOk = promo != null && Number.isFinite(promo) && promo > 0;
+  const promoUnits = !promoOk
+    ? 0
+    : (!input.showPageStock || input.available == null)
+      ? qty
+      : Math.min(qty, Math.max(0, Math.trunc(input.available)));
+  const regularUnits = Math.max(0, qty - promoUnits);
+  const slices: PricedSlice[] = [];
+  if (promoUnits > 0 && promoOk) slices.push({ quantity: promoUnits, unitPrice: promo as number });
+  if (regularUnits > 0) slices.push({ quantity: regularUnits, unitPrice: safeRegular });
+  if (slices.length === 0) slices.push({ quantity: qty, unitPrice: safeRegular });
+  const total = slices.reduce((sum, slice) => sum + slice.quantity * slice.unitPrice, 0);
+  const compareUnit = slices.length === 1 ? slices[0]!.unitPrice : (qty > 0 ? total / qty : safeRegular);
+  const reservedQuantity = input.reserve && input.showPageStock && input.available != null
+    ? reservationUnits(qty, input.available)
+    : 0;
+  return { slices, reservedQuantity, compareUnit };
+}
+
+export function sentPriceMatchesLine(sentUnit: number, compareUnit: number, mixed: boolean): boolean {
+  if (!Number.isFinite(sentUnit) || !Number.isFinite(compareUnit)) return false;
+  return Math.abs(sentUnit - compareUnit) <= (mixed ? 0.01 : 0.001);
 }
 
 /**

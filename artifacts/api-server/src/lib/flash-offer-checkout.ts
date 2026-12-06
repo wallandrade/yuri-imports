@@ -76,7 +76,11 @@ export async function insertOrderConsumingFlash(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     if (pageStock?.lines?.length) {
-      await reservePageStockInTransaction(tx, String(values.id || ""), pageStock.lines);
+      await reservePageStockInTransaction(tx, String(values.id || ""), pageStock.lines, new Date(), {
+        document: values.clientDocument == null ? null : String(values.clientDocument),
+        phone: values.clientPhone == null ? null : String(values.clientPhone),
+        email: values.clientEmail == null ? null : String(values.clientEmail),
+      });
     }
     if (reservationId) {
       const now = new Date();

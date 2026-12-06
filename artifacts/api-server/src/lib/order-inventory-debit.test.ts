@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { inventoryPoolLabel, isDeferredDebitPool, isInventoryPoolChangeAllowed, parseInventoryPool } from "./order-inventory-debit";
+import { inventoryDebitWon, inventoryPoolLabel, isDeferredDebitPool, isInventoryPoolChangeAllowed, parseInventoryPool } from "./order-inventory-debit";
 
 test("santa catarina é pool próprio e só baixa no Dar baixa agora", () => {
   assert.equal(parseInventoryPool("santa_catarina"), "santa_catarina");
@@ -45,6 +45,20 @@ test("enviado sem baixa ainda pode escolher pool e dar baixa depois", () => {
     currentPool: "loja",
     nextPool: "minas",
   }), true);
+});
+
+test("dois cliques simultâneos: só o primeiro affectedRows baixa e solta a reserva", () => {
+  let reserved = false;
+  const cas = () => {
+    if (reserved) return 0;
+    reserved = true;
+    return 1;
+  };
+  const first = inventoryDebitWon(cas());
+  const second = inventoryDebitWon(cas());
+  assert.equal(first, true);
+  assert.equal(second, false);
+  assert.equal(first && !second, true);
 });
 
 test("enviado com baixa feita não troca de pool (exige Pendente)", () => {

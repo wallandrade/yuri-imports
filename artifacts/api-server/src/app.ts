@@ -16,6 +16,7 @@ import {
   motoboyCoverageLookupRateRule,
 } from "./lib/motoboy-lookup-rate";
 import { isServerToServerPath } from "./lib/server-to-server-paths";
+import { ordersPostSkipsRateLimit } from "./lib/orders-write-limit";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ka-imports.com",
@@ -97,6 +98,7 @@ const sensitivePublicReadPathPatterns = [
   /^\/api\/kyc\/check-cpf\/[^/]+$/,
   /^\/api\/kyc\/[^/]+$/,
   /^\/api\/checkout\/draft\/[^/]+$/,
+  /^\/api\/products\/[^/]+\/page-stock$/,
 ];
 
 const CHECKOUT_TOKEN_TTL_MS = Number(process.env.CHECKOUT_TOKEN_TTL_MS || 5 * 60 * 1000);
@@ -242,6 +244,10 @@ const publicReadRateRules: Record<string, RateLimitRule> = {
     max: Number(process.env.RL_PUBLIC_KYC_LOOKUP_MAX || 25),
   },
   [MOTOBOY_COVERAGE_LOOKUP_PATH]: motoboyCoverageLookupRateRule(),
+  "/api/products/:id/page-stock": {
+    windowMs: 60 * 1000,
+    max: Number(process.env.RL_PAGE_STOCK_MAX || 30),
+  },
 };
 
 const rateBuckets = new Map<string, RateBucket>();
@@ -280,6 +286,9 @@ function resolvePublicReadRule(path: string): RateLimitRule | undefined {
   }
   if (/^\/api\/checkout\/draft\/[^/]+$/.test(path)) {
     return publicReadRateRules["/api/checkout/draft/:id"];
+  }
+  if (/^\/api\/products\/[^/]+\/page-stock$/.test(path)) {
+    return publicReadRateRules["/api/products/:id/page-stock"];
   }
   return undefined;
 }
@@ -554,15 +563,43 @@ app.use(async (req, res, next) => {
     return;
   }
 
-  // Backward compatibility: allow checkout order creation from official origins
-  // even if an old frontend bundle misses x-checkout-token.
+  // Loja com Origin/Referer permitido segue sem token e sem limite (bundle antigo).
+  // Sem os dois headers, cai no limite abaixo e não exige token — webhook não chega aqui.
   if (req.path === "/api/orders") {
     const origin = req.get("origin");
     const refererOrigin = getRefererOrigin(req.get("referer"));
-    const originAllowed = !origin || isOriginAllowed(origin);
-    const refererAllowed = !refererOrigin || isOriginAllowed(refererOrigin);
-
-    if (originAllowed && refererAllowed) {
+    if (ordersPostSkipsRateLimit({
+      origin,
+      refererOrigin,
+      isAllowed: (value) => isOriginAllowed(value),
+    })) {
+      next();
+      return;
+    }
+    if (!String(origin || "").trim() && !refererOrigin) {
+      const baseRule = resolvePublicWriteRule(req.path);
+      const who = rateClient(req);
+      const rule = baseRule && who.enforce ? limitForSource(baseRule, who.observed.source) : baseRule;
+      if (rule && rule.max > 0 && rule.windowMs > 0) {
+        const now = Date.now();
+        cleanupExpiredRateBuckets(now);
+        const bucketKey = `${req.path}|${who.limitIp}`;
+        const current = rateBuckets.get(bucketKey);
+        if (!current || current.resetAt <= now) {
+          rateBuckets.set(bucketKey, { count: 1, resetAt: now + rule.windowMs });
+        } else if (current.count >= rule.max) {
+          const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+          res.setHeader("Retry-After", String(retryAfterSec));
+          res.status(429).json({
+            error: "RATE_LIMITED",
+            message: "Muitas tentativas. Tente novamente em instantes.",
+            retryAfterSec,
+          });
+          return;
+        } else {
+          current.count += 1;
+        }
+      }
       next();
       return;
     }
@@ -626,7 +663,8 @@ app.use((req, res, next) => {
   }
 
   const motoboyLookup = req.path === MOTOBOY_COVERAGE_LOOKUP_PATH;
-  if (!motoboyLookup && !verifyCheckoutTokenOrReject(req, res)) return;
+  const pageStockRead = /^\/api\/products\/[^/]+\/page-stock$/.test(req.path);
+  if (!motoboyLookup && !pageStockRead && !verifyCheckoutTokenOrReject(req, res)) return;
 
   const baseRule = resolvePublicReadRule(req.path);
   const who = rateClient(req);
