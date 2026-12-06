@@ -453,6 +453,10 @@ async function ensureProductsColumns(databaseName: string): Promise<void> {
       name: "promo_stock_left",
       sql: "ALTER TABLE products ADD COLUMN promo_stock_left INT NULL",
     },
+    {
+      name: "show_page_stock",
+      sql: "ALTER TABLE products ADD COLUMN show_page_stock TINYINT(1) NOT NULL DEFAULT 0",
+    },
   ];
 
   for (const definition of definitions) {
@@ -460,6 +464,25 @@ async function ensureProductsColumns(databaseName: string): Promise<void> {
       await pool.query(definition.sql);
     }
   }
+}
+
+async function ensureProductStockReservationsTable(databaseName: string): Promise<void> {
+  if (await tableExists("product_stock_reservations", databaseName)) return;
+  await pool.query(`
+    CREATE TABLE product_stock_reservations (
+      id VARCHAR(64) NOT NULL PRIMARY KEY,
+      order_id VARCHAR(255) NOT NULL,
+      product_id VARCHAR(255) NOT NULL,
+      quantity INT NOT NULL,
+      expires_at DATETIME NOT NULL,
+      released_at DATETIME NULL,
+      release_reason VARCHAR(32) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY product_stock_reservations_order_product_uq (order_id, product_id),
+      KEY product_stock_reservations_product_idx (product_id, released_at, expires_at)
+    )
+  `);
+  console.log("[RuntimeSchema] Created table product_stock_reservations");
 }
 
 async function ensureSellersColumns(databaseName: string): Promise<void> {
@@ -1870,6 +1893,7 @@ export async function ensureRuntimeSchema(): Promise<void> {
 
     await ensureOrdersColumns(databaseName);
     await ensureProductsColumns(databaseName);
+    await ensureProductStockReservationsTable(databaseName);
     await ensureSellersColumns(databaseName);
     await ensureCouponsColumns(databaseName);
     await ensureOrderBumpsColumns(databaseName);

@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, ordersTable, productsTable } from "@workspace/db";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { paidLineQuantities, shouldConsumePromoStock } from "./promo-stock-logic";
+import { releasePageStockReservations } from "./page-stock";
 
 export { paidLineQuantities, nextPromoStockLeft, promoPriceStillApplies, shouldConsumePromoStock } from "./promo-stock-logic";
 
@@ -23,7 +24,12 @@ export async function consumePromoStockForPaidOrder(orderId: string): Promise<vo
       .where(eq(ordersTable.id, id))
       .limit(1);
 
-    if (!order || !shouldConsumePromoStock(order)) return;
+    if (!order) return;
+    const status = String(order.status || "").trim().toLowerCase();
+    if (status === "paid" || status === "completed") {
+      await releasePageStockReservations(id, "paid");
+    }
+    if (!shouldConsumePromoStock(order)) return;
 
     const claimed = await db
       .update(ordersTable)

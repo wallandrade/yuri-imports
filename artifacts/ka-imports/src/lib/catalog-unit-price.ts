@@ -4,6 +4,8 @@ export type CatalogPriceProduct = {
   promoEndsAt?: string | Date | null;
   promoUntilStock?: boolean | number | string | null;
   promoStockLeft?: number | null;
+  showPageStock?: boolean | number | string | null;
+  pageStockAvailable?: number | null;
   bulkDiscountEnabled?: boolean | number | string | null;
   bulkDiscountTiers?: unknown;
 };
@@ -44,6 +46,7 @@ function safeJson(raw: string): unknown {
 export function promoPriceStillApplies(product: CatalogPriceProduct, now = new Date()): boolean {
   const promo = product.promoPrice == null ? null : Number(product.promoPrice);
   if (!Number.isFinite(promo) || promo == null || promo <= 0) return false;
+  if (flagOn(product.showPageStock) && product.pageStockAvailable != null && Number(product.pageStockAvailable) <= 0) return false;
   if (flagOn(product.promoUntilStock)) return (product.promoStockLeft ?? 0) > 0;
   if (product.promoEndsAt && now.getTime() > new Date(product.promoEndsAt).getTime()) return false;
   return true;

@@ -1,6 +1,6 @@
 # Arquitetura — Yuri Import
 
-> **Última atualização:** 2026-11-28
+> **Última atualização:** 2026-12-06
 
 Stack, pastas e deploy **como existem no código**. Precedência: código > memória > tipagens.
 
@@ -8,6 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-06 | Coluna `products.show_page_stock` e tabela `product_stock_reservations` | O runtime cria as duas na subida da API. A reserva guarda pedido, produto, quantidade e `expires_at` de 1 hora. Não baixa depósito | `show_stock_quantity` continua só a quantidade crua. Sem `tenant_id`. PIX e a senha de baixa iguais |
 | 2026-11-28 | Comprovante da pré-confirmação no R2, sem coluna nova | `GET /api/admin/orders/:id/payment-preconfirm/proof`. O objeto fica em `uploads/payment-proofs/` de `clayton-assets`, cifrado. A referência continua em `order_payment_preconfirms.proof_url` | `orders.status` igual. Sem `tenant_id`. A URL pública das fotos de produto igual |
 | 2026-11-28 | O `/api` da Vercel leva um segredo de borda | Os dois `vercel.json` mandam `/api` para a DigitalOcean na mesma rota que apaga e grava `x-storefront-proxy-secret`. O fallback da página continua no rewrite | Sem mudança de domínio. O DNS da loja segue na Cloudflare só como nameserver; o `www` aponta para a Vercel |
 | 2026-11-28 | Senha do site com liberação por data | `lib/site-release.ts` decide `GET /api/is-protected`. Chaves `site_release_*` em `site_settings`, fora de `PUBLIC_KEYS`. Sem ALTER | Pedido, PIX e a senha de baixa iguais. Sem `tenant_id` |
@@ -115,7 +116,7 @@ Workspace: `pnpm-workspace.yaml` (`artifacts/*`, `lib/*`, `scripts`).
 
 Schemas em `lib/db/src/schema/*.ts` (export em `index.ts`):
 
-`orders`, `checkout_drafts`, `order_shipments`, `order_activity`, `carrier_loss_incidents`, `custom_charges`, `admin_users`, `admin_sessions`, `customer_users`, `customer_subscriptions`, `customer_store_credits`, `customer_store_credit_ledger`, `coupons`, `products`, `product_cost_history`, `site_settings`, `sellers`, `shipping_options`, `order_bumps`, `kyc_documents`, `social_proof_settings`, `social_proof_fake_entries`, `affiliates`, `affiliate_referrals`, `affiliate_commissions`, `affiliate_credit_uses`, `raffles`, `raffle_reservations`, `raffle_results`, `raffle_promotions`, `support_tickets`, `reshipments`, `manual_reshipments`, `inventory_balances`, `inventory_movements`, `inventory_motoboy_balances`, `inventory_motoboy_movements`, `inventory_minas_balances`, `inventory_minas_movements`, `inventory_santa_catarina_balances`, `inventory_santa_catarina_movements`, `manual_return_items`, `marketing_expenses`, `suppliers`, `supplier_purchases`, `supplier_purchase_items`, `seller_commission_batches`, `motoboy_neighborhoods`, `motoboy_bookings`, `motoboy_cep_ranges`, `shipping_queue`, `admin_images`.
+`orders`, `checkout_drafts`, `order_shipments`, `order_activity`, `carrier_loss_incidents`, `custom_charges`, `admin_users`, `admin_sessions`, `customer_users`, `customer_subscriptions`, `customer_store_credits`, `customer_store_credit_ledger`, `coupons`, `products`, `product_stock_reservations`, `product_cost_history`, `site_settings`, `sellers`, `shipping_options`, `order_bumps`, `kyc_documents`, `social_proof_settings`, `social_proof_fake_entries`, `affiliates`, `affiliate_referrals`, `affiliate_commissions`, `affiliate_credit_uses`, `raffles`, `raffle_reservations`, `raffle_results`, `raffle_promotions`, `support_tickets`, `reshipments`, `manual_reshipments`, `inventory_balances`, `inventory_movements`, `inventory_motoboy_balances`, `inventory_motoboy_movements`, `inventory_minas_balances`, `inventory_minas_movements`, `inventory_santa_catarina_balances`, `inventory_santa_catarina_movements`, `manual_return_items`, `marketing_expenses`, `suppliers`, `supplier_purchases`, `supplier_purchase_items`, `seller_commission_batches`, `motoboy_neighborhoods`, `motoboy_bookings`, `motoboy_cep_ranges`, `shipping_queue`, `admin_images`.
 
 ## Auth (resumo)
 

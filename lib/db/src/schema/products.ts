@@ -29,6 +29,8 @@ export const productsTable = mysqlTable("products", {
   isSoldOut: boolean("is_sold_out").notNull().default(false),
   isLaunch: boolean("is_launch").notNull().default(false),
   showStockQuantity: boolean("show_stock_quantity").notNull().default(false),
+  /** Página pública mostra disponíveis e reservadas. Pedido não pago segura 1 hora. */
+  showPageStock: boolean("show_page_stock").notNull().default(false),
   sortOrder: int("sort_order").notNull().default(0),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),

@@ -90,7 +90,9 @@ import { isCartEligibleForMotoboy, parseMotoboyEligibleProductIds } from "../lib
 import { getChannelPixGateway, isChannelPaymentMethodEnabled } from "../lib/checkout-channel-settings";
 import { resolveCheckoutSeller } from "../lib/assign-checkout-seller";
 import { claimGuestOrdersForCustomer } from "../lib/claim-guest-orders";
-import { consumePromoStockForPaidOrder, promoPriceStillApplies } from "../lib/promo-stock";
+import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
+import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReservations } from "../lib/page-stock";
+import { unitPriceForOrderLine, type PageStockCommitLine } from "../lib/page-stock-logic";
 import { isOrderProductBlocked } from "../lib/product-purchase";
 import {
   FlashCheckoutError,
@@ -333,12 +335,6 @@ async function getMotoboyEligibleProductIds(): Promise<string[]> {
     .limit(1);
   return parseMotoboyEligibleProductIds(rows[0]?.value ?? "");
 }
-
-type BulkDiscountTierInput = {
-  minQty: number;
-  maxQty: number | null;
-  unitPrice: number;
-};
 
 type OrderProductInput = {
   id: string;
@@ -792,60 +788,17 @@ async function runOpenAIVisionOnImageDataUrl(imageData: string): Promise<Trackin
   }
 }
 
-function parseBulkDiscountTiers(raw: unknown): BulkDiscountTierInput[] {
-  if (!raw) return [];
-
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return [];
-
-    const tiers = parsed
-      .map((tier) => {
-        const item = tier as Record<string, unknown>;
-        const minQty = Number(item.minQty);
-        const maxQtyRaw = item.maxQty;
-        const maxQty = maxQtyRaw == null ? null : Number(maxQtyRaw);
-        const unitPrice = Number(item.unitPrice);
-
-        if (!Number.isFinite(minQty) || minQty < 1) return null;
-        if (maxQty !== null && (!Number.isFinite(maxQty) || maxQty < minQty)) return null;
-        if (!Number.isFinite(unitPrice) || unitPrice <= 0) return null;
-
-        return { minQty, maxQty, unitPrice };
-      })
-      .filter((tier): tier is BulkDiscountTierInput => Boolean(tier));
-
-    return tiers.sort((a, b) => a.minQty - b.minQty);
-  } catch {
-    return [];
-  }
-}
-
-function resolveBaseUnitPrice(product: {
+function resolveUnitPriceForQuantity(product: {
   price: string;
   promoPrice: string | null;
   promoEndsAt: Date | null;
   promoUntilStock?: boolean | null;
   promoStockLeft?: number | null;
-}): number {
-  const regularPrice = Number(product.price || 0);
-  if (!promoPriceStillApplies(product)) return regularPrice;
-  return Number(product.promoPrice);
-}
-
-function resolveUnitPriceForQuantity(product: {
-  price: string;
-  promoPrice: string | null;
-  promoEndsAt: Date | null;
+  showPageStock?: boolean | null;
   bulkDiscountEnabled: boolean;
   bulkDiscountTiers: string | null;
-}, quantity: number): number {
-  const base = resolveBaseUnitPrice(product);
-  if (!product.bulkDiscountEnabled) return base;
-  const tiers = parseBulkDiscountTiers(product.bulkDiscountTiers);
-  if (tiers.length === 0) return base;
-  const tier = tiers.find((item) => quantity >= item.minQty && (item.maxQty == null || quantity <= item.maxQty));
-  return tier?.unitPrice ?? base;
+}, quantity: number, pageStockAvailable: number | null): number {
+  return unitPriceForOrderLine(product, quantity, pageStockAvailable);
 }
 
 function buildGuestAccessToken(): string {
@@ -1152,6 +1105,18 @@ router.post("/orders", async (req, res) => {
       return;
     }
 
+    let pageStockViews: Awaited<ReturnType<typeof loadPageStockViews>> | null = null;
+    const flaggedIds = [...productRows.values()].filter((row) => row.showPageStock).map((row) => row.id);
+    if (flaggedIds.length > 0) {
+      try {
+        pageStockViews = await loadPageStockViews(flaggedIds);
+      } catch (err) {
+        console.error("[orders] leitura do estoque da página", err);
+        pageStockViews = null;
+      }
+    }
+    const pageStockLines: PageStockCommitLine[] = [];
+
     const unavailableProducts: string[] = [];
     const variantErrors: string[] = [];
     const priceChanges: Array<{ id: string; name: string; sentPrice: number; currentPrice: number }> = [];
@@ -1179,11 +1144,14 @@ router.post("/orders", async (req, res) => {
           anyLineMarkedFlash,
         });
         if (isFlashLine) flashUnits += quantity;
+        const pageAvailable = !current.showPageStock || !pageStockViews
+          ? null
+          : (pageStockViews.get(current.id)?.available ?? pageStockViews.get(current.id.toLowerCase())?.available ?? 0);
         const serverUnitPrice = isBump
           ? sentUnitPrice
           : isFlashLine
             ? flashPlan!.unitPrice
-            : resolveUnitPriceForQuantity(current, quantity);
+            : resolveUnitPriceForQuantity(current, quantity, pageAvailable);
         const rawSelectedVariants = normalizeOrderItemVariants(item.selectedVariants);
         const groups = parseVariantGroups(current.variantGroups);
         let selectedVariants = rawSelectedVariants;
@@ -1210,6 +1178,14 @@ router.post("/orders", async (req, res) => {
             currentPrice: serverUnitPrice,
           });
         }
+
+        pageStockLines.push({
+          productId,
+          quantity,
+          unitPrice: serverUnitPrice,
+          name: current.name,
+          skipPriceCheck: isBump || isFlashLine,
+        });
 
         return {
           id: productId,
@@ -1381,10 +1357,18 @@ router.post("/orders", async (req, res) => {
       sellerCommissionRateSnapshot: String(sellerCommissionRateSnapshot),
       couponCode:        normalizedCouponCode,
       discountAmount:    computedDiscountAmount > 0 ? String(computedDiscountAmount) : null,
-    }, method === "card_simulation" ? null : flashPlan?.reservationId ?? null);
+    }, method === "card_simulation" ? null : flashPlan?.reservationId ?? null, { lines: pageStockLines });
     } catch (err) {
       if (err instanceof FlashOfferExpiredError) {
         res.status(409).json({ error: "FLASH_EXPIRED", message: "Essa oferta expirou." });
+        return;
+      }
+      if (err instanceof PageStockPriceChangedError) {
+        res.status(409).json({
+          error: "PRICE_CHANGED",
+          message: "Os preços do carrinho foram atualizados. Revise e tente novamente.",
+          items: err.items,
+        });
         return;
       }
       throw err;
@@ -2141,6 +2125,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       await queueOrderPaidWhatsapp(id, true);
     }
     if (isBeingCancelled && !wasAlreadyCancelled) {
+      await releasePageStockReservations(id, "cancelled");
       void sendOutboundWebhook("order_cancelled", {
         id,
         status: nextStatus,
@@ -2582,7 +2567,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       const quantity = Number(item?.quantity) || 0;
       const catalogProduct = editProductRows.get(productId);
       // If product exists in catalog, recalculate price with tiers; otherwise keep sent price (manual/bump items)
-      const price = catalogProduct ? resolveUnitPriceForQuantity(catalogProduct, quantity) : Number(item?.price) || 0;
+      const price = catalogProduct ? resolveUnitPriceForQuantity(catalogProduct, quantity, null) : Number(item?.price) || 0;
       const costPriceRaw = catalogProduct != null ? Number(catalogProduct.costPrice) : Number.NaN;
       const extraQuantity = isChildReshipment
         ? extraQuantityVsParent({ id: productId, quantity }, parentQtyById)

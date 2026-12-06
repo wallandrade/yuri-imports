@@ -9,6 +9,8 @@ import { loadPaidProductSoldMaps } from "../lib/product-sales-db";
 import { emptyProductSoldMaps, soldQtyForProduct } from "../lib/product-sales";
 import { customerStockQtyForProduct, customerStockTotals } from "../lib/customer-visible-stock";
 import { promoPriceStillApplies } from "../lib/promo-stock";
+import { loadPageStockViews, schedulePageStockSweep } from "../lib/page-stock";
+import { publicPageStockPayload } from "../lib/page-stock-logic";
 import { parseVariantGroups, type ProductVariantGroup as ProductVariantGroupInput } from "../lib/variant-groups";
 import { catalogGrantAllows, catalogGrantSecretFromEnv, parseCatalogIds, signCatalogGrant } from "../lib/site-catalog-access";
 import { visitorCatalogAccess } from "../lib/site-catalog-guard";
@@ -44,6 +46,7 @@ type ProductBackupRecord = {
   isSoldOut?: boolean;
   isLaunch?: boolean;
   showStockQuantity?: boolean;
+  showPageStock?: boolean;
   sortOrder?: number;
   createdAt?: string;
   updatedAt?: string;
@@ -168,6 +171,7 @@ function normalizeBackupProduct(raw: ProductBackupRecord): typeof productsTable.
     isSoldOut: raw.isSoldOut === true,
     isLaunch: raw.isLaunch === true,
     showStockQuantity: raw.showStockQuantity === true,
+    showPageStock: raw.showPageStock === true,
     sortOrder: Number.isFinite(sortOrder) ? sortOrder : 0,
     createdAt: parseBackupDate(raw.createdAt),
     updatedAt: parseBackupDate(raw.updatedAt),
@@ -222,6 +226,7 @@ function serializeProductBackup(p: typeof productsTable.$inferSelect): ProductBa
     isSoldOut: Boolean(p.isSoldOut),
     isLaunch: Boolean(p.isLaunch),
     showStockQuantity: Boolean(p.showStockQuantity),
+    showPageStock: Boolean(p.showPageStock),
     sortOrder: Number(p.sortOrder ?? 0),
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
@@ -256,6 +261,7 @@ function mapProduct(p: typeof productsTable.$inferSelect, includeCostPrice = fal
     isSoldOut:   p.isSoldOut,
     isLaunch:    p.isLaunch,
     showStockQuantity: Boolean(p.showStockQuantity),
+    showPageStock: Boolean(p.showPageStock),
     sortOrder:   p.sortOrder,
     createdAt:   p.createdAt.toISOString(),
   };
@@ -323,6 +329,15 @@ router.get("/products", async (req, res) => {
     }
 
     let stockTotals: Map<string, number> | null = null;
+    let pageStockViews: Awaited<ReturnType<typeof loadPageStockViews>> | null = null;
+    if (rows.some((row) => Boolean(row.showPageStock))) {
+      try {
+        pageStockViews = await loadPageStockViews(rows.filter((row) => row.showPageStock).map((row) => row.id));
+        schedulePageStockSweep();
+      } catch (err) {
+        console.error("[API] GET /api/products - page stock:", err);
+      }
+    }
     if (rows.some((row) => Boolean(row.showStockQuantity))) {
       try {
         stockTotals = await loadCustomerVisibleStockTotals();
@@ -336,9 +351,15 @@ router.get("/products", async (req, res) => {
         ...mapProduct(row),
         soldQty: soldQtyForProduct(soldMaps, row.id, row.name),
       };
-      if (!product.showStockQuantity || !stockTotals) return product;
+      const pageView = row.showPageStock
+        ? (pageStockViews?.get(row.id) ?? pageStockViews?.get(row.id.toLowerCase()) ?? null)
+        : null;
+      const withPageStock = pageView
+        ? { ...product, pageStockAvailable: pageView.available, pageStockReserved: pageView.reserved }
+        : product;
+      if (!withPageStock.showStockQuantity || !stockTotals) return withPageStock;
       return {
-        ...product,
+        ...withPageStock,
         stockQty: customerStockQtyForProduct(stockTotals, row.id),
       };
     });
@@ -364,6 +385,49 @@ router.get("/products", async (req, res) => {
       error: "DATABASE_ERROR",
       message: "Falha ao carregar produtos. Tente novamente em alguns instantes."
     });
+  }
+});
+
+/** GET /api/products/:id/page-stock — só disponíveis e reservadas. Sem dados de cliente. */
+router.get("/products/:id/page-stock", async (req, res) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    res.set("Cache-Control", "no-store");
+    const access = await visitorCatalogAccess(req);
+    const grantSecret = catalogGrantSecretFromEnv();
+    const granted = Boolean(
+      grantSecret
+      && id
+      && catalogGrantAllows(String(req.get("x-catalog-grant") || ""), [id], grantSecret, Date.now()),
+    );
+    if (!access.full && !granted) {
+      res.status(401).json({ error: "SITE_LOCKED", message: "A loja está com acesso por senha." });
+      return;
+    }
+    if (!id) {
+      res.json(publicPageStockPayload(null));
+      return;
+    }
+    const [product] = await db
+      .select({
+        id: productsTable.id,
+        isActive: productsTable.isActive,
+        showPageStock: productsTable.showPageStock,
+      })
+      .from(productsTable)
+      .where(eq(productsTable.id, id))
+      .limit(1);
+    if (!product || product.isActive === false || product.showPageStock !== true) {
+      res.json(publicPageStockPayload(null));
+      return;
+    }
+    const views = await loadPageStockViews([product.id]);
+    schedulePageStockSweep();
+    const view = views.get(product.id) ?? views.get(product.id.toLowerCase()) ?? { available: 0, reserved: 0 };
+    res.json(publicPageStockPayload(view));
+  } catch (err) {
+    console.error("[API] GET /api/products/:id/page-stock:", err);
+    res.status(500).json({ error: "DATABASE_ERROR", message: "Falha ao carregar o estoque." });
   }
 });
 
@@ -455,7 +519,7 @@ router.post("/admin/products", requirePrimaryAdmin, forbidSellerStaff, async (re
   try {
     const {
       name, description, category, brand, unit, price,
-      costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, sortOrder,
+      costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, showPageStock, sortOrder,
     } = req.body as {
       name: string; description?: string; category: string; brand?: string | null; unit: string;
       price: number; costPrice?: number | null; promoPrice?: number | null; promoEndsAt?: string | null;
@@ -463,7 +527,7 @@ router.post("/admin/products", requirePrimaryAdmin, forbidSellerStaff, async (re
       bulkDiscountEnabled?: boolean;
       bulkDiscountTiers?: BulkDiscountTierInput[] | null;
       variantGroups?: ProductVariantGroupInput[] | null;
-      image?: string | null; isActive?: boolean; isSoldOut?: boolean; isLaunch?: boolean; showStockQuantity?: boolean; sortOrder?: number;
+      image?: string | null; isActive?: boolean; isSoldOut?: boolean; isLaunch?: boolean; showStockQuantity?: boolean; showPageStock?: boolean; sortOrder?: number;
     };
 
     if (!name?.trim() || !category?.trim() || price == null) {
@@ -501,6 +565,7 @@ router.post("/admin/products", requirePrimaryAdmin, forbidSellerStaff, async (re
       isSoldOut:   isSoldOut === true,
       isLaunch:    isLaunch === true,
       showStockQuantity: showStockQuantity === true,
+      showPageStock: showPageStock === true,
       sortOrder:   sortOrder ?? 0,
     });
 
@@ -663,7 +728,7 @@ router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, asyn
     if (Array.isArray(id)) id = id[0];
       const {
         name, description, category, brand, unit, price,
-        costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, sortOrder,
+        costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, showPageStock, sortOrder,
       } = req.body as Partial<{
         name: string; description: string | null; category: string; brand: string | null; unit: string;
         price: number; costPrice: number | null; promoPrice: number | null; promoEndsAt: string | null;
@@ -671,7 +736,7 @@ router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, asyn
         bulkDiscountEnabled: boolean;
         bulkDiscountTiers: BulkDiscountTierInput[] | null;
         variantGroups: ProductVariantGroupInput[] | null;
-        image: string | null; isActive: boolean; isSoldOut: boolean; isLaunch: boolean; showStockQuantity: boolean; sortOrder: number;
+        image: string | null; isActive: boolean; isSoldOut: boolean; isLaunch: boolean; showStockQuantity: boolean; showPageStock: boolean; sortOrder: number;
       }>;
 
     const updates: Partial<typeof productsTable.$inferInsert> = { updatedAt: new Date() };
@@ -720,6 +785,7 @@ router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, asyn
     if (isSoldOut  !== undefined) updates.isSoldOut   = isSoldOut;
     if (isLaunch   !== undefined) updates.isLaunch    = isLaunch;
     if (showStockQuantity !== undefined) updates.showStockQuantity = showStockQuantity === true;
+    if (showPageStock !== undefined) updates.showPageStock = showPageStock === true;
     if (sortOrder  !== undefined) updates.sortOrder   = sortOrder;
 
     // Record cost price history and backfill recent orders when costPrice changes

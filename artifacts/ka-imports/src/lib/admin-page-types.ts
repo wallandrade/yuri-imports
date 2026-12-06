@@ -152,6 +152,7 @@ export type AdminProduct = {
   isSoldOut?: boolean | null;
   isLaunch?: boolean | null;
   showStockQuantity?: boolean | null;
+  showPageStock?: boolean | null;
   sortOrder?: number | null;
   stock?: number | null;
   bulkDiscountEnabled?: boolean | null;

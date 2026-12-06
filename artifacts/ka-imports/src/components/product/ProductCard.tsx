@@ -55,7 +55,10 @@ function hasVariantGroups(product: Product): boolean {
 }
 
 export function ProductCard({ product, sellerSlug, priority = false, salesRank, layout = "default" }: ProductCardProps) {
-  const hasPromo = product.promoPrice != null && product.promoPrice < product.price;
+  const pageStockClosed = (product as Product & { showPageStock?: boolean; pageStockAvailable?: number | null }).showPageStock === true
+    && (product as Product & { pageStockAvailable?: number | null }).pageStockAvailable != null
+    && Number((product as Product & { pageStockAvailable?: number | null }).pageStockAvailable) <= 0;
+  const hasPromo = !pageStockClosed && product.promoPrice != null && product.promoPrice < product.price;
   const isSoldOut = isCatalogSoldOut(product);
   const isLaunch = (product as Product & { isLaunch?: boolean }).isLaunch === true;
   const bulkDiscountEnabled = (product as Product & { bulkDiscountEnabled?: boolean }).bulkDiscountEnabled === true;

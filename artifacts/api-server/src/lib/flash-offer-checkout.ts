@@ -6,6 +6,8 @@ import {
 import { and, eq, gt } from "drizzle-orm";
 import { isFlashVisitorId } from "./flash-offer-logic";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
+import { reservePageStockInTransaction } from "./page-stock";
+import type { PageStockCommitLine } from "./page-stock-logic";
 
 export class FlashCheckoutError extends Error {
   constructor(
@@ -70,8 +72,12 @@ export async function loadFlashLinePlan(input: {
 export async function insertOrderConsumingFlash(
   values: typeof ordersTable.$inferInsert,
   reservationId: string | null,
+  pageStock?: { lines: PageStockCommitLine[] } | null,
 ): Promise<void> {
   await db.transaction(async (tx) => {
+    if (pageStock?.lines?.length) {
+      await reservePageStockInTransaction(tx, String(values.id || ""), pageStock.lines);
+    }
     if (reservationId) {
       const now = new Date();
       const result = await tx

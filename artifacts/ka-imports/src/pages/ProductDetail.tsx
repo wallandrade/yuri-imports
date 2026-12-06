@@ -4,8 +4,7 @@ import { useGetProducts } from "@workspace/api-client-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/button";
 import { PromoCountdown } from "@/components/product/PromoCountdown";
-import { catalogUnitPrice, promoPriceStillApplies } from "@/lib/catalog-unit-price";
-import { isPromoStillActive } from "@/lib/promo-ends-at";
+import { catalogBaseUnitPrice, catalogUnitPrice, promoPriceStillApplies } from "@/lib/catalog-unit-price";
 import { normalizeSelectedVariants, parseVariantGroups, variantGalleryImages, variantImageFromSelection, variantSelectionError } from "@/lib/product-variants";
 import { isCatalogSoldOut } from "@/lib/product-availability";
 import { useCart } from "@/store/use-cart";
@@ -16,6 +15,8 @@ import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
 import { PHARMA_COMPACT_THEME, useStoreTheme } from "@/lib/store-theme";
 import { PharmaProductPurchase } from "@/components/pharma/PharmaProductPurchase";
+
+const PAGE_STOCK_POLL_MS = 45_000;
 
 type BulkDiscountTier = {
   minQty: number;
@@ -77,10 +78,56 @@ export default function ProductDetail() {
 
   const { data, isLoading, isError } = useGetProducts();
 
-  const product = useMemo(
+  const catalogProduct = useMemo(
     () => data?.products?.find((p) => p.id === productId) ?? null,
     [data?.products, productId],
   );
+  const showPageStock = (catalogProduct as { showPageStock?: boolean } | null)?.showPageStock === true;
+  const [livePageStock, setLivePageStock] = useState<{ available: number; reserved: number } | null>(null);
+
+  useEffect(() => {
+    setLivePageStock(null);
+  }, [productId]);
+
+  useEffect(() => {
+    if (!showPageStock || !productId) return;
+    let cancelled = false;
+    const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+    const pull = async () => {
+      try {
+        const response = await fetch(`${base}/api/products/${encodeURIComponent(productId)}/page-stock`, {
+          credentials: "include",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) return;
+        const body = await response.json() as { showPageStock?: boolean; available?: unknown; reserved?: unknown };
+        if (cancelled || body.showPageStock !== true) return;
+        const available = Math.trunc(Number(body.available));
+        const reserved = Math.trunc(Number(body.reserved));
+        if (!Number.isFinite(available) || !Number.isFinite(reserved)) return;
+        setLivePageStock({ available: Math.max(0, available), reserved: Math.max(0, reserved) });
+      } catch {
+        // Mantém o número do carregamento da página.
+      }
+    };
+    void pull();
+    const timer = window.setInterval(() => void pull(), PAGE_STOCK_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [showPageStock, productId]);
+
+  const product = useMemo(() => {
+    if (!catalogProduct || !livePageStock) return catalogProduct;
+    return {
+      ...catalogProduct,
+      showPageStock: true,
+      pageStockAvailable: livePageStock.available,
+      pageStockReserved: livePageStock.reserved,
+    };
+  }, [catalogProduct, livePageStock]);
 
   const promoEndsAt = (product as { promoEndsAt?: string | null } | null)?.promoEndsAt ?? null;
   const promoUntilStock = (product as { promoUntilStock?: boolean } | null)?.promoUntilStock === true;
@@ -111,6 +158,14 @@ export default function ProductDetail() {
       ? progressiveUnitPrice!
       : (hasPromo ? product.promoPrice! : product.price))
     : 0;
+  const pageStockAvailableRaw = (product as { pageStockAvailable?: number | null } | null)?.pageStockAvailable;
+  const pageStockReservedRaw = (product as { pageStockReserved?: number | null } | null)?.pageStockReserved;
+  const pageStockAvailable = showPageStock && pageStockAvailableRaw != null && Number.isFinite(Number(pageStockAvailableRaw))
+    ? Math.max(0, Math.trunc(Number(pageStockAvailableRaw)))
+    : null;
+  const pageStockReserved = showPageStock && pageStockReservedRaw != null && Number.isFinite(Number(pageStockReservedRaw))
+    ? Math.max(0, Math.trunc(Number(pageStockReservedRaw)))
+    : null;
   const visibleStockQty = (() => {
     const raw = (product as { stockQty?: unknown } | null)?.stockQty;
     if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
@@ -212,6 +267,9 @@ export default function ProductDetail() {
                 {pharma && visibleStockQty != null && (
                   <p className="mt-2 text-sm font-semibold text-foreground">{visibleStockQty} em estoque</p>
                 )}
+                {pharma && pageStockAvailable != null && pageStockReserved != null && (
+                  <p className="mt-1 text-sm font-semibold text-foreground">{pageStockAvailable} disponíveis · {pageStockReserved} reservadas</p>
+                )}
               </div>
 
               {!pharma && (
@@ -232,6 +290,9 @@ export default function ProductDetail() {
                 )}
                 {visibleStockQty != null && (
                   <p className="mt-2 text-sm font-semibold text-foreground">{visibleStockQty} em estoque</p>
+                )}
+                {pageStockAvailable != null && pageStockReserved != null && (
+                  <p className="mt-2 text-sm font-semibold text-foreground">{pageStockAvailable} disponíveis · {pageStockReserved} reservadas</p>
                 )}
                 {isSoldOut && (
                   <p className="mt-2 text-sm font-semibold text-destructive">Produto esgotado no momento.</p>
@@ -385,9 +446,7 @@ export default function ProductDetail() {
                         ? {
                           reservationId: flash.reservation.id,
                           expiresAt: flash.reservation.expiresAt,
-                          catalogPrice: isPromoStillActive(product.promoPrice, product.price, promoEndsAt, Date.now())
-                            ? Number(product.promoPrice)
-                            : product.price,
+                          catalogPrice: catalogBaseUnitPrice(product, new Date(nowMs)),
                         }
                         : undefined,
                     });

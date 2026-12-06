@@ -31,6 +31,8 @@ export type PharmaCatalogProduct = {
   price: number;
   promoPrice?: number | null;
   promoEndsAt?: string | null;
+  showPageStock?: boolean | null;
+  pageStockAvailable?: number | null;
   isSoldOut?: boolean | null;
   soldQty?: number | null;
   sortOrder?: number | null;
@@ -98,6 +100,10 @@ export function pharmaListPrice(product: Pick<PharmaCatalogProduct, "price">): n
   return Number.isFinite(price) ? price : 0;
 }
 
+function pageStockClosesPromo(product: { showPageStock?: boolean | null; pageStockAvailable?: number | null }): boolean {
+  return product.showPageStock === true && product.pageStockAvailable != null && Number(product.pageStockAvailable) <= 0;
+}
+
 /** Preço de venda do card: faixa de 1 caixa, senão promoção abaixo da tabela, senão a tabela. */
 export function pharmaSalePrice(product: PharmaCatalogProduct, nowMs = Date.now()): number {
   const list = pharmaListPrice(product);
@@ -105,7 +111,7 @@ export function pharmaSalePrice(product: PharmaCatalogProduct, nowMs = Date.now(
     const oneBox = tierForQuantity(1, parseBulkTiers(product.bulkDiscountTiers));
     if (oneBox) return oneBox.unitPrice;
   }
-  if (isPromoStillActive(product.promoPrice, list, product.promoEndsAt, nowMs)) {
+  if (!pageStockClosesPromo(product) && isPromoStillActive(product.promoPrice, list, product.promoEndsAt, nowMs)) {
     return Number(product.promoPrice);
   }
   return list;
@@ -118,7 +124,7 @@ export function pharmaOffPercent(listPrice: number, salePrice: number): number |
 
 export function isPharmaPromo(product: PharmaCatalogProduct, nowMs = Date.now()): boolean {
   const list = pharmaListPrice(product);
-  if (isPromoStillActive(product.promoPrice, list, product.promoEndsAt, nowMs)) return true;
+  if (!pageStockClosesPromo(product) && isPromoStillActive(product.promoPrice, list, product.promoEndsAt, nowMs)) return true;
   return Boolean(product.bulkDiscountEnabled) && parseBulkTiers(product.bulkDiscountTiers).length > 0;
 }
 
