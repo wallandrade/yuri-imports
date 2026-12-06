@@ -87,6 +87,7 @@ import {
 import { diffEditedOrderProducts, snapshotProductImage, type OrderEditProductLine } from "../lib/order-activity-format";
 import { clampLineDiscount, lineNetAmount } from "../lib/line-discount";
 import { isMotoboyShippingType, parseFreeShippingMinSubtotalSetting, pickFreeShippingMinSubtotal, resolveShippingCostWithFreeThreshold, shippingTypeAfterMotoboyToNormal } from "../lib/free-shipping";
+import { reservationClientIp } from "../lib/client-ip";
 import { isCartEligibleForMotoboy, parseMotoboyEligibleProductIds } from "../lib/motoboy-eligible-products";
 import { getChannelPixGateway, isChannelPaymentMethodEnabled } from "../lib/checkout-channel-settings";
 import { resolveCheckoutSeller } from "../lib/assign-checkout-seller";
@@ -1400,7 +1401,7 @@ router.post("/orders", async (req, res) => {
       sellerCommissionRateSnapshot: String(sellerCommissionRateSnapshot),
       couponCode:        normalizedCouponCode,
       discountAmount:    computedDiscountAmount > 0 ? String(computedDiscountAmount) : null,
-    }, method === "card_simulation" ? null : flashPlan?.reservationId ?? null, { lines: pageStockLines, clientIp: req.ip || null });
+    }, method === "card_simulation" ? null : flashPlan?.reservationId ?? null, { lines: pageStockLines, clientIp: reservationClientIp({ get: (name) => req.get(name), secret: process.env.STOREFRONT_PROXY_SECRET }) });
     } catch (err) {
       if (err instanceof FlashOfferExpiredError) {
         res.status(409).json({ error: "FLASH_EXPIRED", message: "Essa oferta expirou." });

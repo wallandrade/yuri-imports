@@ -416,8 +416,9 @@ export async function reservePageStockInTransaction(
       if (row.heldUntilDebit) return sum;
       return sum + Math.max(0, Math.trunc(Number(row.quantity)) - Math.trunc(Number(row.settledQuantity) || 0));
     }, 0);
-    const cpfOrders = new Set(productRows.filter((row) => cpfByOrder.get(String(row.orderId || "")) === buyerCpf).map((row) => String(row.orderId || ""))).size;
-    const ipOrders = new Set(productRows.filter((row) => String(row.clientIp || "").trim() === buyerIp && buyerIp).map((row) => String(row.orderId || ""))).size;
+    const unpaidRows = productRows.filter((row) => row.heldUntilDebit !== true);
+    const cpfOrders = new Set(unpaidRows.filter((row) => cpfByOrder.get(String(row.orderId || "")) === buyerCpf).map((row) => String(row.orderId || ""))).size;
+    const ipOrders = new Set(unpaidRows.filter((row) => String(row.clientIp || "").trim() === buyerIp && buyerIp).map((row) => String(row.orderId || ""))).size;
     const physicalQty = customerStockQtyForProduct(physical, line.productId);
     const reserved = cappedUnpaidReservation({
       requested: line.quantity,

@@ -17,6 +17,7 @@ import { queueReportanaDraftComplete, queueReportanaOrderSync } from "../lib/rep
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { recordOrderActivity } from "../lib/order-activity";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction } from "../lib/pix-issue";
+import { reservationClientIp } from "../lib/client-ip";
 import { lookupIpGeo } from "../lib/ip-geo";
 import { isMotoboyShippingType, parseFreeShippingMinSubtotalSetting, pickFreeShippingMinSubtotal, resolveShippingCostWithFreeThreshold } from "../lib/free-shipping";
 import { isCartEligibleForMotoboy, parseMotoboyEligibleProductIds } from "../lib/motoboy-eligible-products";
@@ -563,7 +564,7 @@ router.post("/checkout/pix", async (req, res) => {
       sellerCommissionRateSnapshot: String(sellerCommissionRateSnapshot),
       couponCode:          normalizedCouponCode,
       discountAmount:      computedDiscountAmount > 0 ? String(computedDiscountAmount) : null,
-    }, flashPlan?.reservationId ?? null, { lines: pageStockLines, clientIp: req.ip || null });
+    }, flashPlan?.reservationId ?? null, { lines: pageStockLines, clientIp: reservationClientIp({ get: (name) => req.get(name), secret: process.env.STOREFRONT_PROXY_SECRET }) });
     } catch (err) {
       if (err instanceof FlashOfferExpiredError) {
         res.status(409).json({ error: "FLASH_EXPIRED", message: "Essa oferta expirou." });

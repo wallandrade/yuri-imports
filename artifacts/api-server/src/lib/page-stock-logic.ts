@@ -418,14 +418,18 @@ export function applyInventoryRestoreToHold<T extends PageStockReservationView>(
   };
 }
 
-/** Só a reserva do mesmo id da baixa. Id órfão de outro item não solta esta linha. */
+/**
+ * Só a reserva do produto que a baixa escolheu.
+ * Id órfão sem o id do pedido não solta outra linha.
+ * O picker, quando troca pelo saldo órfão do mesmo nome, manda sourceProductId.
+ */
 export function debitQuantitiesForReservations(
   rows: Array<{ productId: string }>,
-  items: Array<{ productId: string; quantity: number }>,
+  items: Array<{ productId: string; quantity: number; sourceProductId?: string | null }>,
 ): Map<string, number> {
   const leftover = new Map<string, number>();
   for (const item of items) {
-    const key = String(item.productId || "").trim().toLowerCase();
+    const key = String(item.sourceProductId || item.productId || "").trim().toLowerCase();
     const qty = Math.trunc(Number(item.quantity));
     if (!key || !Number.isFinite(qty) || qty <= 0) continue;
     leftover.set(key, (leftover.get(key) ?? 0) + qty);

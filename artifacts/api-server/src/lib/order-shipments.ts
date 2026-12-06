@@ -582,7 +582,7 @@ export async function ensurePackageInventoryDebited(
     return { ok: false, alreadyReserved: false, reserved: false, pool, details };
   }
 
-  let picked: Array<{ productId: string; productName: string; quantity: number }> = [];
+  let picked: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
   if (resolved.length > 0) {
     const pick = await pickOrderInventoryDebit(pool, resolved);
     if (!pick.ok) {

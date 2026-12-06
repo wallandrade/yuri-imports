@@ -309,6 +309,17 @@ test("desfazer baixa não vira reserva sem prazo e id órfão não solta outra l
     [{ productId: "orphan-9", quantity: 2 }],
   );
   assert.equal(assigned.get("catalog-1"), undefined);
+  const sameProduct = debitQuantitiesForReservations(
+    [{ productId: "catalog-1" }],
+    [{ productId: "orphan-9", quantity: 2, sourceProductId: "catalog-1" }],
+  );
+  assert.equal(sameProduct.get("catalog-1"), 2);
+  const otherProduct = debitQuantitiesForReservations(
+    [{ productId: "catalog-1" }, { productId: "catalog-2" }],
+    [{ productId: "orphan-9", quantity: 2, sourceProductId: "catalog-2" }],
+  );
+  assert.equal(otherProduct.get("catalog-1"), undefined);
+  assert.equal(otherProduct.get("catalog-2"), 2);
 
   const shrunk = resizeReservationToQuantity({
     quantity: 4,

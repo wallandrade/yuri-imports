@@ -7,6 +7,7 @@ import {
   limitForSource,
   parseClientIpEnforce,
   parseUnverifiedRateMax,
+  reservationClientIp,
   resolveClientIp,
   selectRateLimitClient,
   shouldSampleClientIp,
@@ -20,6 +21,19 @@ function lookup(headers: Record<string, string>, secret: string | null = SECRET)
     secret,
   });
 }
+
+test("reserva da página usa o visitante da Vercel e ignora o ingress", () => {
+  const headers: Record<string, string> = {
+    "x-storefront-proxy-secret": SECRET,
+    "x-real-ip": "203.0.113.10",
+  };
+  assert.equal(reservationClientIp({ get: (name) => headers[name.toLowerCase()], secret: SECRET }), "203.0.113.10");
+  assert.equal(reservationClientIp({ get: () => undefined, secret: SECRET }), null);
+  assert.equal(reservationClientIp({
+    get: (name) => (name.toLowerCase() === "x-real-ip" ? "203.0.113.10" : undefined),
+    secret: "curto",
+  }), null);
+});
 
 test("atrás da Vercel o visitante é o x-real-ip, não o primeiro encaminhado", () => {
   const decision = lookup({

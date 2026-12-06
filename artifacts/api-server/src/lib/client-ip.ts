@@ -151,6 +151,17 @@ function secretsMatch(presented: string, expected: string): boolean {
   return crypto.timingSafeEqual(left, right);
 }
 
+/**
+ * IP da reserva da página. Só o visitante provado pela Vercel.
+ * `req.ip` com trust proxy 1 é o ingress e travaria a loja inteira no teto de 3.
+ * Sem o segredo, não há IP: o pedido segue e não reserva.
+ */
+export function reservationClientIp(input: ClientIpLookup): string | null {
+  const decision = resolveClientIp(input);
+  if (decision.source !== "vercel") return null;
+  return decision.ip;
+}
+
 export function resolveClientIp(input: ClientIpLookup): ClientIpDecision {
   const secret = String(input.secret ?? "");
   const presented = String(input.get(STOREFRONT_PROXY_SECRET_HEADER) ?? "");

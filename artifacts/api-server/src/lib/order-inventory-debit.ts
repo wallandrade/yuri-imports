@@ -180,7 +180,7 @@ export async function pickOrderInventoryDebit(
   items: ResolvedOrderInventoryItem[],
 ): Promise<{
   ok: true;
-  items: Array<{ productId: string; productName: string; quantity: number }>;
+  items: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }>;
 } | {
   ok: false;
   details: string;
@@ -188,7 +188,7 @@ export async function pickOrderInventoryDebit(
   if (items.length === 0) return { ok: true, items: [] };
   const named = await listNamedBalancesForPool(pool);
   const stockByProduct = buildNamedStockMap(named.balances);
-  const debitItems: Array<{ productId: string; productName: string; quantity: number }> = [];
+  const debitItems: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
   const insufficient: string[] = [];
   for (const item of items) {
     const picked = pickNamedInventoryDebit({
@@ -208,6 +208,7 @@ export async function pickOrderInventoryDebit(
       productId: picked.productId,
       productName: picked.productName,
       quantity: item.quantity,
+      sourceProductId: item.productId,
     });
   }
   if (insufficient.length > 0) {
@@ -218,7 +219,7 @@ export async function pickOrderInventoryDebit(
 
 export async function applyOrderInventoryDelta(params: {
   pool: InventoryPoolKind;
-  items: Array<{ productId: string; productName: string; quantity: number }>;
+  items: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string | null }>;
   orderId: string;
   orderNumber?: number | null;
   clientName: string | null;
@@ -282,7 +283,7 @@ export function inventoryDebitWon(affectedRows: number): boolean {
 export async function debitOrderInventoryOnce(params: {
   orderId: string;
   pool: InventoryPoolKind;
-  items: Array<{ productId: string; productName: string; quantity: number }>;
+  items: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string | null }>;
   orderNumber?: number | null;
   clientName?: string | null;
   reason?: string;
@@ -343,7 +344,7 @@ export async function ensureOrderInventoryDebited(
     return { ok: false, alreadyReserved: false, reserved: false, pool, details };
   }
 
-  let picked: Array<{ productId: string; productName: string; quantity: number }> = [];
+  let picked: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
   if (items.length > 0) {
     const pick = await pickOrderInventoryDebit(pool, items);
     if (!pick.ok) {
