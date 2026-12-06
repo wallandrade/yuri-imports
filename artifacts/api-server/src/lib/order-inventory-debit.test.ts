@@ -2,7 +2,25 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { debitInventoryAfterClaim, inventoryDebitWon, inventoryPoolLabel, isDeferredDebitPool, isInventoryPoolChangeAllowed, parseInventoryPool, rollbackReleasedPoolDebit } from "./order-inventory-debit";
+import {
+  debitInventoryAfterClaim,
+  inventoryDebitWon,
+  inventoryPoolLabel,
+  isDeferredDebitPool,
+  isInventoryPoolChangeAllowed,
+  itemsForPoolRelease,
+  logInventoryPoolSwapFailure,
+  parseInventoryPool,
+  rollbackReleasedPoolDebit,
+  runInventoryPoolSwap,
+  type InventoryMoveItem,
+} from "./order-inventory-debit";
+import {
+  applyInventoryDebitToHold,
+  applyInventoryRestoreToHold,
+  debitQuantitiesForReservations,
+  type PageStockReservationView,
+} from "./page-stock-logic";
 
 test("santa catarina é pool próprio e só baixa no Dar baixa agora", () => {
   assert.equal(parseInventoryPool("santa_catarina"), "santa_catarina");
@@ -122,34 +140,354 @@ test("falha no meio da baixa desfaz tudo e o retry não duplica", async () => {
   assert.equal(openConnections, 0);
 });
 
-test("troca Motoboy para Minas sem estoque devolve a baixa e o retry não credita de novo", async () => {
-  const qty = 2;
-  const start = { motoboy: 3, minas: 0, pageSettled: true, pool: "motoboy", reserved: true };
-  let state = { ...start };
+type Hold = PageStockReservationView & { productId: string };
 
-  const attempt = async () => {
-    state = { ...state, motoboy: state.motoboy + qty, pageSettled: false };
-    const destinationHasStock = state.minas >= qty;
-    if (!destinationHasStock) {
-      await rollbackReleasedPoolDebit(async () => {
-        state = { ...state, motoboy: state.motoboy - qty, pageSettled: true };
-      });
-      return "INSUFFICIENT_STOCK" as const;
+const tirzRelease: InventoryMoveItem[] = [{
+  productId: "old-tirz",
+  productName: "Tirzepatida",
+  quantity: 2,
+  sourceProductId: "catalog-tirz",
+  fallbackProductId: "old-tirz",
+}];
+
+const tirzDestination: InventoryMoveItem[] = [{
+  productId: "catalog-tirz",
+  productName: "Tirzepatida",
+  quantity: 2,
+  sourceProductId: "catalog-tirz",
+  fallbackProductId: "old-tirz",
+}];
+
+function settledHold(productId: string): Hold {
+  return {
+    productId,
+    quantity: 2,
+    settledQuantity: 2,
+    heldUntilDebit: false,
+    expiresAt: new Date("2026-12-06T12:00:00Z"),
+    releasedAt: new Date("2026-12-06T13:00:00Z"),
+    releaseReason: "debited",
+  };
+}
+
+function moveHolds(rows: Hold[], items: InventoryMoveItem[], direction: "debit" | "restore"): Hold[] {
+  const qty = debitQuantitiesForReservations(rows, items);
+  return rows.map((row) => {
+    const move = qty.get(row.productId.trim().toLowerCase()) ?? 0;
+    if (move <= 0) return row;
+    return direction === "debit"
+      ? applyInventoryDebitToHold(row, move, new Date("2026-12-06T15:00:00Z"))
+      : applyInventoryRestoreToHold(row, move);
+  });
+}
+
+type SwapWorld = {
+  stock: Record<string, number>;
+  pool: string;
+  reserved: boolean;
+  holds: Hold[];
+  releaseIds: string[];
+  rollbackIds: string[];
+};
+
+function snapshotWorld(state: SwapWorld): SwapWorld {
+  return {
+    stock: { ...state.stock },
+    pool: state.pool,
+    reserved: state.reserved,
+    holds: state.holds.map((row) => ({ ...row, expiresAt: new Date(row.expiresAt), releasedAt: row.releasedAt ? new Date(row.releasedAt) : null })),
+    releaseIds: [...state.releaseIds],
+    rollbackIds: [...state.rollbackIds],
+  };
+}
+
+test("recadastro: solta e rollback usam o id antigo e o do catálogo", () => {
+  const resolved = [{
+    productId: "catalog-tirz",
+    productName: "Tirzepatida",
+    quantity: 2,
+    fallbackProductId: "old-tirz",
+  }];
+  const failed = itemsForPoolRelease(resolved, { ok: false, details: "sem saldo" });
+  const again = itemsForPoolRelease(resolved, { ok: false, details: "sem saldo" });
+  assert.deepEqual(failed, again);
+  assert.equal(failed[0]?.productId, "old-tirz");
+  assert.equal(failed[0]?.sourceProductId, "catalog-tirz");
+  assert.equal(failed[0]?.fallbackProductId, "old-tirz");
+
+  const picked = itemsForPoolRelease(resolved, {
+    ok: true,
+    items: [{
+      productId: "catalog-tirz",
+      productName: "Tirzepatida",
+      quantity: 2,
+      sourceProductId: "catalog-tirz",
+    }],
+  });
+  assert.equal(picked[0]?.productId, "catalog-tirz");
+  assert.equal(picked[0]?.fallbackProductId, "old-tirz");
+  assert.deepEqual(itemsForPoolRelease(resolved, {
+    ok: true,
+    items: [{
+      productId: "catalog-tirz",
+      productName: "Tirzepatida",
+      quantity: 2,
+      sourceProductId: "catalog-tirz",
+    }],
+  }), picked);
+});
+
+test("falha no meio da troca desfaz o crédito e o retry não credita de novo", async () => {
+  const state: SwapWorld = {
+    stock: { motoboy: 1, minas: 5 },
+    pool: "motoboy",
+    reserved: true,
+    holds: [settledHold("old-tirz"), settledHold("outro")],
+    releaseIds: [],
+    rollbackIds: [],
+  };
+  let failDestination = true;
+  const original = snapshotWorld(state);
+
+  const transaction = async <T>(fn: (tx: { id: number }) => Promise<T>): Promise<T> => {
+    const snap = snapshotWorld(state);
+    try {
+      return await fn({ id: 1 });
+    } catch (err) {
+      state.stock = snap.stock;
+      state.pool = snap.pool;
+      state.reserved = snap.reserved;
+      state.holds = snap.holds;
+      state.releaseIds = snap.releaseIds;
+      state.rollbackIds = snap.rollbackIds;
+      throw err;
     }
-    return "ok" as const;
   };
 
-  assert.equal(await attempt(), "INSUFFICIENT_STOCK");
-  assert.deepEqual(state, start);
-  assert.equal(await attempt(), "INSUFFICIENT_STOCK");
-  assert.deepEqual(state, start);
+  const run = () => runInventoryPoolSwap({
+    transaction,
+    lockOrder: async () => ({ inventoryPool: state.pool, inventoryReserved: state.reserved }),
+    fromPool: "motoboy",
+    toPool: "minas",
+    reserveOnDestination: true,
+    releaseItems: tirzRelease,
+    destinationItems: tirzDestination,
+    applyDelta: async (_tx, pool, items, kind) => {
+      if (pool === "motoboy" && kind === "release") state.releaseIds.push(items[0]!.productId);
+      if (kind === "reserve" && pool === "minas" && failDestination) throw new Error("falha no destino");
+      const sign = kind === "release" ? 1 : -1;
+      for (const item of items) state.stock[pool] += sign * item.quantity;
+      state.holds = moveHolds(state.holds, items, kind === "release" ? "restore" : "debit");
+    },
+    saveOrder: async (_tx, pool, reserved) => {
+      state.pool = pool;
+      state.reserved = reserved;
+    },
+  });
+
+  await assert.rejects(run, /falha no destino/);
+  assert.deepEqual(state.stock, original.stock);
+  assert.equal(state.pool, "motoboy");
+  assert.equal(state.reserved, true);
+  assert.equal(state.holds[0]?.settledQuantity, 2);
+  assert.equal(state.holds[0]?.releaseReason, "debited");
+  assert.equal(state.holds[1]?.settledQuantity, 2);
+
+  failDestination = false;
+  const retried = await run();
+  assert.equal(retried.ok, true);
+  if (retried.ok) assert.equal(retried.alreadyApplied, false);
+  assert.deepEqual(state.stock, { motoboy: 3, minas: 3 });
+  assert.equal(state.pool, "minas");
+  assert.equal(state.reserved, true);
+  assert.equal(state.holds.find((row) => row.productId === "old-tirz")?.releaseReason, "debited");
+  assert.equal(state.holds.find((row) => row.productId === "old-tirz")?.settledQuantity, 2);
+  assert.equal(state.holds.find((row) => row.productId === "outro")?.settledQuantity, 2);
+
+  const again = await run();
+  assert.equal(again.ok, true);
+  if (again.ok) assert.equal(again.alreadyApplied, true);
+  assert.deepEqual(state.stock, { motoboy: 3, minas: 3 });
+});
+
+test("destino sem estoque restaura o mesmo id e o retry não credita duas vezes", async () => {
+  const state: SwapWorld = {
+    stock: { motoboy: 1, minas: 0 },
+    pool: "motoboy",
+    reserved: true,
+    holds: [settledHold("old-tirz"), settledHold("catalog-tirz")],
+    releaseIds: [],
+    rollbackIds: [],
+  };
+  let failRollback = false;
+
+  const transaction = async <T>(fn: (tx: { id: number }) => Promise<T>): Promise<T> => {
+    const snap = snapshotWorld(state);
+    try {
+      return await fn({ id: 1 });
+    } catch (err) {
+      state.stock = snap.stock;
+      state.pool = snap.pool;
+      state.reserved = snap.reserved;
+      state.holds = snap.holds;
+      state.releaseIds = snap.releaseIds;
+      state.rollbackIds = snap.rollbackIds;
+      throw err;
+    }
+  };
+
+  const run = () => runInventoryPoolSwap({
+    transaction,
+    lockOrder: async () => ({ inventoryPool: state.pool, inventoryReserved: state.reserved }),
+    fromPool: "motoboy",
+    toPool: "minas",
+    reserveOnDestination: true,
+    releaseItems: tirzRelease,
+    destinationItems: null,
+    destinationDetails: "Tirzepatida (precisa 2, disponível 0)",
+    applyDelta: async (_tx, pool, items, kind) => {
+      if (kind === "release") state.releaseIds.push(...items.map((item) => item.productId));
+      if (kind === "reserve" && pool === "motoboy") {
+        if (failRollback) throw new Error("banco");
+        state.rollbackIds.push(...items.map((item) => item.productId));
+      }
+      const sign = kind === "release" ? 1 : -1;
+      for (const item of items) state.stock[pool] += sign * item.quantity;
+      state.holds = moveHolds(state.holds, items, kind === "release" ? "restore" : "debit");
+    },
+    saveOrder: async () => {
+      throw new Error("pedido não muda quando o destino não tem saldo");
+    },
+  });
+
+  failRollback = true;
+  await assert.rejects(run, /banco/);
+  assert.deepEqual(state.stock, { motoboy: 1, minas: 0 });
+  assert.equal(state.pool, "motoboy");
+  assert.equal(state.holds[0]?.releaseReason, "debited");
+  assert.equal(state.holds[1]?.releaseReason, "debited");
+
+  failRollback = false;
+  const first = await run();
+  assert.deepEqual(first, {
+    ok: false,
+    error: "INSUFFICIENT_STOCK",
+    details: "Tirzepatida (precisa 2, disponível 0)",
+  });
+  assert.deepEqual(state.releaseIds, ["old-tirz"]);
+  assert.deepEqual(state.rollbackIds, ["old-tirz"]);
+  assert.deepEqual(state.stock, { motoboy: 1, minas: 0 });
+  assert.equal(state.pool, "motoboy");
+  assert.equal(state.reserved, true);
+  for (const row of state.holds) {
+    assert.equal(row.settledQuantity, 2);
+    assert.equal(row.releaseReason, "debited");
+  }
+
+  const second = await run();
+  assert.equal(second.ok, false);
+  assert.deepEqual(state.stock, { motoboy: 1, minas: 0 });
+  assert.deepEqual(state.releaseIds, ["old-tirz", "old-tirz"]);
+  assert.deepEqual(state.rollbackIds, ["old-tirz", "old-tirz"]);
+});
+
+test("duas trocas ao mesmo tempo creditam uma vez só", async () => {
+  const state: SwapWorld = {
+    stock: { motoboy: 1, minas: 5 },
+    pool: "motoboy",
+    reserved: true,
+    holds: [settledHold("old-tirz")],
+    releaseIds: [],
+    rollbackIds: [],
+  };
+  let held = false;
+  const waiters: Array<() => void> = [];
+  const transaction = async <T>(fn: (tx: { id: number }) => Promise<T>): Promise<T> => {
+    while (held) await new Promise<void>((resolve) => waiters.push(resolve));
+    held = true;
+    const snap = snapshotWorld(state);
+    try {
+      return await fn({ id: 1 });
+    } catch (err) {
+      state.stock = snap.stock;
+      state.pool = snap.pool;
+      state.reserved = snap.reserved;
+      state.holds = snap.holds;
+      throw err;
+    } finally {
+      held = false;
+      waiters.shift()?.();
+    }
+  };
+  const once = () => runInventoryPoolSwap({
+    transaction,
+    lockOrder: async () => ({ inventoryPool: state.pool, inventoryReserved: state.reserved }),
+    fromPool: "motoboy",
+    toPool: "minas",
+    reserveOnDestination: true,
+    releaseItems: tirzRelease,
+    destinationItems: tirzDestination,
+    applyDelta: async (_tx, pool, items, kind) => {
+      await Promise.resolve();
+      const sign = kind === "release" ? 1 : -1;
+      for (const item of items) state.stock[pool] += sign * item.quantity;
+      state.holds = moveHolds(state.holds, items, kind === "release" ? "restore" : "debit");
+    },
+    saveOrder: async (_tx, pool, reserved) => {
+      state.pool = pool;
+      state.reserved = reserved;
+    },
+  });
+  const [left, right] = await Promise.all([once(), once()]);
+  const applied = [left, right].filter((row) => row.ok && row.alreadyApplied === false);
+  const replay = [left, right].filter((row) => row.ok && row.alreadyApplied === true);
+  assert.equal(applied.length, 1);
+  assert.equal(replay.length, 1);
+  assert.deepEqual(state.stock, { motoboy: 3, minas: 3 });
+  assert.equal(state.holds[0]?.releaseReason, "debited");
+});
+
+test("rollback que falha não é engolido e o log não leva cliente nem senha", async () => {
+  await assert.rejects(
+    () => rollbackReleasedPoolDebit(async () => {
+      throw new Error("senha 123456 cliente Maria 123.456.789-00");
+    }),
+    /senha 123456/,
+  );
+
+  const lines: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args);
+  };
+  try {
+    logInventoryPoolSwapFailure(
+      "ped-1",
+      "motoboy",
+      "minas",
+      new Error("senha 123456 cliente Maria 123.456.789-00"),
+    );
+  } finally {
+    console.error = original;
+  }
+  const text = JSON.stringify(lines);
+  assert.match(text, /ped-1/);
+  assert.match(text, /motoboy/);
+  assert.match(text, /minas/);
+  assert.equal(text.includes("Maria"), false);
+  assert.equal(text.includes("123456"), false);
+  assert.equal(text.includes("123.456.789-00"), false);
 
   const route = readFileSync(new URL("../routes/orders.ts", import.meta.url), "utf8");
-  const rollbackAt = route.indexOf("await rollbackReleasedPoolDebit");
-  assert.ok(rollbackAt > 0);
-  const afterRollback = route.slice(rollbackAt, rollbackAt + 900);
-  assert.match(afterRollback, /kind: "reserve"/);
-  assert.match(afterRollback, /INSUFFICIENT_STOCK/);
+  const handlerAt = route.indexOf('"/admin/orders/:id/inventory-pool"');
+  const nextAt = route.indexOf('"/admin/orders/:id/shipments/', handlerAt);
+  const body = route.slice(handlerAt, nextAt);
+  assert.match(body, /swapOrderInventoryPool\(/);
+  assert.equal(body.includes("rollbackReleasedPoolDebit"), false);
+  assert.ok(body.indexOf("authorizeInventoryExit") < body.indexOf("swapOrderInventoryPool"));
+  const lib = readFileSync(new URL("./order-inventory-debit.ts", import.meta.url), "utf8");
+  assert.match(lib, /\.for\("update"\)/);
+  assert.equal(lib.includes('console.error("Rollback inventory reserve failed:"'), false);
 });
 
 test("enviado com baixa feita não troca de pool (exige Pendente)", () => {

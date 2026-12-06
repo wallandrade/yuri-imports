@@ -11,10 +11,12 @@ import {
   applyOrderInventoryDelta,
   debitInventoryAfterClaim,
   inventoryPoolLabel,
+  itemsForPoolRelease,
   parseInventoryPool,
   pickOrderInventoryDebit,
   publishInventoryDebitNotices,
   resolveOrderInventoryItems,
+  type InventoryMoveItem,
   type InventoryPoolKind,
 } from "./order-inventory-debit";
 import { inventoryOrderLabel } from "./inventory-movement-reason";
@@ -585,7 +587,7 @@ export async function ensurePackageInventoryDebited(
     return { ok: false, alreadyReserved: false, reserved: false, pool, details };
   }
 
-  let picked: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
+  let picked: InventoryMoveItem[] = [];
   if (resolved.length > 0) {
     const pick = await pickOrderInventoryDebit(pool, resolved);
     if (!pick.ok) {
@@ -641,11 +643,7 @@ export async function releasePackageInventoryIfReserved(
   const pick = await pickOrderInventoryDebit(pool, resolved);
   await applyOrderInventoryDelta({
     pool,
-    items: pick.ok ? pick.items : resolved.map((item) => ({
-      productId: item.fallbackProductId || item.productId,
-      productName: item.productName,
-      quantity: item.quantity,
-    })),
+    items: itemsForPoolRelease(resolved, pick),
     orderId: order.id,
     orderNumber: order.orderNumber ?? null,
     clientName: order.clientName || null,

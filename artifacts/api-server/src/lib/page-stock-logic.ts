@@ -463,23 +463,38 @@ export function applyInventoryRestoreToHold<T extends PageStockReservationView>(
   };
 }
 
-/**
- * Só a reserva do produto que a baixa escolheu.
- * Id órfão sem o id do pedido não solta outra linha.
- * O picker, quando troca pelo saldo órfão do mesmo nome, manda sourceProductId.
- */
+export type ReservationIdItem = {
+  productId?: string | null;
+  sourceProductId?: string | null;
+  fallbackProductId?: string | null;
+};
+
+/** Catálogo, id antigo do recadastro e o id que o depósito movimentou. Sem repetir. */
+export function reservationProductKeys(item: ReservationIdItem): string[] {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const raw of [item.sourceProductId, item.fallbackProductId, item.productId]) {
+    const key = String(raw || "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
 /**
  * Desfazer a baixa no id órfão devolve a única reserva liquidada daquele pedido.
- * Duas reservas liquidadas não escolhem sozinhas.
+ * Se a linha está no id antigo ou no id do catálogo, ela mesma volta.
+ * Duas reservas liquidadas de outro produto não escolhem sozinhas.
  */
-export function restoreItemForReservation<T extends { productId: string; quantity: number; sourceProductId?: string | null }>(
+export function restoreItemForReservation<T extends ReservationIdItem & { productId: string; quantity: number }>(
   item: T,
   rows: Array<{ productId: string; settledQuantity?: number | null; releaseReason?: string | null }>,
   orderProductIds: string[] = [],
 ): T {
-  const key = String(item.sourceProductId || item.productId || "").trim().toLowerCase();
-  if (rows.some((row) => String(row.productId || "").trim().toLowerCase() === key)) return item;
-  const knownLine = orderProductIds.some((id) => String(id || "").trim().toLowerCase() === String(item.productId || "").trim().toLowerCase());
+  const keys = reservationProductKeys(item);
+  if (rows.some((row) => keys.includes(String(row.productId || "").trim().toLowerCase()))) return item;
+  const knownLine = orderProductIds.some((id) => keys.includes(String(id || "").trim().toLowerCase()));
   if (knownLine || orderProductIds.length === 0) return item;
   const settled = rows.filter((row) => {
     const qty = Math.trunc(Number(row.settledQuantity) || 0);
@@ -489,24 +504,26 @@ export function restoreItemForReservation<T extends { productId: string; quantit
   return { ...item, sourceProductId: settled[0]!.productId };
 }
 
+/**
+ * A quantidade fecha toda reserva deste pedido cujo id é o do catálogo,
+ * o id antigo do recadastro ou o id baixado no depósito.
+ * Id órfão de outro produto, sem um desses ids, não entra.
+ */
 export function debitQuantitiesForReservations(
   rows: Array<{ productId: string }>,
-  items: Array<{ productId: string; quantity: number; sourceProductId?: string | null }>,
+  items: Array<ReservationIdItem & { productId: string; quantity: number }>,
 ): Map<string, number> {
-  const leftover = new Map<string, number>();
-  for (const item of items) {
-    const key = String(item.sourceProductId || item.productId || "").trim().toLowerCase();
-    const qty = Math.trunc(Number(item.quantity));
-    if (!key || !Number.isFinite(qty) || qty <= 0) continue;
-    leftover.set(key, (leftover.get(key) ?? 0) + qty);
-  }
+  const rowKeys = new Set(
+    rows.map((row) => String(row.productId || "").trim().toLowerCase()).filter(Boolean),
+  );
   const assigned = new Map<string, number>();
-  for (const row of rows) {
-    const key = String(row.productId || "").trim().toLowerCase();
-    const qty = leftover.get(key) ?? 0;
-    if (!key || qty <= 0) continue;
-    assigned.set(key, qty);
-    leftover.set(key, 0);
+  for (const item of items) {
+    const qty = Math.trunc(Number(item.quantity));
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const hits = reservationProductKeys(item).filter((key) => rowKeys.has(key));
+    for (const key of hits) {
+      assigned.set(key, (assigned.get(key) ?? 0) + qty);
+    }
   }
   return assigned;
 }

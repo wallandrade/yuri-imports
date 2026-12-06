@@ -210,6 +210,37 @@ test("segunda linha sem promo não segura o disponível inteiro de novo", () => 
   assert.equal(unitPriceForOrderLine({ ...product, promoPrice: "80" }, 4, left), 100);
 });
 
+test("reserva no id antigo do recadastro fecha junto com o id do catálogo", () => {
+  const tirz = {
+    productId: "catalog-tirz",
+    quantity: 2,
+    sourceProductId: "catalog-tirz",
+    fallbackProductId: "old-tirz",
+  };
+  const onlyOld = debitQuantitiesForReservations([{ productId: "old-tirz" }], [tirz]);
+  assert.equal(onlyOld.get("old-tirz"), 2);
+  assert.equal(onlyOld.get("catalog-tirz"), undefined);
+
+  const both = debitQuantitiesForReservations(
+    [{ productId: "old-tirz" }, { productId: "catalog-tirz" }],
+    [tirz],
+  );
+  assert.equal(both.get("old-tirz"), 2);
+  assert.equal(both.get("catalog-tirz"), 2);
+
+  const other = debitQuantitiesForReservations(
+    [{ productId: "old-tirz" }, { productId: "outro" }],
+    [tirz],
+  );
+  assert.equal(other.get("outro"), undefined);
+
+  const restored = restoreItemForReservation(tirz, [
+    { productId: "old-tirz", settledQuantity: 2, releaseReason: "debited" },
+  ], ["old-tirz"]);
+  assert.equal(restored.fallbackProductId, "old-tirz");
+  assert.equal(restored.sourceProductId, "catalog-tirz");
+});
+
 test("desfazer baixa no id órfão devolve a única reserva liquidada", () => {
   const rows = [{ productId: "catalog-1", settledQuantity: 2, releaseReason: "debited" }];
   const item = restoreItemForReservation(
