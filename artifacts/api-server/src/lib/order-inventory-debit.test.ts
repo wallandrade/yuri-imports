@@ -5,16 +5,20 @@ import test from "node:test";
 import {
   balanceRowIdsForDestination,
   debitInventoryAfterClaim,
+  finalBalanceAfterPriorDebit,
   inventoryDebitWon,
   inventoryPoolLabel,
   isDeferredDebitPool,
   isInventoryPoolChangeAllowed,
+  isRetryableInventoryLockError,
   itemsForPoolRelease,
   logInventoryPoolSwapFailure,
   overlayLockedBalances,
   parseInventoryPool,
   rollbackReleasedPoolDebit,
   runInventoryPoolSwap,
+  staleSnapshotBalance,
+  withInventoryLockRetry,
   type InventoryMoveItem,
 } from "./order-inventory-debit";
 import {
@@ -544,6 +548,75 @@ test("a releitura travada zera o saldo que outro pedido já consumiu", () => {
   const oldId = rows.find((row) => row.productId === "old-tirz");
   assert.equal(catalog?.quantity, 0);
   assert.equal(oldId?.quantity, 0);
+});
+
+test("baixa concorrente antes do lock deixa o saldo exato", () => {
+  const starting = 10;
+  const snapshot = starting;
+  const priorDebit = 2;
+  const ourDebit = 2;
+  const liveAfterOther = snapshot - priorDebit;
+  const exact = finalBalanceAfterPriorDebit(starting, priorDebit, ourDebit);
+  assert.equal(liveAfterOther, 8);
+  assert.equal(exact, 6);
+  assert.equal(staleSnapshotBalance(snapshot, ourDebit), 8);
+  assert.notEqual(exact, staleSnapshotBalance(snapshot, ourDebit));
+  assert.equal(finalBalanceAfterPriorDebit(starting, 9, 2), null);
+
+  const lib = readFileSync(new URL("./order-inventory-debit.ts", import.meta.url), "utf8");
+  assert.match(lib, /atomicBalance: true/);
+  const helpers = readFileSync(new URL("./reshipments.ts", import.meta.url), "utf8");
+  assert.match(helpers, /quantity\} \+ \$\{qty\}/);
+  assert.match(helpers, /gte\(table\.quantity, -qty\)/);
+  assert.equal(helpers.split("Math.max(0, current + delta)").length - 1, 4);
+});
+
+test("ids de saldo travam em ordem e deadlock repete a transação", async () => {
+  const ids = balanceRowIdsForDestination([
+    {
+      productId: "z-catalog",
+      productName: "Tirzepatida",
+      quantity: 1,
+      fallbackProductId: "m-old",
+    },
+  ], [
+    { productId: "a-orphan", productName: "Tirzepatida", quantity: 4 },
+    { productId: "z-other", productName: "Outro", quantity: 9 },
+  ]);
+  assert.deepEqual(ids, ["a-orphan", "m-old", "z-catalog"]);
+
+  const deadlock = Object.assign(new Error("deadlock"), { errno: 1213, code: "ER_LOCK_DEADLOCK" });
+  const wrapped = new Error("driver");
+  (wrapped as Error & { cause?: unknown }).cause = Object.assign(new Error("wait"), { errno: 1205, code: "ER_LOCK_WAIT_TIMEOUT" });
+  assert.equal(isRetryableInventoryLockError(deadlock), true);
+  assert.equal(isRetryableInventoryLockError(wrapped), true);
+  assert.equal(isRetryableInventoryLockError(new Error("outro")), false);
+
+  let attempts = 0;
+  const done = await withInventoryLockRetry(async () => {
+    attempts += 1;
+    if (attempts < 3) throw deadlock;
+    return "ok";
+  });
+  assert.equal(done, "ok");
+  assert.equal(attempts, 3);
+
+  let refused = 0;
+  await assert.rejects(withInventoryLockRetry(async () => {
+    refused += 1;
+    throw new Error("sem saldo");
+  }));
+  assert.equal(refused, 1);
+
+  const lib = readFileSync(new URL("./order-inventory-debit.ts", import.meta.url), "utf8");
+  const lockFn = lib.slice(
+    lib.indexOf("export async function lockDestinationBalanceRows"),
+    lib.indexOf("export async function pickDestinationAfterLock"),
+  );
+  assert.match(lockFn, /\.orderBy\(asc\(/);
+  assert.equal(lockFn.split('.for("update")').length - 1, 4);
+  const swapFn = lib.slice(lib.indexOf("export async function swapOrderInventoryPool"));
+  assert.equal(swapFn.includes("balanceRowIdsForDestination(params.resolvedItems)"), false);
 });
 
 test("enviado com baixa feita não troca de pool (exige Pendente)", () => {

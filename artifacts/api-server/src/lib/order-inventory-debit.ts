@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import {
   db,
   inventoryBalancesTable,
@@ -23,6 +23,7 @@ import { scheduleInventoryChangedNotify } from "./inventory-sync";
 import { settlePageStockForInventoryMove } from "./page-stock";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import {
+  InventoryBalanceShortError,
   registerInventoryEntry,
   registerMinasInventoryEntry,
   registerMotoboyInventoryEntry,
@@ -243,6 +244,7 @@ export async function applyOrderInventoryDelta(params: {
   reasonOverride?: string;
   referenceId?: string;
   exec?: InventoryWriter;
+  atomicBalance?: boolean;
 }): Promise<InventoryEntryNotice[]> {
   const isExit = params.kind === "reserve" || params.kind === "ship";
   const exec = params.exec;
@@ -264,6 +266,7 @@ export async function applyOrderInventoryDelta(params: {
       reason,
       referenceId: params.referenceId || params.orderId,
       clientName: params.clientName,
+      atomicBalance: params.atomicBalance === true,
     };
     const notice = !exec
       ? params.pool === "motoboy"
@@ -407,24 +410,28 @@ export async function lockDestinationBalanceRows(
       .select({ productId: inventoryMotoboyBalancesTable.productId, quantity: inventoryMotoboyBalancesTable.quantity })
       .from(inventoryMotoboyBalancesTable)
       .where(inArray(inventoryMotoboyBalancesTable.productId, ids))
+      .orderBy(asc(inventoryMotoboyBalancesTable.productId))
       .for("update")
     : pool === "minas"
       ? await tx
         .select({ productId: inventoryMinasBalancesTable.productId, quantity: inventoryMinasBalancesTable.quantity })
         .from(inventoryMinasBalancesTable)
-        .where(inArray(inventoryMinasBalancesTable.productId, ids))
-        .for("update")
+      .where(inArray(inventoryMinasBalancesTable.productId, ids))
+      .orderBy(asc(inventoryMinasBalancesTable.productId))
+      .for("update")
       : pool === "santa_catarina"
         ? await tx
           .select({ productId: inventorySantaCatarinaBalancesTable.productId, quantity: inventorySantaCatarinaBalancesTable.quantity })
           .from(inventorySantaCatarinaBalancesTable)
-          .where(inArray(inventorySantaCatarinaBalancesTable.productId, ids))
-          .for("update")
+      .where(inArray(inventorySantaCatarinaBalancesTable.productId, ids))
+      .orderBy(asc(inventorySantaCatarinaBalancesTable.productId))
+      .for("update")
         : await tx
           .select({ productId: inventoryBalancesTable.productId, quantity: inventoryBalancesTable.quantity })
           .from(inventoryBalancesTable)
-          .where(inArray(inventoryBalancesTable.productId, ids))
-          .for("update");
+      .where(inArray(inventoryBalancesTable.productId, ids))
+      .orderBy(asc(inventoryBalancesTable.productId))
+      .for("update");
   return rows.map((row) => ({
     productId: String(row.productId || ""),
     quantity: Number(row.quantity) || 0,
@@ -525,6 +532,51 @@ export async function runInventoryPoolSwap<E>(args: {
   });
 }
 
+/**
+ * Saldo depois de uma baixa que commitou antes do lock e da nossa.
+ * A conta usa o valor vivo, não a foto do SELECT anterior.
+ */
+export function finalBalanceAfterPriorDebit(starting: number, priorDebit: number, ourDebit: number): number | null {
+  const live = Math.trunc(starting) - Math.trunc(priorDebit);
+  const debit = Math.trunc(ourDebit);
+  if (live < debit) return null;
+  return live - debit;
+}
+
+/** O que a leitura comum gravaria: foto antiga + delta, com teto em zero. */
+export function staleSnapshotBalance(snapshot: number, ourDebit: number): number {
+  return Math.max(0, Math.trunc(snapshot) - Math.trunc(ourDebit));
+}
+
+/** Deadlock (1213) e espera de lock (1205) podem repetir a transação inteira. */
+export function isRetryableInventoryLockError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const row = current as { errno?: unknown; code?: unknown; cause?: unknown };
+    const errno = Number(row.errno);
+    const code = String(row.code || "");
+    if (errno === 1213 || errno === 1205) return true;
+    if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") return true;
+    current = row.cause;
+  }
+  return false;
+}
+
+export async function withInventoryLockRetry<T>(run: () => Promise<T>): Promise<T> {
+  let last: unknown;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await run();
+    } catch (err) {
+      last = err;
+      if (attempt === 3 || !isRetryableInventoryLockError(err)) throw err;
+    }
+  }
+  throw last;
+}
+
 export async function swapOrderInventoryPool(params: {
   orderId: string;
   fromPool: InventoryPoolKind;
@@ -537,7 +589,9 @@ export async function swapOrderInventoryPool(params: {
 }): Promise<PoolSwapEnd> {
   const notices: InventoryEntryNotice[] = [];
   try {
-    const end = await runInventoryPoolSwap<InventoryWriter>({
+    const end = await withInventoryLockRetry(() => {
+      notices.length = 0;
+      return runInventoryPoolSwap<InventoryWriter>({
       transaction: (fn) => db.transaction(async (tx) => fn(tx as unknown as InventoryWriter)),
       lockOrder: async (tx) => {
         const [row] = await tx
@@ -563,14 +617,7 @@ export async function swapOrderInventoryPool(params: {
       toPool: params.toPool,
       reserveOnDestination: params.reserveOnDestination,
       releaseItems: params.releaseItems,
-      lockDestinationBalances: async (tx) => {
-        if (!params.reserveOnDestination) return;
-        await lockDestinationBalanceRows(
-          tx,
-          params.toPool,
-          balanceRowIdsForDestination(params.resolvedItems),
-        );
-      },
+      lockDestinationBalances: async () => {},
       pickDestination: (tx) => pickDestinationAfterLock(tx, params.toPool, params.resolvedItems),
       applyDelta: async (tx, pool, items, kind) => {
         const batch = await applyOrderInventoryDelta({
@@ -581,6 +628,7 @@ export async function swapOrderInventoryPool(params: {
           clientName: params.clientName,
           kind,
           exec: tx,
+          atomicBalance: true,
         });
         notices.push(...batch);
       },
@@ -595,9 +643,13 @@ export async function swapOrderInventoryPool(params: {
           .where(eq(ordersTable.id, params.orderId));
       },
     });
+    });
     if (end.ok && !end.alreadyApplied) publishInventoryDebitNotices(notices);
     return end;
   } catch (err) {
+    if (err instanceof InventoryBalanceShortError) {
+      return { ok: false, error: "INSUFFICIENT_STOCK", details: "O depósito de destino ficou sem saldo." };
+    }
     logInventoryPoolSwapFailure(params.orderId, params.fromPool, params.toPool, err);
     throw err;
   }
