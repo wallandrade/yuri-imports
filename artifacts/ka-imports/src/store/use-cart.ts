@@ -35,6 +35,7 @@ type CartItemExtended = CartItem & {
   bumpForProductId?: string;
   bumpOfferId?: string;
   bumpProductId?: string;
+  bumpTierQty?: number;
   flashOffer?: boolean;
   flashReservationId?: string;
   flashUnitPrice?: number;
@@ -117,7 +118,8 @@ interface CartState {
     anchorProductId: string,
     product: { id: string; name: string; price: number; image?: string },
     bumpedPrice: number,
-    bumpedQty: number
+    bumpedQty: number,
+    tierQty?: number,
   ) => void;
   removeItem: (itemId: string) => void;
   updateQuantity: (itemId: string, quantity: number) => void;
@@ -140,7 +142,16 @@ export const useCart = create<CartState>()(
           const pending = serverPrices.map((row) => ({ ...row }));
           return {
             items: state.items.flatMap((item) => {
-              if (item.isBump) return byId ? [] : [item];
+              if (item.isBump) {
+                const productId = String(item.bumpProductId || "");
+                const changeIndex = pending.findIndex((row) =>
+                  productId !== "" && row.id === productId && Math.abs(row.sentPrice - Number(item.price)) < 0.001,
+                );
+                if (changeIndex < 0) return [item];
+                const accepted = pending.splice(changeIndex, 1)[0]?.currentPrice;
+                if (!(typeof accepted === "number") || !(accepted > 0)) return [item];
+                return [{ ...item, price: accepted }];
+              }
               const product = byId?.get(item.id);
               if (byId && (!product || isProductUnavailable(product))) return [];
 
@@ -205,15 +216,18 @@ export const useCart = create<CartState>()(
         });
       },
 
-      addBumpItem: (bumpOfferId, anchorProductId, product, bumpedPrice, bumpedQty) => {
+      addBumpItem: (bumpOfferId, anchorProductId, product, bumpedPrice, bumpedQty, tierQty) => {
+        if (!(bumpedPrice > 0) || !Number.isInteger(bumpedQty) || bumpedQty <= 0) return;
         const cartId = `bump_${bumpOfferId}`;
+        const parsedTier = Number(tierQty);
+        const bumpTierQty = Number.isInteger(parsedTier) && parsedTier > 1 ? parsedTier : undefined;
         set((state) => {
           const exists = state.items.some((i) => i.id === cartId);
           if (exists) {
             return {
               items: state.items.map((i) =>
                 i.id === cartId
-                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, bumpForProductId: anchorProductId, bumpProductId: product.id, image: product.image, name: product.name }
+                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, image: product.image, name: product.name }
                   : i
               ),
             };
@@ -233,6 +247,7 @@ export const useCart = create<CartState>()(
                 bumpForProductId: anchorProductId,
                 bumpOfferId,
                 bumpProductId: product.id,
+                bumpTierQty,
               } as CartItemExtended,
             ],
           };

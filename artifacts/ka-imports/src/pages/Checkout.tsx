@@ -174,6 +174,9 @@ type CheckoutCartLine = {
   regularPrice?: number;
   isBump?: boolean;
   bumpProductId?: string;
+  bumpOfferId?: string;
+  bumpForProductId?: string;
+  bumpTierQty?: number;
   flashOffer?: boolean;
   flashReservationId?: string;
   flashUnitPrice?: number;
@@ -186,12 +189,16 @@ function checkoutProductLines(items: CheckoutCartLine[], mode: "charged" | "card
     const isFlash = item.flashOffer === true && Boolean(item.flashReservationId);
     const reserved = Number(item.flashUnitPrice ?? item.price);
     const charged = isFlash && Number.isFinite(reserved) && reserved > 0 ? reserved : item.price;
+    const isBump = item.isBump === true;
     return {
       id: item.bumpProductId ?? item.id,
       name: item.name,
       quantity: item.quantity,
       price: mode === "card" ? (item.regularPrice ?? item.price) : charged,
-      isBump: item.isBump === true,
+      isBump,
+      bumpOfferId: isBump ? item.bumpOfferId : undefined,
+      bumpAnchorProductId: isBump ? item.bumpForProductId : undefined,
+      bumpTierQty: isBump ? item.bumpTierQty : undefined,
       flashOffer: mode === "charged" && isFlash ? true as const : undefined,
       selectedVariants: normalizeSelectedVariants(item.selectedVariants),
       variantLabel: resolveVariantLabel(item as unknown as Record<string, unknown>) || undefined,
@@ -352,7 +359,12 @@ export default function Checkout() {
     }
 
     let cancelled = false;
-    void fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent([...new Set(items.map((item) => item.id))].join(","))}`, items.map((item) => item.id))
+    const ids = [...new Set(items.flatMap((item) => {
+      const row = item as { id: string; isBump?: boolean; bumpProductId?: string };
+      if (row.isBump) return row.bumpProductId ? [row.bumpProductId] : [];
+      return [row.id];
+    }))];
+    void fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(ids.join(","))}`, ids)
       .then((res) => {
         if (!res.ok) throw new Error("PRODUCTS_FETCH_FAILED");
         return res.json() as Promise<{ products?: CheckoutCatalogProduct[] }>;
@@ -360,13 +372,15 @@ export default function Checkout() {
       .then((data) => {
         if (cancelled) return;
         const nextMap = new Map<string, string>();
-        const nextCatalog = new Map<string, CheckoutCatalogProduct>();
         for (const product of data.products ?? []) {
           nextMap.set(product.id, String(product.category ?? ""));
-          nextCatalog.set(product.id, product);
         }
         setProductCategoryById(nextMap);
-        setProductCatalogById(nextCatalog);
+        setProductCatalogById((prev) => {
+          const next = new Map(prev);
+          for (const product of data.products ?? []) next.set(product.id, product);
+          return next;
+        });
         alignCatalogPrices((data.products ?? []) as Parameters<typeof alignCatalogPrices>[0]);
       })
       .catch(() => {
@@ -471,6 +485,7 @@ export default function Checkout() {
   const [checkoutBumps, setCheckoutBumps] = useState<CheckoutBump[]>([]);
   useEffect(() => {
     if (items.length === 0) { setCheckoutBumps([]); return; }
+    let cancelled = false;
     const productIds = new Set(
       items
         .filter((i) => !(i as { isBump?: boolean }).isBump)
@@ -479,10 +494,30 @@ export default function Checkout() {
     const bumpIds = [...productIds].join(",");
     void fetchCheckoutCatalog(`/api/order-bumps?productIds=${encodeURIComponent(bumpIds)}`, [...productIds])
       .then((r) => r.ok ? r.json() : { bumps: [] })
-      .then((data: { bumps: CheckoutBump[] }) =>
-        setCheckoutBumps((data.bumps || []).filter((b) => productIds.has(b.productId)))
-      )
+      .then(async (data: { bumps: CheckoutBump[] }) => {
+        const bumps = (data.bumps || []).filter((b) => productIds.has(b.productId));
+        const offerIds = [...new Set(bumps.map((bump) => (bump.offerProductId || bump.productId || "").trim()).filter(Boolean))];
+        if (offerIds.length > 0) {
+          try {
+            const res = await fetchCheckoutCatalog(`/api/products?ids=${encodeURIComponent(offerIds.join(","))}`, offerIds);
+            if (res.ok) {
+              const body = await res.json() as { products?: CheckoutCatalogProduct[] };
+              if (!cancelled) {
+                setProductCatalogById((prev) => {
+                  const next = new Map(prev);
+                  for (const product of body.products ?? []) next.set(product.id, product);
+                  return next;
+                });
+              }
+            }
+          } catch {
+            // sem o produto ofertado o card espera; o servidor continua dono do preço
+          }
+        }
+        if (!cancelled) setCheckoutBumps(bumps);
+      })
       .catch(() => {});
+    return () => { cancelled = true; };
   }, [items.length]);
 
   const checkoutOffers = useMemo(() => {
@@ -491,15 +526,11 @@ export default function Checkout() {
         const triggerItem = items.find((item) => item.id === bump.productId);
         if (!triggerItem) return null;
 
-        const offerProduct = productCatalogById.get(bump.offerProductId || bump.productId) ?? null;
-        const displayProduct = offerProduct ?? {
-          id: triggerItem.id,
-          name: triggerItem.name,
-          price: triggerItem.price,
-          image: (triggerItem as { image?: string }).image ?? null,
-        };
+        const offerId = (bump.offerProductId || bump.productId || "").trim();
+        const offerProduct = productCatalogById.get(offerId);
+        if (!offerProduct) return null;
 
-        return { bump, triggerItem, offerProduct: displayProduct };
+        return { bump, triggerItem, offerProduct };
       })
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
   }, [checkoutBumps, items, productCatalogById]);
@@ -519,13 +550,9 @@ export default function Checkout() {
       const bumpItem = items.find((i) => i.id === bumpCartId);
       const cartQty = cartItem.quantity;
 
-      const regularPrice = (cartItem as { regularPrice?: number }).regularPrice ?? cartItem.price;
-      const offerProduct = productCatalogById.get(bump.offerProductId || bump.productId) ?? {
-        id: cartItem.id,
-        name: cartItem.name,
-        price: regularPrice,
-        image: (cartItem as { image?: string }).image ?? undefined,
-      };
+      const offerId = (bump.offerProductId || bump.productId || "").trim();
+      const offerProduct = productCatalogById.get(offerId);
+      if (!offerProduct) continue;
       const bumpProduct = { id: offerProduct.id, name: offerProduct.name, price: offerProduct.price, image: bump.image ?? offerProduct.image ?? undefined };
 
       if (!bumpItem) {
@@ -535,7 +562,7 @@ export default function Checkout() {
         if (!bestTier || bestTier.qty <= 1) continue;
         const baseExtra = bestTier.qty - 1;
         updateQuantity(cartLineId(cartItem), 1);
-        addBumpItem(bump.id, cartItem.id, bumpProduct, bestTier.price / baseExtra, baseExtra);
+        addBumpItem(bump.id, cartItem.id, bumpProduct, bestTier.price / baseExtra, baseExtra, bestTier.qty);
         toast.success(`Desconto progressivo aplicado! (${bestTier.qty} ${bump.unit || "unidades"})`);
       } else if (cartQty > 1) {
         // Caso 2: bump já aplicado mas item principal qty > 1 (usuário aumentou fora do checkout)
@@ -546,7 +573,7 @@ export default function Checkout() {
         if (bestTier && bestTier.qty > 1) {
           updateQuantity(cartLineId(cartItem), 1);
           const baseExtra = bestTier.qty - 1;
-          addBumpItem(bump.id, cartItem.id, bumpProduct, bestTier.price / baseExtra, baseExtra);
+          addBumpItem(bump.id, cartItem.id, bumpProduct, bestTier.price / baseExtra, baseExtra, bestTier.qty);
           toast.success(`Desconto atualizado! (${bestTier.qty} ${bump.unit || "unidades"})`);
         } else {
           // Abaixo do menor tier — mantém a nova qty sem bump
@@ -556,7 +583,7 @@ export default function Checkout() {
       // Caso 3: bumpItem existe e cartQty === 1 → tudo correto, nenhuma ação
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nonBumpSnapshot, checkoutBumps]);
+  }, [nonBumpSnapshot, checkoutBumps, productCatalogById]);
 
   const [isCreatingOrder, setIsCreatingOrder] = useState(false);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
@@ -756,19 +783,18 @@ export default function Checkout() {
     if (bestTier && bestTier.qty > 1) {
       updateQuantity(lineId, 1);
       const baseExtra = bestTier.qty - 1;
-      const regularPrice = (item as { regularPrice?: number }).regularPrice ?? item.price;
-      const offerProduct = productCatalogById.get(bump.offerProductId || bump.productId) ?? {
-        id: item.id,
-        name: item.name,
-        price: regularPrice,
-        image: (item as { image?: string }).image ?? undefined,
-      };
-      addBumpItem(bump.id, item.id, { id: offerProduct.id, name: offerProduct.name, price: offerProduct.price, image: offerProduct.image ?? undefined }, bestTier.price / baseExtra, baseExtra);
+      const offerId = (bump.offerProductId || bump.productId || "").trim();
+      const offerProduct = productCatalogById.get(offerId);
+      if (!offerProduct) {
+        updateQuantity(lineId, newTotal);
+        return;
+      }
+      addBumpItem(bump.id, item.id, { id: offerProduct.id, name: offerProduct.name, price: offerProduct.price, image: bump.image ?? offerProduct.image ?? undefined }, bestTier.price / baseExtra, baseExtra, bestTier.qty);
       toast.success(`${bestTier.qty} ${bump.unit || "unidades"} — desconto aplicado!`);
     } else {
       updateQuantity(lineId, newTotal);
     }
-  }, [checkoutBumps, items, updateQuantity, removeItem, addBumpItem]);
+  }, [checkoutBumps, items, productCatalogById, updateQuantity, removeItem, addBumpItem]);
 
   // Smart quantity decrease — respects order bump tiers
   const handleQtyDecrease = useCallback((item: (typeof items)[0]) => {
@@ -798,19 +824,18 @@ export default function Checkout() {
     if (bestTier && bestTier.qty > 1) {
       updateQuantity(lineId, 1);
       const baseExtra = bestTier.qty - 1;
-      const regularPrice = (item as { regularPrice?: number }).regularPrice ?? item.price;
-      const offerProduct = productCatalogById.get(bump.offerProductId || bump.productId) ?? {
-        id: item.id,
-        name: item.name,
-        price: regularPrice,
-        image: (item as { image?: string }).image ?? undefined,
-      };
-      addBumpItem(bump.id, item.id, { id: offerProduct.id, name: offerProduct.name, price: offerProduct.price, image: offerProduct.image ?? undefined }, bestTier.price / baseExtra, baseExtra);
+      const offerId = (bump.offerProductId || bump.productId || "").trim();
+      const offerProduct = productCatalogById.get(offerId);
+      if (!offerProduct) {
+        updateQuantity(lineId, newTotal);
+        return;
+      }
+      addBumpItem(bump.id, item.id, { id: offerProduct.id, name: offerProduct.name, price: offerProduct.price, image: bump.image ?? offerProduct.image ?? undefined }, bestTier.price / baseExtra, baseExtra, bestTier.qty);
       toast.success(`${bestTier.qty} ${bump.unit || "unidades"} — desconto aplicado!`);
     } else {
       updateQuantity(lineId, newTotal);
     }
-  }, [checkoutBumps, items, updateQuantity, removeItem, addBumpItem]);
+  }, [checkoutBumps, items, productCatalogById, updateQuantity, removeItem, addBumpItem]);
 
   // Visible total qty for a non-bump item (main + bump extras)
   const visibleQty = useCallback((item: (typeof items)[0]) => {
@@ -2516,6 +2541,7 @@ export default function Checkout() {
                     function handleApply(overridePrice?: number, overrideQty?: number) {
                       let price = overridePrice ?? 0;
                       let qty = overrideQty ?? 1;
+                      let tierQty: number | undefined;
                       if (overridePrice === undefined) {
                         if (bump.discountType === "percent") {
                           price = Math.max(0, effectivePrice * (1 - (bump.discountValue ?? 0) / 100));
@@ -2528,12 +2554,17 @@ export default function Checkout() {
                           qty = gQ;
                         } else if (bump.discountType === "quantity_tiers" && bump.tiers?.length) {
                           const firstTier = bump.tiers[0];
-                          const extraQty = Math.max(1, firstTier.qty - cartQty);
-                          price = Math.max(0, firstTier.price / extraQty);
-                          qty = extraQty;
+                          const baseExtra = Math.max(1, firstTier.qty - 1);
+                          price = firstTier.price / baseExtra;
+                          qty = baseExtra;
+                          tierQty = firstTier.qty;
                         }
                       }
-                      addBumpItem(bump.id, cartItem.id, bumpProduct, price, qty);
+                      if (!(price > 0) || !Number.isInteger(qty) || qty <= 0) {
+                        toast.error("Essa oferta não está disponível.");
+                        return;
+                      }
+                      addBumpItem(bump.id, cartItem.id, bumpProduct, price, qty, tierQty);
                       toast.success("Oferta adicionada!");
                     }
 
@@ -2621,9 +2652,13 @@ export default function Checkout() {
                                     onClick={() => {
                                       if (alreadyApplied) return;
                                       if (cartItem.flashOffer) return;
+                                      if (!(pricePerExtraUnit > 0) || !Number.isInteger(baseExtra) || baseExtra <= 0) {
+                                        toast.error("Essa oferta não está disponível.");
+                                        return;
+                                      }
                                       // Always restructure: set main item to qty 1, add bump for extras
                                       if (cartQty > 1) updateQuantity(cartLineId(cartItem), 1);
-                                      addBumpItem(bump.id, cartItem.id, bumpProduct, pricePerExtraUnit, baseExtra);
+                                      addBumpItem(bump.id, cartItem.id, bumpProduct, pricePerExtraUnit, baseExtra, tier.qty);
                                       toast.success("Oferta adicionada!");
                                     }}
                                     className={`w-full flex items-center gap-3 p-3 rounded-xl border-2 transition-all text-left ${

@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  checkoutLineQuantity,
+  checkoutLineSentPrice,
+  resolveCheckoutLineUnitPrice,
+  type OrderBumpPriceConfig,
+} from "./order-bump-price";
+
+function bump(overrides: Partial<OrderBumpPriceConfig> = {}): OrderBumpPriceConfig {
+  return {
+    id: "bump-1",
+    productId: "anchor",
+    offerProductId: "offer",
+    discountType: "percent",
+    discountValue: 10,
+    buyQuantity: null,
+    getQuantity: null,
+    tiers: [],
+    isActive: true,
+    ...overrides,
+  };
+}
+
+function price(overrides: Partial<Parameters<typeof resolveCheckoutLineUnitPrice>[0]> = {}) {
+  return resolveCheckoutLineUnitPrice({
+    quantity: 1,
+    sentUnitPrice: 90,
+    claimedBump: true,
+    lineProductId: "offer",
+    bumpOfferId: "bump-1",
+    bumpAnchorProductId: "anchor",
+    bumpTierQty: null,
+    anchorProductIds: new Set(["anchor"]),
+    bumps: [bump()],
+    listPrice: 100,
+    catalogUnitPrice: 100,
+    chargeListPrice: false,
+    flash: null,
+    ...overrides,
+  });
+}
+
+test("bump válido cobra o preço do servidor, não o enviado", () => {
+  const matched = price({ sentUnitPrice: 90 });
+  assert.equal(matched.ok, true);
+  if (!matched.ok) return;
+  assert.equal(matched.isBump, true);
+  assert.equal(matched.serverUnitPrice, 90);
+  assert.equal(matched.priceChanged, false);
+
+  const forged = price({ sentUnitPrice: 0.01 });
+  assert.equal(forged.ok, true);
+  if (!forged.ok) return;
+  assert.equal(forged.isBump, true);
+  assert.equal(forged.serverUnitPrice, 90);
+  assert.notEqual(forged.serverUnitPrice, 0.01);
+  assert.equal(forged.priceChanged, true);
+});
+
+test("faixa, fixo e leve/pague usam a conta da oferta", () => {
+  const tiers = price({
+    sentUnitPrice: 10,
+    quantity: 5,
+    bumpTierQty: 4,
+    bumps: [bump({
+      discountType: "quantity_tiers",
+      discountValue: null,
+      tiers: [{ qty: 4, price: 30 }],
+    })],
+  });
+  assert.equal(tiers.ok && tiers.serverUnitPrice, 10);
+  assert.equal(tiers.ok && tiers.priceChanged, false);
+
+  const fixed = price({
+    sentUnitPrice: 85,
+    bumps: [bump({ discountType: "fixed", discountValue: 15 })],
+  });
+  assert.equal(fixed.ok && fixed.serverUnitPrice, 85);
+
+  const bundle = price({
+    sentUnitPrice: 50,
+    quantity: 2,
+    bumps: [bump({ discountType: "buy_x_get_y", discountValue: null, buyQuantity: 1, getQuantity: 2 })],
+  });
+  assert.equal(bundle.ok && bundle.serverUnitPrice, 50);
+});
+
+test("bump forjado com 0,01 sem oferta cai no catálogo", () => {
+  const decision = price({
+    sentUnitPrice: 0.01,
+    claimedBump: true,
+    lineProductId: "caro",
+    bumpOfferId: null,
+    bumpAnchorProductId: null,
+    bumps: [],
+    listPrice: 80,
+    catalogUnitPrice: 80,
+  });
+  assert.equal(decision.ok, true);
+  if (!decision.ok) return;
+  assert.equal(decision.isBump, false);
+  assert.equal(decision.serverUnitPrice, 80);
+  assert.equal(decision.priceChanged, true);
+});
+
+test("produto com isBump sem bump configurado para o carrinho paga o catálogo", () => {
+  const inactive = price({
+    sentUnitPrice: 0.01,
+    bumps: [bump({ isActive: false })],
+  });
+  assert.equal(inactive.ok && inactive.isBump, false);
+  assert.equal(inactive.ok && inactive.serverUnitPrice, 100);
+
+  const missingAnchor = price({
+    sentUnitPrice: 0.01,
+    anchorProductIds: new Set(["outro"]),
+  });
+  assert.equal(missingAnchor.ok && missingAnchor.isBump, false);
+  assert.equal(missingAnchor.ok && missingAnchor.serverUnitPrice, 100);
+
+  const wrongOffer = price({
+    sentUnitPrice: 0.01,
+    lineProductId: "outro-produto",
+    bumps: [bump({ offerProductId: "offer" })],
+  });
+  assert.equal(wrongOffer.ok && wrongOffer.isBump, false);
+  assert.equal(wrongOffer.ok && wrongOffer.serverUnitPrice, 100);
+});
+
+test("preço negativo, zero e quantidade quebrada são recusados", () => {
+  assert.equal(checkoutLineSentPrice(-1), null);
+  assert.equal(checkoutLineSentPrice(0), null);
+  assert.equal(checkoutLineSentPrice(0.01), 0.01);
+  assert.equal(checkoutLineQuantity(1.5), null);
+  assert.equal(checkoutLineQuantity(0), null);
+  assert.equal(checkoutLineQuantity(-2), null);
+  assert.equal(checkoutLineQuantity(2), 2);
+
+  const negative = price({ sentUnitPrice: -5 });
+  assert.equal(negative.ok, false);
+  if (negative.ok) return;
+  assert.equal(negative.reason, "invalid_price");
+
+  const fraction = price({ quantity: 1.5, sentUnitPrice: 90 });
+  assert.equal(fraction.ok, false);
+  if (fraction.ok) return;
+  assert.equal(fraction.reason, "invalid_quantity");
+});
+
+test("desconto que zera o unitário não vira item grátis", () => {
+  const decision = price({
+    sentUnitPrice: 100,
+    bumps: [bump({ discountType: "percent", discountValue: 100 })],
+  });
+  assert.equal(decision.ok, true);
+  if (!decision.ok) return;
+  assert.equal(decision.isBump, false);
+  assert.equal(decision.serverUnitPrice, 100);
+  assert.equal(decision.priceChanged, false);
+});
+
+test("checkout normal sem bump continua no preço de catálogo", () => {
+  const same = price({
+    claimedBump: false,
+    lineProductId: "normal",
+    bumpOfferId: null,
+    bumpAnchorProductId: null,
+    sentUnitPrice: 40,
+    listPrice: 50,
+    catalogUnitPrice: 40,
+    bumps: [bump()],
+  });
+  assert.equal(same.ok, true);
+  if (!same.ok) return;
+  assert.equal(same.isBump, false);
+  assert.equal(same.serverUnitPrice, 40);
+  assert.equal(same.priceChanged, false);
+
+  const diverged = price({
+    claimedBump: false,
+    lineProductId: "normal",
+    bumpOfferId: null,
+    bumpAnchorProductId: null,
+    sentUnitPrice: 0.01,
+    catalogUnitPrice: 40,
+    bumps: [],
+  });
+  assert.equal(diverged.ok && diverged.serverUnitPrice, 40);
+  assert.equal(diverged.ok && diverged.priceChanged, true);
+  assert.equal(diverged.ok && diverged.isBump, false);
+});
+
+test("cartão com bump válido cobra a tabela, não o desconto nem 0,01", () => {
+  const card = price({ sentUnitPrice: 100, chargeListPrice: true });
+  assert.equal(card.ok && card.isBump, true);
+  assert.equal(card.ok && card.serverUnitPrice, 100);
+  assert.equal(card.ok && card.priceChanged, false);
+
+  const tampered = price({ sentUnitPrice: 0.01, chargeListPrice: true });
+  assert.equal(tampered.ok && tampered.serverUnitPrice, 100);
+  assert.equal(tampered.ok && tampered.priceChanged, true);
+});
+
+test("isBump forjado não toma o preço da oferta relâmpago do cliente", () => {
+  const decision = price({
+    sentUnitPrice: 0.01,
+    claimedBump: true,
+    lineProductId: "offer",
+    bumpOfferId: null,
+    bumps: [],
+    catalogUnitPrice: 80,
+    flash: {
+      planProductId: "offer",
+      unitPrice: 15,
+      lineMarkedFlash: true,
+      anyLineMarkedFlash: false,
+    },
+  });
+  assert.equal(decision.ok, true);
+  if (!decision.ok) return;
+  assert.equal(decision.isBump, false);
+  assert.equal(decision.isFlashLine, true);
+  assert.equal(decision.serverUnitPrice, 15);
+  assert.equal(decision.priceChanged, true);
+});
+
+test("duas ofertas com preços diferentes não deixam o cliente escolher a mais barata", () => {
+  const decision = price({
+    sentUnitPrice: 50,
+    bumpOfferId: null,
+    bumps: [
+      bump({ id: "a", discountValue: 10 }),
+      bump({ id: "b", discountValue: 50 }),
+    ],
+  });
+  assert.equal(decision.ok && decision.isBump, false);
+  assert.equal(decision.ok && decision.serverUnitPrice, 100);
+  assert.equal(decision.ok && decision.priceChanged, true);
+
+  const chosen = price({
+    sentUnitPrice: 50,
+    bumpOfferId: "b",
+    bumps: [
+      bump({ id: "a", discountValue: 10 }),
+      bump({ id: "b", discountValue: 50 }),
+    ],
+  });
+  assert.equal(chosen.ok && chosen.isBump, true);
+  assert.equal(chosen.ok && chosen.serverUnitPrice, 50);
+  assert.equal(chosen.ok && chosen.priceChanged, false);
+});

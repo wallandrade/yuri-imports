@@ -113,7 +113,16 @@ import {
   loadFlashLinePlan,
   type FlashLinePlan,
 } from "../lib/flash-offer-checkout";
-import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-logic";
+import { flashQuantityAllowed } from "../lib/flash-offer-logic";
+import { loadActiveOrderBumps } from "../lib/order-bump-lookup";
+import {
+  INVALID_CHECKOUT_LINE_MESSAGE,
+  anchorProductIdsFromLines,
+  checkoutLineQuantity,
+  checkoutLineSentPrice,
+  readBumpClaim,
+  resolveCheckoutLineUnitPrice,
+} from "../lib/order-bump-price";
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
 import { creditOrderEditSurplus } from "../lib/order-edit-surplus";
@@ -1145,12 +1154,22 @@ router.post("/orders", async (req, res) => {
     const variantErrors: string[] = [];
     const priceChanges: Array<{ id: string; name: string; sentPrice: number; currentPrice: number }> = [];
     let flashUnits = 0;
+    let rejectedLine = false;
     const anyLineMarkedFlash = productItems.some((item) => item.flashOffer === true && item.isBump !== true);
+    const anchorIds = anchorProductIdsFromLines(productItems);
+    const bumps = productItems.some((item) => item?.isBump === true)
+      ? await loadActiveOrderBumps(anchorIds)
+      : [];
+    const anchorSet = new Set(anchorIds);
     const orderProducts = productItems
       .map((item) => {
-        const productId = String(item.id || "").trim();
-        const quantity = mainOrderLineQuantity(item.quantity);
-        if (!productId || quantity == null) return null;
+        const productId = String(item?.id || "").trim();
+        const quantity = checkoutLineQuantity(item?.quantity);
+        const sentUnitPrice = checkoutLineSentPrice(item?.price);
+        if (!item || !productId || quantity == null || sentUnitPrice == null) {
+          rejectedLine = true;
+          return null;
+        }
 
         const current = productRows.get(productId);
         if (!current || isOrderProductBlocked(current)) {
@@ -1158,37 +1177,41 @@ router.post("/orders", async (req, res) => {
           return null;
         }
 
-        const sentUnitPrice = Number(item.price) || 0;
-        const isBump = item.isBump === true;
-        const isFlashLine = isFlashCheckoutLine({
-          flashPlanProductId: flashPlan?.productId ?? null,
-          lineProductId: productId,
-          isBump,
-          lineMarkedFlash: item.flashOffer === true,
-          anyLineMarkedFlash,
-        });
-        if (isFlashLine) flashUnits += quantity;
         const stockKey = productId.toLowerCase();
         if (current.showPageStock && pageStockViews && !pageStockLeft.has(stockKey)) {
           pageStockLeft.set(stockKey, pageStockViews.get(current.id)?.available ?? pageStockViews.get(stockKey)?.available ?? 0);
         }
         const pageAvailable = !current.showPageStock || !pageStockViews ? null : (pageStockLeft.get(stockKey) ?? 0);
-        const promoStill = promoPriceStillApplies(current);
-        const priced = orderLinePrices({
+        const claim = readBumpClaim(item);
+        const decision = resolveCheckoutLineUnitPrice({
           quantity,
-          available: pageAvailable,
-          showPageStock: current.showPageStock === true,
-          promoUnit: promoStill ? Number(current.promoPrice) : null,
-          regularUnit: Number(current.price || 0),
-          reserve: current.showPageStock === true && pageAvailable != null,
+          sentUnitPrice,
+          claimedBump: claim.claimedBump,
+          lineProductId: productId,
+          bumpOfferId: claim.bumpOfferId,
+          bumpAnchorProductId: claim.bumpAnchorProductId,
+          bumpTierQty: claim.bumpTierQty,
+          anchorProductIds: anchorSet,
+          bumps,
+          listPrice: Number(current.price),
+          catalogUnitPrice: resolveUnitPriceForQuantity(current, quantity, pageAvailable),
+          chargeListPrice: method === "card_simulation",
+          flash: flashPlan
+            ? {
+                planProductId: flashPlan.productId,
+                unitPrice: flashPlan.unitPrice,
+                lineMarkedFlash: item.flashOffer === true,
+                anyLineMarkedFlash,
+              }
+            : null,
         });
-        const catalogUnit = unitPriceForOrderLine(current, quantity, pageAvailable);
-        const useBulk = current.bulkDiscountEnabled === true && Math.abs(catalogUnit - priced.compareUnit) > 0.001;
-        const serverUnitPrice = isBump
-          ? sentUnitPrice
-          : isFlashLine
-            ? flashPlan!.unitPrice
-            : (useBulk ? catalogUnit : priced.compareUnit);
+        if (!decision.ok) {
+          rejectedLine = true;
+          return null;
+        }
+        if (decision.isFlashLine) flashUnits += decision.quantity;
+        const isBump = decision.isBump;
+        const serverUnitPrice = decision.serverUnitPrice;
         if (current.showPageStock && pageAvailable != null) {
           const used = pageStockRunningTake(current, quantity, pageAvailable);
           pageStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
@@ -1211,26 +1234,49 @@ router.post("/orders", async (req, res) => {
           ? `${rawName} - ${variantLabel}`
           : rawName;
 
-        const mixed = !isBump && !isFlashLine && !useBulk && priced.slices.length > 1;
-        if (!isBump && !sentPriceMatchesLine(sentUnitPrice, serverUnitPrice, mixed)) {
-          priceChanges.push({
-            id: productId,
-            name: current.name,
-            sentPrice: sentUnitPrice,
-            currentPrice: serverUnitPrice,
-          });
+        const promoStill = promoPriceStillApplies(current);
+        const priced = orderLinePrices({
+          quantity,
+          available: pageAvailable,
+          showPageStock: current.showPageStock === true,
+          promoUnit: promoStill ? Number(current.promoPrice) : null,
+          regularUnit: Number(current.price || 0),
+          reserve: current.showPageStock === true && pageAvailable != null,
+        });
+        const catalogUnit = unitPriceForOrderLine(current, quantity, pageAvailable);
+        const useBulk = current.bulkDiscountEnabled === true && Math.abs(catalogUnit - priced.compareUnit) > 0.001;
+        const pricedUnit = useBulk ? catalogUnit : priced.compareUnit;
+        if (isBump || decision.isFlashLine) {
+          if (decision.priceChanged) {
+            priceChanges.push({
+              id: productId,
+              name: current.name,
+              sentPrice: sentUnitPrice,
+              currentPrice: serverUnitPrice,
+            });
+          }
+        } else {
+          const mixed = !useBulk && priced.slices.length > 1;
+          if (!sentPriceMatchesLine(sentUnitPrice, pricedUnit, mixed)) {
+            priceChanges.push({
+              id: productId,
+              name: current.name,
+              sentPrice: sentUnitPrice,
+              currentPrice: pricedUnit,
+            });
+          }
         }
 
         pageStockLines.push({
           productId,
           quantity,
-          unitPrice: serverUnitPrice,
+          unitPrice: isBump || decision.isFlashLine ? serverUnitPrice : pricedUnit,
           name: current.name,
-          skipPriceCheck: isBump || isFlashLine,
+          skipPriceCheck: isBump || decision.isFlashLine,
         });
 
-        const slices = isBump || isFlashLine || useBulk
-          ? [{ quantity, unitPrice: serverUnitPrice }]
+        const slices = isBump || decision.isFlashLine || useBulk
+          ? [{ quantity: isBump || decision.isFlashLine ? decision.quantity : quantity, unitPrice: isBump || decision.isFlashLine ? serverUnitPrice : pricedUnit }]
           : priced.slices;
         return slices.map((slice) => ({
           id: productId,
@@ -1241,10 +1287,18 @@ router.post("/orders", async (req, res) => {
           image: resolveLineImage(current.image, current.variantGroups, selectedVariants),
           selectedVariants: variantSnapshots.length > 0 ? variantSnapshots : undefined,
           variantLabel: variantLabel || undefined,
-          flashOffer: isFlashLine ? true as const : undefined,
+          flashOffer: decision.isFlashLine ? true as const : undefined,
         }));
       })
       .flatMap((item) => item ?? []);
+
+    if (rejectedLine) {
+      res.status(400).json({
+        error: "INVALID_INPUT",
+        message: INVALID_CHECKOUT_LINE_MESSAGE,
+      });
+      return;
+    }
 
     if (variantErrors.length > 0) {
       res.status(400).json({
