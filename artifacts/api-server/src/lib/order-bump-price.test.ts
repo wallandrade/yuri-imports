@@ -62,7 +62,7 @@ test("bump válido cobra o preço do servidor, não o enviado", () => {
 test("faixa, fixo e leve/pague usam a conta da oferta", () => {
   const tiers = price({
     sentUnitPrice: 10,
-    quantity: 5,
+    quantity: 3,
     bumpTierQty: 4,
     bumps: [bump({
       discountType: "quantity_tiers",
@@ -70,6 +70,7 @@ test("faixa, fixo e leve/pague usam a conta da oferta", () => {
       tiers: [{ qty: 4, price: 30 }],
     })],
   });
+  assert.equal(tiers.ok && tiers.segments.length, 1);
   assert.equal(tiers.ok && tiers.serverUnitPrice, 10);
   assert.equal(tiers.ok && tiers.priceChanged, false);
 
@@ -224,6 +225,101 @@ test("isBump forjado não toma o preço da oferta relâmpago do cliente", () => 
   assert.equal(decision.isFlashLine, true);
   assert.equal(decision.serverUnitPrice, 15);
   assert.equal(decision.priceChanged, true);
+});
+
+test("quantidade 500, faixa errada e linha duplicada não multiplicam o desconto", () => {
+  const many = price({ quantity: 500, sentUnitPrice: 90 });
+  assert.equal(many.ok, true);
+  if (!many.ok) return;
+  assert.deepEqual(many.segments.map((segment) => ({
+    quantity: segment.quantity,
+    serverUnitPrice: segment.serverUnitPrice,
+    isBump: segment.isBump,
+  })), [
+    { quantity: 1, serverUnitPrice: 90, isBump: true },
+    { quantity: 499, serverUnitPrice: 100, isBump: false },
+  ]);
+  assert.equal(many.priceChanged, false);
+
+  const wrongTier = price({
+    quantity: 100,
+    sentUnitPrice: 10,
+    bumpTierQty: 99,
+    bumps: [bump({
+      discountType: "quantity_tiers",
+      discountValue: null,
+      tiers: [{ qty: 5, price: 40 }],
+    })],
+  });
+  assert.equal(wrongTier.ok, true);
+  if (!wrongTier.ok) return;
+  assert.equal(wrongTier.isBump, false);
+  assert.equal(wrongTier.segments.length, 1);
+  assert.equal(wrongTier.serverUnitPrice, 100);
+  assert.equal(wrongTier.segments[0]?.quantity, 100);
+  assert.equal(wrongTier.priceChanged, true);
+
+  const tierOverflow = price({
+    quantity: 100,
+    sentUnitPrice: 10,
+    bumpTierQty: 5,
+    bumps: [bump({
+      discountType: "quantity_tiers",
+      discountValue: null,
+      tiers: [{ qty: 5, price: 40 }],
+    })],
+  });
+  assert.equal(tierOverflow.ok, true);
+  if (!tierOverflow.ok) return;
+  assert.deepEqual(tierOverflow.segments.map((segment) => ({
+    quantity: segment.quantity,
+    serverUnitPrice: segment.serverUnitPrice,
+    isBump: segment.isBump,
+  })), [
+    { quantity: 4, serverUnitPrice: 10, isBump: true },
+    { quantity: 96, serverUnitPrice: 100, isBump: false },
+  ]);
+  assert.equal(tierOverflow.priceChanged, false);
+
+  const used = new Set<string>();
+  const first = price({ quantity: 1, sentUnitPrice: 90, usedBumpIds: used });
+  const second = price({ quantity: 1, sentUnitPrice: 90, usedBumpIds: used });
+  assert.equal(first.ok && first.isBump, true);
+  assert.equal(first.ok && first.serverUnitPrice, 90);
+  assert.equal(second.ok && second.isBump, false);
+  assert.equal(second.ok && second.serverUnitPrice, 100);
+  assert.equal(second.ok && second.priceChanged, true);
+});
+
+test("leve/pague não estende o preço médio além do pacote", () => {
+  const offer = bump({
+    discountType: "buy_x_get_y",
+    discountValue: null,
+    buyQuantity: 1,
+    getQuantity: 2,
+  });
+  const exact = price({
+    quantity: 2,
+    sentUnitPrice: 50,
+    bumps: [offer],
+  });
+  assert.equal(exact.ok && exact.segments.length, 1);
+  assert.equal(exact.ok && exact.serverUnitPrice, 50);
+
+  const overflow = price({
+    quantity: 500,
+    sentUnitPrice: 50,
+    bumps: [offer],
+  });
+  assert.equal(overflow.ok, true);
+  if (!overflow.ok) return;
+  assert.deepEqual(overflow.segments.map((segment) => ({
+    quantity: segment.quantity,
+    serverUnitPrice: segment.serverUnitPrice,
+  })), [
+    { quantity: 2, serverUnitPrice: 50 },
+    { quantity: 498, serverUnitPrice: 100 },
+  ]);
 });
 
 test("duas ofertas com preços diferentes não deixam o cliente escolher a mais barata", () => {

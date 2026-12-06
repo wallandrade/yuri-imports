@@ -36,6 +36,7 @@ type CartItemExtended = CartItem & {
   bumpOfferId?: string;
   bumpProductId?: string;
   bumpTierQty?: number;
+  bumpMaxQty?: number;
   flashOffer?: boolean;
   flashReservationId?: string;
   flashUnitPrice?: number;
@@ -227,7 +228,7 @@ export const useCart = create<CartState>()(
             return {
               items: state.items.map((i) =>
                 i.id === cartId
-                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, image: product.image, name: product.name }
+                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, bumpMaxQty: bumpedQty, image: product.image, name: product.name }
                   : i
               ),
             };
@@ -248,6 +249,7 @@ export const useCart = create<CartState>()(
                 bumpOfferId,
                 bumpProductId: product.id,
                 bumpTierQty,
+                bumpMaxQty: bumpedQty,
               } as CartItemExtended,
             ],
           };
@@ -401,13 +403,17 @@ export const useCart = create<CartState>()(
             if (item.flashOffer) {
               return { ...item, quantity: Math.max(1, quantity) };
             }
+            const nextQuantity = Math.max(1, Math.trunc(Number(quantity) || 1));
+            const cappedQuantity = item.isBump === true && item.bumpMaxQty != null && item.bumpMaxQty > 0
+              ? Math.min(item.bumpMaxQty, nextQuantity)
+              : nextQuantity;
             return {
               ...item,
-              quantity: Math.max(1, quantity),
+              quantity: cappedQuantity,
               price: item.isBump === true
                 ? Number(item.price)
                 : (item.bulkDiscountEnabled === true)
-                  ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), Math.max(1, quantity), item.bulkDiscountTiers ?? [])
+                  ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), cappedQuantity, item.bulkDiscountTiers ?? [])
                   : Number(item.baseUnitPrice ?? item.price),
             };
           }),

@@ -1161,6 +1161,7 @@ router.post("/orders", async (req, res) => {
       ? await loadActiveOrderBumps(anchorIds)
       : [];
     const anchorSet = new Set(anchorIds);
+    const usedBumpIds = new Set<string>();
     const orderProducts = productItems
       .map((item) => {
         const productId = String(item?.id || "").trim();
@@ -1195,7 +1196,9 @@ router.post("/orders", async (req, res) => {
           bumps,
           listPrice: Number(current.price),
           catalogUnitPrice: resolveUnitPriceForQuantity(current, quantity, pageAvailable),
+          catalogUnitPriceForQuantity: (qty) => resolveUnitPriceForQuantity(current, qty, pageAvailable),
           chargeListPrice: method === "card_simulation",
+          usedBumpIds,
           flash: flashPlan
             ? {
                 planProductId: flashPlan.productId,
@@ -1209,9 +1212,7 @@ router.post("/orders", async (req, res) => {
           rejectedLine = true;
           return null;
         }
-        if (decision.isFlashLine) flashUnits += decision.quantity;
         const isBump = decision.isBump;
-        const serverUnitPrice = decision.serverUnitPrice;
         if (current.showPageStock && pageAvailable != null) {
           const used = pageStockRunningTake(current, quantity, pageAvailable);
           pageStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
@@ -1234,6 +1235,38 @@ router.post("/orders", async (req, res) => {
           ? `${rawName} - ${variantLabel}`
           : rawName;
 
+        if (isBump || decision.isFlashLine) {
+          pageStockLines.push({
+            productId,
+            quantity,
+            unitPrice: decision.segments[0]?.serverUnitPrice ?? sentUnitPrice,
+            name: current.name,
+            skipPriceCheck: true,
+          });
+          return decision.segments.map((segment) => {
+            if (segment.isFlashLine) flashUnits += segment.quantity;
+            if (segment.priceChanged) {
+              priceChanges.push({
+                id: productId,
+                name: current.name,
+                sentPrice: sentUnitPrice,
+                currentPrice: segment.serverUnitPrice,
+              });
+            }
+            return {
+              id: productId,
+              name: productName,
+              quantity: segment.quantity,
+              price: segment.serverUnitPrice,
+              costPrice: Number(current.costPrice || 0),
+              image: resolveLineImage(current.image, current.variantGroups, selectedVariants),
+              selectedVariants: variantSnapshots.length > 0 ? variantSnapshots : undefined,
+              variantLabel: variantLabel || undefined,
+              flashOffer: segment.isFlashLine ? true as const : undefined,
+            };
+          });
+        }
+
         const promoStill = promoPriceStillApplies(current);
         const priced = orderLinePrices({
           quantity,
@@ -1246,37 +1279,24 @@ router.post("/orders", async (req, res) => {
         const catalogUnit = unitPriceForOrderLine(current, quantity, pageAvailable);
         const useBulk = current.bulkDiscountEnabled === true && Math.abs(catalogUnit - priced.compareUnit) > 0.001;
         const pricedUnit = useBulk ? catalogUnit : priced.compareUnit;
-        if (isBump || decision.isFlashLine) {
-          if (decision.priceChanged) {
-            priceChanges.push({
-              id: productId,
-              name: current.name,
-              sentPrice: sentUnitPrice,
-              currentPrice: serverUnitPrice,
-            });
-          }
-        } else {
-          const mixed = !useBulk && priced.slices.length > 1;
-          if (!sentPriceMatchesLine(sentUnitPrice, pricedUnit, mixed)) {
-            priceChanges.push({
-              id: productId,
-              name: current.name,
-              sentPrice: sentUnitPrice,
-              currentPrice: pricedUnit,
-            });
-          }
+        const mixed = !useBulk && priced.slices.length > 1;
+        if (!sentPriceMatchesLine(sentUnitPrice, pricedUnit, mixed)) {
+          priceChanges.push({
+            id: productId,
+            name: current.name,
+            sentPrice: sentUnitPrice,
+            currentPrice: pricedUnit,
+          });
         }
-
         pageStockLines.push({
           productId,
           quantity,
-          unitPrice: isBump || decision.isFlashLine ? serverUnitPrice : pricedUnit,
+          unitPrice: pricedUnit,
           name: current.name,
-          skipPriceCheck: isBump || decision.isFlashLine,
+          skipPriceCheck: false,
         });
-
-        const slices = isBump || decision.isFlashLine || useBulk
-          ? [{ quantity: isBump || decision.isFlashLine ? decision.quantity : quantity, unitPrice: isBump || decision.isFlashLine ? serverUnitPrice : pricedUnit }]
+        const slices = useBulk
+          ? [{ quantity, unitPrice: pricedUnit }]
           : priced.slices;
         return slices.map((slice) => ({
           id: productId,
@@ -1287,7 +1307,6 @@ router.post("/orders", async (req, res) => {
           image: resolveLineImage(current.image, current.variantGroups, selectedVariants),
           selectedVariants: variantSnapshots.length > 0 ? variantSnapshots : undefined,
           variantLabel: variantLabel || undefined,
-          flashOffer: decision.isFlashLine ? true as const : undefined,
         }));
       })
       .flatMap((item) => item ?? []);

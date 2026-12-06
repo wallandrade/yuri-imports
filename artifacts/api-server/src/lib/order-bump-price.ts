@@ -27,19 +27,28 @@ export type CheckoutLineFlash = {
   anyLineMarkedFlash: boolean;
 };
 
+export type CheckoutPriceSegment = {
+  quantity: number;
+  serverUnitPrice: number;
+  isBump: boolean;
+  isFlashLine: boolean;
+  /** Excedente no catálogo não marca divergência: o pedido segue e cobra a tabela. */
+  priceChanged: boolean;
+};
+
 export type CheckoutLineResolution =
   | { ok: false; reason: "invalid_quantity" | "invalid_price" | "invalid_server_price" }
   | {
       ok: true;
-      quantity: number;
       sentUnitPrice: number;
       serverUnitPrice: number;
       priceChanged: boolean;
       isBump: boolean;
       isFlashLine: boolean;
+      segments: CheckoutPriceSegment[];
     };
 
-type BumpQuote = { applies: true; unitPrice: number; bumpId: string } | { applies: false };
+type BumpQuote = { bumpId: string; unitPrice: number; cap: number };
 
 function readId(raw: unknown): string | null {
   if (typeof raw !== "string" && typeof raw !== "number") return null;
@@ -182,9 +191,36 @@ export function bumpDiscountUnitPrice(
 }
 
 function tierQtyMatchingLine(bump: OrderBumpPriceConfig, lineQuantity: number): number | null {
-  const matches = bump.tiers.filter((tier) => Math.max(1, tier.qty - 1) === lineQuantity);
+  const matches = bump.tiers.filter((tier) => tier.qty - 1 === lineQuantity);
   if (matches.length !== 1) return null;
   return matches[0]?.qty ?? null;
+}
+
+/**
+ * Unidades que saem pelo preço da oferta. O que passar paga o catálogo.
+ * Percentual e fixo: 1. Não há máximo gravado na oferta.
+ * Leve/pague: o cliente leva `get` e paga `buy`. As unidades de desconto são
+ * `get - buy`; o preço médio vale no pacote inteiro (`buy` + essas unidades).
+ * Faixa: exatamente `tier.qty - 1`, e a faixa precisa existir na oferta.
+ */
+export function bumpDiscountedQuantity(bump: OrderBumpPriceConfig, tierQty: number | null): number | null {
+  if (bump.discountType === "percent" || bump.discountType === "fixed") return 1;
+  if (bump.discountType === "buy_x_get_y") {
+    const buy = bump.buyQuantity ?? 1;
+    const get = bump.getQuantity ?? 2;
+    if (!Number.isInteger(buy) || !Number.isInteger(get) || buy < 1) return null;
+    const freeUnits = get - buy;
+    if (freeUnits < 1) return null;
+    return buy + freeUnits;
+  }
+  if (bump.discountType === "quantity_tiers") {
+    if (tierQty == null) return null;
+    const tier = bump.tiers.find((item) => item.qty === tierQty);
+    if (!tier) return null;
+    const extra = tier.qty - 1;
+    return extra >= 1 ? extra : null;
+  }
+  return null;
 }
 
 function applicableBumps(input: {
@@ -205,6 +241,14 @@ function applicableBumps(input: {
   });
 }
 
+function tierQtyForBump(bump: OrderBumpPriceConfig, bumpTierQty: number | null, lineQuantity: number): number | null {
+  if (bump.discountType !== "quantity_tiers") return null;
+  if (bumpTierQty != null) {
+    return bump.tiers.some((tier) => tier.qty === bumpTierQty) ? bumpTierQty : null;
+  }
+  return tierQtyMatchingLine(bump, lineQuantity);
+}
+
 function resolveBumpQuote(input: {
   claimedBump: boolean;
   lineProductId: string;
@@ -215,37 +259,57 @@ function resolveBumpQuote(input: {
   anchorProductIds: ReadonlySet<string>;
   bumps: readonly OrderBumpPriceConfig[];
   listPrice: number;
-  chargeListPrice: boolean;
-}): BumpQuote {
-  if (!input.claimedBump) return { applies: false };
-  const applicable = applicableBumps(input);
-  if (applicable.length === 0) return { applies: false };
+  usedBumpIds: ReadonlySet<string>;
+}): BumpQuote | null {
+  if (!input.claimedBump) return null;
+  const applicable = applicableBumps(input).filter((bump) => !input.usedBumpIds.has(bump.id));
+  if (applicable.length === 0) return null;
 
-  if (input.chargeListPrice) {
-    if (!(input.listPrice > 0)) return { applies: false };
-    return { applies: true, unitPrice: input.listPrice, bumpId: applicable[0]!.id };
-  }
-
-  const quotes: Array<{ bumpId: string; unitPrice: number }> = [];
+  const quotes: BumpQuote[] = [];
   for (const bump of applicable) {
-    const tierQty = bump.discountType === "quantity_tiers"
-      ? (input.bumpTierQty ?? tierQtyMatchingLine(bump, input.lineQuantity))
-      : null;
+    const tierQty = tierQtyForBump(bump, input.bumpTierQty, input.lineQuantity);
+    if (bump.discountType === "quantity_tiers" && tierQty == null) continue;
+    const cap = bumpDiscountedQuantity(bump, tierQty);
     const unitPrice = bumpDiscountUnitPrice(bump, input.listPrice, tierQty);
-    if (unitPrice != null) quotes.push({ bumpId: bump.id, unitPrice });
+    if (cap == null || unitPrice == null || cap < 1) continue;
+    quotes.push({ bumpId: bump.id, unitPrice, cap });
   }
-  if (quotes.length === 0) return { applies: false };
+  if (quotes.length === 0) return null;
   const first = quotes[0]!;
-  const samePrice = quotes.every((quote) => Math.abs(quote.unitPrice - first.unitPrice) <= CHECKOUT_PRICE_EPSILON);
-  if (!samePrice) return { applies: false };
-  return { applies: true, unitPrice: first.unitPrice, bumpId: first.bumpId };
+  const sameDeal = quotes.every((quote) =>
+    quote.cap === first.cap && Math.abs(quote.unitPrice - first.unitPrice) <= CHECKOUT_PRICE_EPSILON,
+  );
+  if (!sameDeal) return null;
+  return first;
+}
+
+function pricesDiffer(sent: number, server: number): boolean {
+  return Math.abs(sent - server) > CHECKOUT_PRICE_EPSILON;
+}
+
+function finishResolution(
+  sentUnitPrice: number,
+  segments: CheckoutPriceSegment[],
+): CheckoutLineResolution {
+  const first = segments[0];
+  if (!first) return { ok: false, reason: "invalid_server_price" };
+  return {
+    ok: true,
+    sentUnitPrice,
+    serverUnitPrice: first.serverUnitPrice,
+    priceChanged: segments.some((segment) => segment.priceChanged),
+    isBump: segments.some((segment) => segment.isBump),
+    isFlashLine: segments.some((segment) => segment.isFlashLine),
+    segments,
+  };
 }
 
 /**
  * Preço que o pedido pode gravar.
- * Bump válido: configuração de `order_bumps` (no cartão, o preço de tabela).
- * Bump marcado sem oferta aplicável: catálogo, como item normal.
- * O número enviado pelo cliente só serve para `PRICE_CHANGED`.
+ * A oferta cobre só o teto dela. O excedente vira outra parte, no catálogo, e o pedido segue.
+ * Uma oferta desconta uma linha. A repetida paga o catálogo.
+ * Cartão não usa o desconto: a linha fica no preço de tabela.
+ * O número enviado pelo cliente só serve para `PRICE_CHANGED` na parte da oferta.
  */
 export function resolveCheckoutLineUnitPrice(input: {
   quantity: number;
@@ -259,8 +323,10 @@ export function resolveCheckoutLineUnitPrice(input: {
   bumps: readonly OrderBumpPriceConfig[];
   listPrice: number;
   catalogUnitPrice: number;
+  catalogUnitPriceForQuantity?: (quantity: number) => number;
   chargeListPrice: boolean;
   flash: CheckoutLineFlash | null;
+  usedBumpIds?: Set<string>;
 }): CheckoutLineResolution {
   if (!Number.isFinite(input.quantity) || !Number.isInteger(input.quantity) || input.quantity <= 0) {
     return { ok: false, reason: "invalid_quantity" };
@@ -269,43 +335,84 @@ export function resolveCheckoutLineUnitPrice(input: {
     return { ok: false, reason: "invalid_price" };
   }
 
-  const bump = resolveBumpQuote({
-    claimedBump: input.claimedBump,
-    lineProductId: input.lineProductId,
-    bumpOfferId: input.bumpOfferId,
-    bumpAnchorProductId: input.bumpAnchorProductId,
-    bumpTierQty: input.bumpTierQty,
-    lineQuantity: input.quantity,
-    anchorProductIds: input.anchorProductIds,
-    bumps: input.bumps,
-    listPrice: input.listPrice,
-    chargeListPrice: input.chargeListPrice,
-  });
-  const isBump = bump.applies;
+  const usedBumpIds = input.usedBumpIds ?? new Set<string>();
+  const catalogFor = (quantity: number) =>
+    input.catalogUnitPriceForQuantity
+      ? input.catalogUnitPriceForQuantity(quantity)
+      : input.catalogUnitPrice;
+
+  const quote = input.chargeListPrice
+    ? null
+    : resolveBumpQuote({
+        claimedBump: input.claimedBump,
+        lineProductId: input.lineProductId,
+        bumpOfferId: input.bumpOfferId,
+        bumpAnchorProductId: input.bumpAnchorProductId,
+        bumpTierQty: input.bumpTierQty,
+        lineQuantity: input.quantity,
+        anchorProductIds: input.anchorProductIds,
+        bumps: input.bumps,
+        listPrice: input.listPrice,
+        usedBumpIds,
+      });
+
+  if (quote) {
+    usedBumpIds.add(quote.bumpId);
+    const discountedQty = Math.min(input.quantity, quote.cap);
+    const remainder = input.quantity - discountedQty;
+    const segments: CheckoutPriceSegment[] = [{
+      quantity: discountedQty,
+      serverUnitPrice: quote.unitPrice,
+      isBump: true,
+      isFlashLine: false,
+      priceChanged: pricesDiffer(input.sentUnitPrice, quote.unitPrice),
+    }];
+    if (remainder > 0) {
+      const remainderPrice = catalogFor(remainder);
+      if (!Number.isFinite(remainderPrice) || remainderPrice <= 0) {
+        return { ok: false, reason: "invalid_server_price" };
+      }
+      segments.push({
+        quantity: remainder,
+        serverUnitPrice: remainderPrice,
+        isBump: false,
+        isFlashLine: false,
+        priceChanged: false,
+      });
+    }
+    return finishResolution(input.sentUnitPrice, segments);
+  }
+
+  if (input.chargeListPrice && input.claimedBump) {
+    const cardBump = applicableBumps(input).find((bump) => !usedBumpIds.has(bump.id));
+    if (cardBump && input.listPrice > 0) {
+      usedBumpIds.add(cardBump.id);
+      return finishResolution(input.sentUnitPrice, [{
+        quantity: input.quantity,
+        serverUnitPrice: input.listPrice,
+        isBump: true,
+        isFlashLine: false,
+        priceChanged: pricesDiffer(input.sentUnitPrice, input.listPrice),
+      }]);
+    }
+  }
+
   const isFlashLine = input.flash != null && isFlashCheckoutLine({
     flashPlanProductId: input.flash.planProductId,
     lineProductId: input.lineProductId,
-    isBump,
+    isBump: false,
     lineMarkedFlash: input.flash.lineMarkedFlash,
     anyLineMarkedFlash: input.flash.anyLineMarkedFlash,
   });
-  const serverUnitPrice = isBump
-    ? bump.unitPrice
-    : isFlashLine
-      ? input.flash!.unitPrice
-      : input.catalogUnitPrice;
-
+  const serverUnitPrice = isFlashLine ? input.flash!.unitPrice : catalogFor(input.quantity);
   if (!Number.isFinite(serverUnitPrice) || serverUnitPrice <= 0) {
     return { ok: false, reason: "invalid_server_price" };
   }
-
-  return {
-    ok: true,
+  return finishResolution(input.sentUnitPrice, [{
     quantity: input.quantity,
-    sentUnitPrice: input.sentUnitPrice,
     serverUnitPrice,
-    priceChanged: Math.abs(input.sentUnitPrice - serverUnitPrice) > CHECKOUT_PRICE_EPSILON,
-    isBump,
+    isBump: false,
     isFlashLine,
-  };
+    priceChanged: pricesDiffer(input.sentUnitPrice, serverUnitPrice),
+  }]);
 }
