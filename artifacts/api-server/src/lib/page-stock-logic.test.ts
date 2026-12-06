@@ -17,6 +17,7 @@ import {
   isPlausiblePhone,
   mainOrderLineQuantity,
   orderLinePrices,
+  pageStockConsumedAvailable,
   pageStockAllowsPurchase,
   pageStockPromoApplies,
   pageStockTotals,
@@ -158,6 +159,39 @@ test("reserva só o disponível e o excedente sai no preço regular", () => {
   }, 100, 1), mixed.compareUnit);
   assert.equal(sentPriceMatchesLine(mixed.compareUnit, mixed.compareUnit, true), true);
   assert.equal(sentPriceMatchesLine(80, mixed.compareUnit, true), false);
+});
+
+test("segunda linha segue o disponível consumido mesmo quando a reserva é zero", () => {
+  const product = { price: "100", promoPrice: "80", showPageStock: true as const };
+  assert.equal(pageStockConsumedAvailable(product, 6, 10), 6);
+  assert.equal(cappedUnpaidReservation({
+    requested: 6,
+    available: 10,
+    physical: 10,
+    unpaidReserved: 0,
+    reservedThisOrder: 0,
+    identityOk: false,
+    cpfActiveOrders: 3,
+    ipActiveOrders: 3,
+  }), 0);
+  let left = 10;
+  const first = unitPriceForOrderLine(product, 6, left);
+  left -= pageStockConsumedAvailable(product, 6, left);
+  const second = unitPriceForOrderLine(product, 6, left);
+  assert.equal(first, 80);
+  assert.equal(left, 4);
+  assert.ok(second > 80 && second < 100);
+});
+
+test("edição não recoloca a fatia regular no preço promocional", () => {
+  const product = { price: "100", promoPrice: "80", showPageStock: true as const };
+  let left = 1;
+  const promoSlice = unitPriceForOrderLine(product, 1, left);
+  left -= pageStockConsumedAvailable(product, 1, left);
+  const regularSlice = unitPriceForOrderLine(product, 99, left);
+  assert.equal(promoSlice, 80);
+  assert.equal(regularSlice, 100);
+  assert.equal(unitPriceForOrderLine(product, 99, null), 80);
 });
 
 test("chave desligada usa a quantidade da main, e 200 com a chave ligada passa", () => {

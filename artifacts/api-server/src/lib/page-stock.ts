@@ -16,7 +16,9 @@ import {
   applyInventoryRestoreToHold,
   debitQuantitiesForReservations,
   resizeReservationToQuantity,
+  pageStockConsumedAvailable,
   pageStockTotals,
+  reservationOpenQuantity,
   cappedUnpaidReservation,
   isPlausibleEmail,
   isPlausiblePhone,
@@ -121,6 +123,32 @@ export async function loadPageStockViews(
     result.set(id.toLowerCase(), view);
   }
   return result;
+}
+
+/** Reserva ainda aberta deste pedido, por produto. A edição soma de volta para não cobrar o próprio hold. */
+export async function openPageStockHeldByOrder(orderId: string, now = new Date()): Promise<Map<string, number>> {
+  const id = String(orderId || "").trim();
+  const held = new Map<string, number>();
+  if (!id) return held;
+  const rows = await db
+    .select({
+      productId: productStockReservationsTable.productId,
+      quantity: productStockReservationsTable.quantity,
+      settledQuantity: productStockReservationsTable.settledQuantity,
+      heldUntilDebit: productStockReservationsTable.heldUntilDebit,
+      expiresAt: productStockReservationsTable.expiresAt,
+      releasedAt: productStockReservationsTable.releasedAt,
+    })
+    .from(productStockReservationsTable)
+    .where(eq(productStockReservationsTable.orderId, id));
+  for (const row of rows) {
+    const open = reservationOpenQuantity(row, now);
+    if (open <= 0) continue;
+    const key = String(row.productId || "").trim().toLowerCase();
+    if (!key) continue;
+    held.set(key, (held.get(key) ?? 0) + open);
+  }
+  return held;
 }
 
 let lastPageStockSweepAt = 0;
@@ -415,7 +443,10 @@ export async function reservePageStockInTransaction(
         });
       }
     }
-    stockLeft.set(line.productId.toLowerCase(), Math.max(0, available - reserved));
+    const consumed = line.skipPriceCheck
+      ? 0
+      : pageStockConsumedAvailable(product, line.quantity, available, now);
+    stockLeft.set(line.productId.toLowerCase(), Math.max(0, available - consumed));
     if (reserved > 0) {
       const existing = holds.find((hold) => hold.productId === line.productId);
       if (existing) existing.quantity += reserved;

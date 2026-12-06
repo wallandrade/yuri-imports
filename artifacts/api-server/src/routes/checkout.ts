@@ -32,6 +32,7 @@ import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReserva
 import {
   mainOrderLineQuantity,
   orderLinePrices,
+  pageStockConsumedAvailable,
   showPageStockLineQuantity,
   sentPriceMatchesLine,
   unitPriceForOrderLine,
@@ -345,8 +346,9 @@ router.post("/checkout/pix", async (req, res) => {
           : isFlashLine
             ? flashPlan!.unitPrice
             : (useBulk ? catalogUnit : priced.compareUnit);
-        if (current.showPageStock && pageAvailable != null) {
-          pageStockLeft.set(stockKey, Math.max(0, pageAvailable - priced.reservedQuantity));
+        if (current.showPageStock && pageAvailable != null && !isBump && !isFlashLine) {
+          const used = pageStockConsumedAvailable(current, quantity, pageAvailable);
+          pageStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
         }
         const rawSelectedVariants = normalizeOrderItemVariants(item.selectedVariants);
         const groups = parseVariantGroups(current.variantGroups);

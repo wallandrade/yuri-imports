@@ -92,10 +92,11 @@ import { getChannelPixGateway, isChannelPaymentMethodEnabled } from "../lib/chec
 import { resolveCheckoutSeller } from "../lib/assign-checkout-seller";
 import { claimGuestOrdersForCustomer } from "../lib/claim-guest-orders";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
-import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReservations, syncPageStockReservationsToLines } from "../lib/page-stock";
+import { PageStockPriceChangedError, loadPageStockViews, openPageStockHeldByOrder, releasePageStockReservations, syncPageStockReservationsToLines } from "../lib/page-stock";
 import {
   mainOrderLineQuantity,
   orderLinePrices,
+  pageStockConsumedAvailable,
   showPageStockLineQuantity,
   sentPriceMatchesLine,
   unitPriceForOrderLine,
@@ -1186,8 +1187,9 @@ router.post("/orders", async (req, res) => {
           : isFlashLine
             ? flashPlan!.unitPrice
             : (useBulk ? catalogUnit : priced.compareUnit);
-        if (current.showPageStock && pageAvailable != null) {
-          pageStockLeft.set(stockKey, Math.max(0, pageAvailable - priced.reservedQuantity));
+        if (current.showPageStock && pageAvailable != null && !isBump && !isFlashLine) {
+          const used = pageStockConsumedAvailable(current, quantity, pageAvailable);
+          pageStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
         }
         const rawSelectedVariants = normalizeOrderItemVariants(item.selectedVariants);
         const groups = parseVariantGroups(current.variantGroups);
@@ -2602,13 +2604,30 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     }
 
     // Resolve final products with correct tier prices and the same variant snapshot as checkout.
+    const editFlaggedIds = [...editProductRows.values()].filter((row) => row.showPageStock === true).map((row) => row.id);
+    const editPageStock = editFlaggedIds.length > 0 ? await loadPageStockViews(editFlaggedIds) : null;
+    const ownPageHold = editFlaggedIds.length > 0 ? await openPageStockHeldByOrder(id) : null;
+    const editStockLeft = new Map<string, number>();
     const variantErrors: string[] = [];
     const resolvedProducts = newProducts.map((item) => {
       const productId = String(item?.id || "").trim();
       const quantity = Number(item?.quantity) || 0;
       const catalogProduct = editProductRows.get(productId);
-      // If product exists in catalog, recalculate price with tiers; otherwise keep sent price (manual/bump items)
-      const price = catalogProduct ? resolveUnitPriceForQuantity(catalogProduct, quantity, null) : Number(item?.price) || 0;
+      const stockKey = productId.toLowerCase();
+      let pageAvailable: number | null = null;
+      if (catalogProduct?.showPageStock === true && editPageStock) {
+        if (!editStockLeft.has(stockKey)) {
+          const view = editPageStock.get(catalogProduct.id) ?? editPageStock.get(stockKey);
+          editStockLeft.set(stockKey, (view?.available ?? 0) + (ownPageHold?.get(stockKey) ?? 0));
+        }
+        pageAvailable = editStockLeft.get(stockKey) ?? 0;
+      }
+      // Catálogo recalcula a faixa. Com a chave ligada, a fatia seguinte vê o que a anterior já consumiu.
+      const price = catalogProduct ? resolveUnitPriceForQuantity(catalogProduct, quantity, pageAvailable) : Number(item?.price) || 0;
+      if (catalogProduct?.showPageStock === true && pageAvailable != null) {
+        const used = pageStockConsumedAvailable(catalogProduct, quantity, pageAvailable);
+        editStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
+      }
       const costPriceRaw = catalogProduct != null ? Number(catalogProduct.costPrice) : Number.NaN;
       const extraQuantity = isChildReshipment
         ? extraQuantityVsParent({ id: productId, quantity }, parentQtyById)

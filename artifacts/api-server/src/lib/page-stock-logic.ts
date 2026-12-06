@@ -81,6 +81,30 @@ export function pageStockPromoApplies(
   return promoPriceStillApplies(product, now);
 }
 
+/**
+ * Quanto do disponível a linha consome para o preço da próxima.
+ * A reserva pode ser menor (teto, CPF, IP). O preço não segue essa diferença.
+ * Faixa progressiva não consome. Sem promoção, não consome.
+ */
+export function pageStockConsumedAvailable(
+  product: PageStockPriceProduct,
+  quantity: number,
+  available: number | null,
+  now = new Date(),
+): number {
+  if (product.showPageStock !== true || available == null) return 0;
+  const qty = Math.max(0, Math.trunc(Number(quantity)) || 0);
+  const left = Math.max(0, Math.trunc(Number(available)) || 0);
+  if (qty <= 0 || left <= 0) return 0;
+  if (product.bulkDiscountEnabled) {
+    const tiers = parseTiers(product.bulkDiscountTiers);
+    const tier = tiers.find((item) => qty >= item.minQty && (item.maxQty == null || qty <= item.maxQty));
+    if (tier) return 0;
+  }
+  if (!pageStockPromoApplies({ ...product, showPageStock: false }, null, now)) return 0;
+  return Math.min(qty, left);
+}
+
 function parseTiers(raw: unknown): BulkTier[] {
   const source = typeof raw === "string"
     ? (() => {
