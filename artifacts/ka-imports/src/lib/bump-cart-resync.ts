@@ -56,38 +56,124 @@ export function takeBumpPriceRows<T extends BumpCartLine>(item: T, pending: Bump
     ? priced.reduce((sum, row) => sum + row.currentPrice * (row.quantity ?? 0), 0)
     : priced[0]!.currentPrice * item.quantity;
   if (!(nextQty > 0) || !(total > 0)) return item;
-  const blended = total / nextQty;
-  const listOnly = priced.length === 1 && close(priced[0]!.sentPrice, list) && !close(list, charged);
+  if (priced.length === 1) {
+    const row = priced[0]!;
+    const listOnly = close(row.sentPrice, list) && !close(list, charged);
+    if (listOnly) {
+      return {
+        ...item,
+        regularPrice: row.currentPrice,
+        isBump: true,
+        lineKey,
+        selectedVariants: item.selectedVariants,
+      };
+    }
+    const knownOffer = item.bumpOfferQty != null && item.bumpOfferQty > 0
+      && item.bumpOfferPrice != null && item.bumpOfferPrice > 0;
+    const rowQty = row.quantity;
+    if (knownOffer && rowQty != null && rowQty !== item.bumpOfferQty) {
+      const excessPrice = row.currentPrice;
+      const price = mixedBumpUnitPrice({
+        quantity: nextQty,
+        offerQty: item.bumpOfferQty,
+        offerPrice: item.bumpOfferPrice,
+        excessPrice,
+      });
+      return {
+        ...item,
+        quantity: nextQty,
+        price: price ?? item.price,
+        bumpExcessPrice: excessPrice,
+        isBump: true,
+        lineKey,
+        selectedVariants: item.selectedVariants,
+      };
+    }
+    if (knownOffer) {
+      const offerPrice = row.currentPrice;
+      const price = mixedBumpUnitPrice({
+        quantity: nextQty,
+        offerQty: item.bumpOfferQty,
+        offerPrice,
+        excessPrice: item.bumpExcessPrice,
+      });
+      return {
+        ...item,
+        quantity: nextQty,
+        price: price ?? offerPrice,
+        bumpOfferPrice: offerPrice,
+        isBump: true,
+        lineKey,
+        selectedVariants: item.selectedVariants,
+      };
+    }
+    if (close(row.currentPrice, list)) {
+      return {
+        ...item,
+        quantity: nextQty,
+        price: row.currentPrice,
+        bumpExcessPrice: row.currentPrice,
+        regularPrice: row.currentPrice,
+        isBump: true,
+        lineKey,
+        selectedVariants: item.selectedVariants,
+      };
+    }
+    const offerQty = rowQty ?? nextQty;
+    return {
+      ...item,
+      quantity: nextQty,
+      price: row.currentPrice,
+      bumpOfferQty: offerQty,
+      bumpOfferPrice: row.currentPrice,
+      bumpMaxQty: Math.max(item.bumpMaxQty ?? 0, offerQty),
+      isBump: true,
+      lineKey,
+      selectedVariants: item.selectedVariants,
+    };
+  }
+
   const offer = priced[0]!;
   const excess = priced[1];
+  const offerQty = offer.quantity ?? item.bumpOfferQty ?? nextQty;
+  const offerPrice = offer.currentPrice;
+  const excessPrice = excess?.currentPrice ?? item.bumpExcessPrice;
+  const price = mixedBumpUnitPrice({
+    quantity: nextQty,
+    offerQty,
+    offerPrice,
+    excessPrice,
+  });
   return {
     ...item,
     quantity: nextQty,
-    price: listOnly ? item.price : blended,
-    regularPrice: listOnly ? blended : item.regularPrice,
+    price: price ?? item.price,
+    bumpOfferQty: offerQty,
+    bumpOfferPrice: offerPrice,
+    bumpExcessPrice: excessPrice,
     bumpMaxQty: Math.max(item.bumpMaxQty ?? 0, nextQty),
-    bumpOfferQty: offer.quantity ?? nextQty,
-    bumpOfferPrice: offer.currentPrice,
-    bumpExcessPrice: excess?.currentPrice,
     isBump: true,
     lineKey,
     selectedVariants: item.selectedVariants,
   };
 }
 
-/** Total da linha continua certo se a quantidade mudar depois da confirmação. */
+/**
+ * Abaixo do pacote: tabela. No pacote: oferta. Acima: oferta mais excedente.
+ * Sem o preço de tabela, devolve null e a quantidade não muda.
+ */
 export function mixedBumpUnitPrice(input: {
   quantity: number;
   offerQty?: number;
   offerPrice?: number;
   excessPrice?: number;
-  fallback: number;
-}): number {
+}): number | null {
   const qty = input.quantity;
-  if (!(qty > 0) || input.offerPrice == null || input.offerQty == null || !(input.offerQty > 0)) {
-    return input.fallback;
+  if (!(qty > 0) || input.offerPrice == null || !(input.offerPrice > 0) || input.offerQty == null || !(input.offerQty > 0)) {
+    return null;
   }
-  if (qty < input.offerQty) return input.excessPrice ?? input.offerPrice;
-  const extra = input.excessPrice ?? input.offerPrice;
-  return (input.offerQty * input.offerPrice + (qty - input.offerQty) * extra) / qty;
+  if (qty === input.offerQty) return input.offerPrice;
+  if (input.excessPrice == null || !(input.excessPrice > 0)) return null;
+  if (qty < input.offerQty) return input.excessPrice;
+  return (input.offerQty * input.offerPrice + (qty - input.offerQty) * input.excessPrice) / qty;
 }

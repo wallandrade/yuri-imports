@@ -229,7 +229,7 @@ export const useCart = create<CartState>()(
             return {
               items: state.items.map((i) =>
                 i.id === cartId
-                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, lineKey: i.lineKey || cartId, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, bumpMaxQty: bumpedQty, image: product.image, name: product.name }
+                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, lineKey: i.lineKey || cartId, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, bumpMaxQty: bumpedQty, bumpOfferQty: bumpedQty, bumpOfferPrice: bumpedPrice, bumpExcessPrice: product.price > 0 ? product.price : i.bumpExcessPrice, image: product.image, name: product.name }
                   : i
               ),
             };
@@ -252,6 +252,9 @@ export const useCart = create<CartState>()(
                 bumpProductId: product.id,
                 bumpTierQty,
                 bumpMaxQty: bumpedQty,
+                bumpOfferQty: bumpedQty,
+                bumpOfferPrice: bumpedPrice,
+                bumpExcessPrice: product.price > 0 ? product.price : undefined,
               } as CartItemExtended,
             ],
           };
@@ -406,23 +409,25 @@ export const useCart = create<CartState>()(
               return { ...item, quantity: Math.max(1, quantity) };
             }
             const nextQuantity = Math.max(1, Math.trunc(Number(quantity) || 1));
-            const cappedQuantity = item.isBump === true && item.bumpMaxQty != null && item.bumpMaxQty > 0
+            if (item.isBump === true) {
+              const price = mixedBumpUnitPrice({
+                quantity: nextQuantity,
+                offerQty: item.bumpOfferQty,
+                offerPrice: item.bumpOfferPrice,
+                excessPrice: item.bumpExcessPrice,
+              });
+              if (price == null) return item;
+              return { ...item, quantity: nextQuantity, price };
+            }
+            const cappedQuantity = item.bumpMaxQty != null && item.bumpMaxQty > 0
               ? Math.min(item.bumpMaxQty, nextQuantity)
               : nextQuantity;
             return {
               ...item,
               quantity: cappedQuantity,
-              price: item.isBump === true
-                ? mixedBumpUnitPrice({
-                    quantity: cappedQuantity,
-                    offerQty: item.bumpOfferQty,
-                    offerPrice: item.bumpOfferPrice,
-                    excessPrice: item.bumpExcessPrice,
-                    fallback: Number(item.price),
-                  })
-                : (item.bulkDiscountEnabled === true)
-                  ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), cappedQuantity, item.bulkDiscountTiers ?? [])
-                  : Number(item.baseUnitPrice ?? item.price),
+              price: (item.bulkDiscountEnabled === true)
+                ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), cappedQuantity, item.bulkDiscountTiers ?? [])
+                : Number(item.baseUnitPrice ?? item.price),
             };
           }),
         }));

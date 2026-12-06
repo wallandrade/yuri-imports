@@ -405,6 +405,23 @@ test("leve/pague não estende o preço médio além do pacote", () => {
   assert.equal(exact.ok && exact.priceChanged, false);
 });
 
+test("pacote reduzido e volta ao pacote não divergem do servidor", () => {
+  const offer = bump({
+    discountType: "quantity_tiers",
+    discountValue: null,
+    tiers: [{ qty: 5, price: 40 }],
+  });
+  const short = price({ quantity: 3, sentUnitPrice: 100, bumpTierQty: 5, bumps: [offer] });
+  assert.equal(short.ok && short.priceChanged, false);
+  assert.equal(short.ok && short.serverUnitPrice, 100);
+  assert.equal(short.ok && short.segments[0]?.quantity, 3);
+
+  const exact = price({ quantity: 4, sentUnitPrice: 10, bumpTierQty: 5, bumps: [offer] });
+  assert.equal(exact.ok && exact.priceChanged, false);
+  assert.equal(exact.ok && exact.serverUnitPrice, 10);
+  assert.equal(exact.ok && exact.segments.length, 1);
+});
+
 test("mesmo produto com variante: excedente confirma o total misto sem outra linha", () => {
   const offer = bump({
     discountType: "quantity_tiers",
