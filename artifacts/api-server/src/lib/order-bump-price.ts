@@ -202,6 +202,7 @@ function tierQtyMatchingLine(bump: OrderBumpPriceConfig, lineQuantity: number): 
  * Leve/pague: o cliente leva `get` e paga `buy`. As unidades de desconto são
  * `get - buy`; o preço médio vale no pacote inteiro (`buy` + essas unidades).
  * Faixa: exatamente `tier.qty - 1`, e a faixa precisa existir na oferta.
+ * Faixa e leve/pague só valem quando a linha tem pelo menos essas unidades.
  */
 export function bumpDiscountedQuantity(bump: OrderBumpPriceConfig, tierQty: number | null): number | null {
   if (bump.discountType === "percent" || bump.discountType === "fixed") return 1;
@@ -241,12 +242,33 @@ function applicableBumps(input: {
   });
 }
 
-function tierQtyForBump(bump: OrderBumpPriceConfig, bumpTierQty: number | null, lineQuantity: number): number | null {
-  if (bump.discountType !== "quantity_tiers") return null;
+function tierExtra(tier: BumpTier): number {
+  return tier.qty - 1;
+}
+
+/** Maior faixa cuja quantidade exigida cabe na linha. */
+function largestTierThatFits(bump: OrderBumpPriceConfig, lineQuantity: number): BumpTier | null {
+  const fitting = bump.tiers.filter((tier) => tierExtra(tier) >= 1 && lineQuantity >= tierExtra(tier));
+  fitting.sort((a, b) => b.qty - a.qty);
+  return fitting[0] ?? null;
+}
+
+/**
+ * Faixa pedida só entra se a quantidade cobre o pacote.
+ * Abaixo disso, vale a maior faixa real que cabe. Faixa inexistente não desconta.
+ */
+function tierForLine(bump: OrderBumpPriceConfig, bumpTierQty: number | null, lineQuantity: number): BumpTier | null {
   if (bumpTierQty != null) {
-    return bump.tiers.some((tier) => tier.qty === bumpTierQty) ? bumpTierQty : null;
+    const requested = bump.tiers.find((tier) => tier.qty === bumpTierQty);
+    if (!requested || tierExtra(requested) < 1) return null;
+    if (lineQuantity >= tierExtra(requested)) return requested;
+    return largestTierThatFits(bump, lineQuantity);
   }
-  return tierQtyMatchingLine(bump, lineQuantity);
+  const exact = tierQtyMatchingLine(bump, lineQuantity);
+  if (exact != null) {
+    return bump.tiers.find((tier) => tier.qty === exact) ?? null;
+  }
+  return largestTierThatFits(bump, lineQuantity);
 }
 
 function resolveBumpQuote(input: {
@@ -267,11 +289,18 @@ function resolveBumpQuote(input: {
 
   const quotes: BumpQuote[] = [];
   for (const bump of applicable) {
-    const tierQty = tierQtyForBump(bump, input.bumpTierQty, input.lineQuantity);
-    if (bump.discountType === "quantity_tiers" && tierQty == null) continue;
-    const cap = bumpDiscountedQuantity(bump, tierQty);
-    const unitPrice = bumpDiscountUnitPrice(bump, input.listPrice, tierQty);
+    const tier = bump.discountType === "quantity_tiers"
+      ? tierForLine(bump, input.bumpTierQty, input.lineQuantity)
+      : null;
+    if (bump.discountType === "quantity_tiers" && !tier) continue;
+    const cap = bump.discountType === "quantity_tiers" && tier
+      ? tierExtra(tier)
+      : bumpDiscountedQuantity(bump, tier?.qty ?? null);
+    const unitPrice = bumpDiscountUnitPrice(bump, input.listPrice, tier?.qty ?? null);
     if (cap == null || unitPrice == null || cap < 1) continue;
+    if ((bump.discountType === "quantity_tiers" || bump.discountType === "buy_x_get_y") && input.lineQuantity < cap) {
+      continue;
+    }
     quotes.push({ bumpId: bump.id, unitPrice, cap });
   }
   if (quotes.length === 0) return null;
@@ -356,9 +385,9 @@ export function resolveCheckoutLineUnitPrice(input: {
         usedBumpIds,
       });
 
-  if (quote) {
+  if (quote && input.quantity >= quote.cap) {
     usedBumpIds.add(quote.bumpId);
-    const discountedQty = Math.min(input.quantity, quote.cap);
+    const discountedQty = quote.cap;
     const remainder = input.quantity - discountedQty;
     const segments: CheckoutPriceSegment[] = [{
       quantity: discountedQty,
