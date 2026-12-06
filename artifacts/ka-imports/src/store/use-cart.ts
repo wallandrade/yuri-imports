@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { CartItem, Product } from "@workspace/api-client-react";
 import { catalogBaseUnitPrice, catalogUnitPrice } from "@/lib/catalog-unit-price";
+import { isBumpPriceRow, mixedBumpUnitPrice, takeBumpPriceRows } from "@/lib/bump-cart-resync";
 import { isProductUnavailable } from "@/lib/product-availability";
 import {
   buildVariantLabel,
@@ -35,6 +36,11 @@ type CartItemExtended = CartItem & {
   bumpForProductId?: string;
   bumpOfferId?: string;
   bumpProductId?: string;
+  bumpTierQty?: number;
+  bumpMaxQty?: number;
+  bumpOfferQty?: number;
+  bumpOfferPrice?: number;
+  bumpExcessPrice?: number;
   flashOffer?: boolean;
   flashReservationId?: string;
   flashUnitPrice?: number;
@@ -90,6 +96,9 @@ export type ServerUnitPrice = {
   id: string;
   sentPrice: number;
   currentPrice: number;
+  quantity?: number;
+  lineKey?: string;
+  bumpLine?: boolean;
 };
 
 type CatalogProduct = Product & {
@@ -117,7 +126,8 @@ interface CartState {
     anchorProductId: string,
     product: { id: string; name: string; price: number; image?: string },
     bumpedPrice: number,
-    bumpedQty: number
+    bumpedQty: number,
+    tierQty?: number,
   ) => void;
   removeItem: (itemId: string) => void;
   updateQuantity: (itemId: string, quantity: number) => void;
@@ -140,7 +150,10 @@ export const useCart = create<CartState>()(
           const pending = serverPrices.map((row) => ({ ...row }));
           return {
             items: state.items.flatMap((item) => {
-              if (item.isBump) return byId ? [] : [item];
+              if (item.isBump) {
+                const updated = takeBumpPriceRows(item, pending);
+                return [updated ?? item];
+              }
               const product = byId?.get(item.id);
               if (byId && (!product || isProductUnavailable(product))) return [];
 
@@ -148,7 +161,7 @@ export const useCart = create<CartState>()(
                 ? Number(item.flashUnitPrice ?? item.price)
                 : item.price;
               const changeIndex = pending.findIndex((row) =>
-                row.id === item.id && Math.abs(row.sentPrice - sentPrice) < 0.001,
+                !isBumpPriceRow(row) && row.id === item.id && Math.abs(row.sentPrice - sentPrice) < 0.001,
               );
               const accepted = changeIndex >= 0 ? pending.splice(changeIndex, 1)[0]?.currentPrice : null;
               if (item.flashOffer && item.flashReservationId) {
@@ -205,15 +218,18 @@ export const useCart = create<CartState>()(
         });
       },
 
-      addBumpItem: (bumpOfferId, anchorProductId, product, bumpedPrice, bumpedQty) => {
+      addBumpItem: (bumpOfferId, anchorProductId, product, bumpedPrice, bumpedQty, tierQty) => {
+        if (!(bumpedPrice > 0) || !Number.isInteger(bumpedQty) || bumpedQty <= 0) return;
         const cartId = `bump_${bumpOfferId}`;
+        const parsedTier = Number(tierQty);
+        const bumpTierQty = Number.isInteger(parsedTier) && parsedTier > 1 ? parsedTier : undefined;
         set((state) => {
           const exists = state.items.some((i) => i.id === cartId);
           if (exists) {
             return {
               items: state.items.map((i) =>
                 i.id === cartId
-                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, bumpForProductId: anchorProductId, bumpProductId: product.id, image: product.image, name: product.name }
+                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, lineKey: i.lineKey || cartId, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, bumpMaxQty: bumpedQty, bumpOfferQty: bumpedQty, bumpOfferPrice: bumpedPrice, bumpExcessPrice: product.price > 0 ? product.price : i.bumpExcessPrice, image: product.image, name: product.name }
                   : i
               ),
             };
@@ -232,7 +248,13 @@ export const useCart = create<CartState>()(
                 isBump: true,
                 bumpForProductId: anchorProductId,
                 bumpOfferId,
+                lineKey: cartId,
                 bumpProductId: product.id,
+                bumpTierQty,
+                bumpMaxQty: bumpedQty,
+                bumpOfferQty: bumpedQty,
+                bumpOfferPrice: bumpedPrice,
+                bumpExcessPrice: product.price > 0 ? product.price : undefined,
               } as CartItemExtended,
             ],
           };
@@ -386,14 +408,26 @@ export const useCart = create<CartState>()(
             if (item.flashOffer) {
               return { ...item, quantity: Math.max(1, quantity) };
             }
+            const nextQuantity = Math.max(1, Math.trunc(Number(quantity) || 1));
+            if (item.isBump === true) {
+              const price = mixedBumpUnitPrice({
+                quantity: nextQuantity,
+                offerQty: item.bumpOfferQty,
+                offerPrice: item.bumpOfferPrice,
+                excessPrice: item.bumpExcessPrice,
+              });
+              if (price == null) return item;
+              return { ...item, quantity: nextQuantity, price };
+            }
+            const cappedQuantity = item.bumpMaxQty != null && item.bumpMaxQty > 0
+              ? Math.min(item.bumpMaxQty, nextQuantity)
+              : nextQuantity;
             return {
               ...item,
-              quantity: Math.max(1, quantity),
-              price: item.isBump === true
-                ? Number(item.price)
-                : (item.bulkDiscountEnabled === true)
-                  ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), Math.max(1, quantity), item.bulkDiscountTiers ?? [])
-                  : Number(item.baseUnitPrice ?? item.price),
+              quantity: cappedQuantity,
+              price: (item.bulkDiscountEnabled === true)
+                ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), cappedQuantity, item.bulkDiscountTiers ?? [])
+                : Number(item.baseUnitPrice ?? item.price),
             };
           }),
         }));
