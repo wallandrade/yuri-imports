@@ -8,10 +8,8 @@ import {
   siteSettingsTable,
 } from "@workspace/db";
 import { recordOrderActivity } from "./order-activity";
+import { deliverCorrectionWhatsapp } from "./delivery-correction-send";
 import { resolvePasswordResetBaseUrl } from "./password-reset";
-import { resolveWhatsappWebhookUrl } from "./whatsapp-line";
-import { dispatchWhatsappNotice } from "./whatsapp-dispatch";
-import { whatsappInstanceForSeller } from "./whatsapp-outbound-policy";
 import {
   classifyFreightDataError,
   deliveryCorrectionMessage,
@@ -25,8 +23,6 @@ import {
   type FreightDataField,
 } from "./freight-data-error";
 
-export const N8N_DELIVERY_CORRECTION_WEBHOOK_SETTING = "n8n_delivery_correction_webhook_url";
-export const N8N_DELIVERY_CORRECTION_WEBHOOK_SETTING_POLY = "n8n_delivery_correction_webhook_url_poly";
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type DeliveryCorrectionNotice = {
@@ -63,16 +59,6 @@ function correctionLink(base: string, token: string): string {
   return `${base.replace(/\/+$/, "")}/corrigir-entrega?token=${encodeURIComponent(token)}`;
 }
 
-async function webhookUrl(sellerCode?: string | null): Promise<string> {
-  return resolveWhatsappWebhookUrl({
-    sellerCode,
-    env: "N8N_DELIVERY_CORRECTION_WEBHOOK_URL",
-    setting: N8N_DELIVERY_CORRECTION_WEBHOOK_SETTING,
-    envPoly: "N8N_DELIVERY_CORRECTION_WEBHOOK_URL_POLY",
-    settingPoly: N8N_DELIVERY_CORRECTION_WEBHOOK_SETTING_POLY,
-  });
-}
-
 function noticeFrom(input: {
   fields: FreightDataField[];
   message: string;
@@ -96,7 +82,6 @@ async function sendOnce(input: {
   payload: DeliveryCorrectionWhatsappPayload | null;
   sellerCode?: string | null;
   automatic: boolean;
-  fetchImpl?: typeof fetch;
 }): Promise<{ sent: boolean; error: string | null }> {
   if (input.automatic) {
     const claimed = await db
@@ -112,26 +97,14 @@ async function sendOnce(input: {
     await db.update(orderDeliveryCorrectionsTable).set({ whatsappAttemptedAt: new Date() }).where(eq(orderDeliveryCorrectionsTable.id, input.rowId));
   }
 
-  const url = await webhookUrl(input.sellerCode);
   const delivered = input.payload
-    ? await dispatchWhatsappNotice({
-      origin: "corrigir_dados",
-      instance: whatsappInstanceForSeller(input.sellerCode),
+    ? await deliverCorrectionWhatsapp({
+      sellerCode: input.sellerCode,
       phone: input.payload.phone,
-      kind: "text",
       message: input.payload.message,
-      n8nUrl: url,
-      n8nBody: input.payload,
-      fetchImpl: input.fetchImpl,
     })
     : { ok: false as const, error: "Pedido sem telefone para o WhatsApp." };
-  const result = delivered.ok
-    ? { ok: true as const }
-    : {
-      ok: false as const,
-      error: delivered.error === "not_configured" ? "WhatsApp não configurado." : (delivered.error || "Falha no WhatsApp."),
-    };
-  if (result.ok) {
+  if (delivered.ok) {
     await db.update(orderDeliveryCorrectionsTable).set({ whatsappSentAt: new Date(), whatsappError: null }).where(eq(orderDeliveryCorrectionsTable.id, input.rowId));
     await recordOrderActivity({
       orderId: input.orderId,
@@ -142,8 +115,8 @@ async function sendOnce(input: {
     });
     return { sent: true, error: null };
   }
-  const error = result.error || "Falha no WhatsApp.";
-  await db.update(orderDeliveryCorrectionsTable).set({ whatsappError: error.slice(0, 255) }).where(eq(orderDeliveryCorrectionsTable.id, input.rowId));
+  const error = delivered.error || "Falha no WhatsApp.";
+  await db.update(orderDeliveryCorrectionsTable).set({ whatsappSentAt: null, whatsappError: error.slice(0, 255) }).where(eq(orderDeliveryCorrectionsTable.id, input.rowId));
   await recordOrderActivity({
     orderId: input.orderId,
     type: "delivery_correction",
@@ -176,7 +149,7 @@ export async function withDeliveryCorrection<T extends { error?: unknown; messag
   }
 }
 
-export async function ensureDeliveryCorrectionNotice(order: OrderRow, fields: FreightDataField[], fetchImpl?: typeof fetch): Promise<DeliveryCorrectionNotice | null> {
+export async function ensureDeliveryCorrectionNotice(order: OrderRow, fields: FreightDataField[]): Promise<DeliveryCorrectionNotice | null> {
   if (!fields.length || orderHasIssuedLabel(order)) return null;
   const now = new Date();
   const [open] = await db
@@ -225,12 +198,12 @@ export async function ensureDeliveryCorrectionNotice(order: OrderRow, fields: Fr
   });
   const auto = shouldAutoSendDeliveryCorrection(reusable);
   const sent = auto
-    ? await sendOnce({ rowId, orderId: order.id, payload, sellerCode: order.sellerCode, automatic: true, fetchImpl })
+    ? await sendOnce({ rowId, orderId: order.id, payload, sellerCode: order.sellerCode, automatic: true })
     : { sent: Boolean(reusable?.whatsappSentAt), error: reusable?.whatsappError || null };
   return noticeFrom({ fields, message, link, whatsappSent: sent.sent, whatsappError: sent.error });
 }
 
-export async function resendDeliveryCorrection(orderId: string, fetchImpl?: typeof fetch): Promise<DeliveryCorrectionNotice | null> {
+export async function resendDeliveryCorrection(orderId: string): Promise<DeliveryCorrectionNotice | null> {
   const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, orderId)).limit(1);
   if (!order) return null;
   const [open] = await db
@@ -257,7 +230,7 @@ export async function resendDeliveryCorrection(orderId: string, fetchImpl?: type
     message,
     link,
   });
-  const sent = await sendOnce({ rowId: open.id, orderId: order.id, payload, sellerCode: order.sellerCode, automatic: false, fetchImpl });
+  const sent = await sendOnce({ rowId: open.id, orderId: order.id, payload, sellerCode: order.sellerCode, automatic: false });
   return noticeFrom({ fields, message, link, whatsappSent: sent.sent, whatsappError: sent.error });
 }
 
