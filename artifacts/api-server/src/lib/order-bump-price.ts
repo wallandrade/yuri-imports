@@ -84,6 +84,13 @@ export function anchorProductIdsFromLines(lines: Array<{ id?: unknown; isBump?: 
   return ids;
 }
 
+export function readClientLineKey(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const text = raw.trim();
+  if (!text || text.length > 255) return null;
+  return text;
+}
+
 export function readBumpClaim(item: object): {
   claimedBump: boolean;
   bumpOfferId: string | null;
@@ -410,9 +417,8 @@ export function resolveCheckoutLineUnitPrice(input: {
       });
     }
     const serverTotal = segments.reduce((sum, segment) => sum + segment.serverUnitPrice * segment.quantity, 0);
-    if (pricesDiffer(input.sentUnitPrice * input.quantity, serverTotal)) {
-      for (const segment of segments) segment.priceChanged = true;
-    }
+    const totalChanged = pricesDiffer(input.sentUnitPrice * input.quantity, serverTotal);
+    for (const segment of segments) segment.priceChanged = totalChanged;
     return finishResolution(input.sentUnitPrice, segments);
   }
 

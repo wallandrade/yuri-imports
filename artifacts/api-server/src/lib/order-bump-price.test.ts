@@ -405,6 +405,36 @@ test("leve/pague não estende o preço médio além do pacote", () => {
   assert.equal(exact.ok && exact.priceChanged, false);
 });
 
+test("mesmo produto com variante: excedente confirma o total misto sem outra linha", () => {
+  const offer = bump({
+    discountType: "quantity_tiers",
+    discountValue: null,
+    tiers: [{ qty: 5, price: 40 }],
+  });
+  const first = price({
+    quantity: 6,
+    sentUnitPrice: 10,
+    bumpTierQty: 5,
+    bumps: [offer],
+  });
+  assert.equal(first.ok && first.priceChanged, true);
+  if (!first.ok) return;
+  const displayed = first.segments.reduce((sum, segment) => sum + segment.serverUnitPrice * segment.quantity, 0);
+  assert.equal(displayed, 4 * 10 + 2 * 100);
+  const blended = displayed / 6;
+  const confirmed = price({
+    quantity: 6,
+    sentUnitPrice: blended,
+    bumpTierQty: 5,
+    bumps: [offer],
+  });
+  assert.equal(confirmed.ok && confirmed.priceChanged, false);
+  assert.equal(confirmed.ok && confirmed.isBump, true);
+  if (!confirmed.ok) return;
+  const saved = confirmed.segments.reduce((sum, segment) => sum + segment.serverUnitPrice * segment.quantity, 0);
+  assert.ok(Math.abs(saved - displayed) < 0.02);
+});
+
 test("segunda tentativa acima do pacote grava o total que o carrinho passou a mostrar", () => {
   const first = price({ quantity: 500, sentUnitPrice: 90 });
   assert.equal(first.ok && first.priceChanged, true);

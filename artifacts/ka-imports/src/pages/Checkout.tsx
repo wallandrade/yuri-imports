@@ -177,6 +177,7 @@ type CheckoutCartLine = {
   bumpOfferId?: string;
   bumpForProductId?: string;
   bumpTierQty?: number;
+  lineKey?: string;
   flashOffer?: boolean;
   flashReservationId?: string;
   flashUnitPrice?: number;
@@ -199,6 +200,7 @@ function checkoutProductLines(items: CheckoutCartLine[], mode: "charged" | "card
       bumpOfferId: isBump ? item.bumpOfferId : undefined,
       bumpAnchorProductId: isBump ? item.bumpForProductId : undefined,
       bumpTierQty: isBump ? item.bumpTierQty : undefined,
+      lineKey: isBump ? (item.lineKey || item.id) : undefined,
       flashOffer: mode === "charged" && isFlash ? true as const : undefined,
       selectedVariants: normalizeSelectedVariants(item.selectedVariants),
       variantLabel: resolveVariantLabel(item as unknown as Record<string, unknown>) || undefined,
@@ -240,11 +242,15 @@ function readServerUnitPrices(value: unknown): ServerUnitPrice[] {
     if (!id || !Number.isFinite(sentPrice) || !Number.isFinite(currentPrice)) return [];
     const quantityRaw = (row as { quantity?: unknown }).quantity;
     const quantity = Number(quantityRaw);
+    const lineKeyRaw = (row as { lineKey?: unknown }).lineKey;
+    const lineKey = typeof lineKeyRaw === "string" && lineKeyRaw.trim() ? lineKeyRaw.trim() : undefined;
     return [{
       id,
       sentPrice,
       currentPrice,
       quantity: Number.isInteger(quantity) && quantity > 0 ? quantity : undefined,
+      lineKey,
+      bumpLine: (row as { bumpLine?: unknown }).bumpLine === true,
     }];
   });
 }

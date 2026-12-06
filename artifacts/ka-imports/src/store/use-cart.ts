@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { CartItem, Product } from "@workspace/api-client-react";
 import { catalogBaseUnitPrice, catalogUnitPrice } from "@/lib/catalog-unit-price";
+import { isBumpPriceRow, takeBumpPriceRows } from "@/lib/bump-cart-resync";
 import { isProductUnavailable } from "@/lib/product-availability";
 import {
   buildVariantLabel,
@@ -93,6 +94,8 @@ export type ServerUnitPrice = {
   sentPrice: number;
   currentPrice: number;
   quantity?: number;
+  lineKey?: string;
+  bumpLine?: boolean;
 };
 
 type CatalogProduct = Product & {
@@ -145,62 +148,8 @@ export const useCart = create<CartState>()(
           return {
             items: state.items.flatMap((item) => {
               if (item.isBump) {
-                const productId = String(item.bumpProductId || "");
-                if (!productId) return [item];
-                const charged = Number(item.price);
-                const list = Number(item.regularPrice ?? item.price);
-                const takeMatches = (sent: number) => pending.filter((row) =>
-                  row.id === productId && Math.abs(row.sentPrice - sent) < 0.001,
-                );
-                const chargedMatches = takeMatches(charged);
-                if (chargedMatches.length > 1 || (chargedMatches[0]?.quantity != null && chargedMatches[0].quantity < item.quantity)) {
-                  const [offerRow, ...extraRows] = chargedMatches;
-                  if (!offerRow || !(offerRow.currentPrice > 0)) return [item];
-                  for (const row of chargedMatches) {
-                    const index = pending.indexOf(row);
-                    if (index >= 0) pending.splice(index, 1);
-                  }
-                  const offerQty = offerRow.quantity != null && offerRow.quantity > 0
-                    ? offerRow.quantity
-                    : item.quantity;
-                  const extras = extraRows.flatMap((row) => {
-                    const qty = row.quantity ?? 0;
-                    if (!(qty > 0) || !(row.currentPrice > 0)) return [];
-                    return [{
-                      id: productId,
-                      name: item.name,
-                      price: row.currentPrice,
-                      baseUnitPrice: row.currentPrice,
-                      regularPrice: row.currentPrice,
-                      quantity: qty,
-                      image: item.image,
-                    } as CartItemExtended];
-                  });
-                  return [{
-                    ...item,
-                    price: offerRow.currentPrice,
-                    quantity: offerQty,
-                    bumpMaxQty: offerQty,
-                  }, ...extras];
-                }
-                const take = (sent: number) => {
-                  const index = pending.findIndex((row) =>
-                    row.id === productId && Math.abs(row.sentPrice - sent) < 0.001,
-                  );
-                  if (index < 0) return null;
-                  const accepted = pending[index]?.currentPrice;
-                  if (typeof accepted !== "number" || !(accepted > 0)) return null;
-                  pending.splice(index, 1);
-                  return accepted;
-                };
-                const nextCharged = take(charged);
-                const nextList = Math.abs(list - charged) < 0.001 ? nextCharged : take(list);
-                if (nextCharged == null && nextList == null) return [item];
-                return [{
-                  ...item,
-                  price: nextCharged ?? item.price,
-                  regularPrice: nextList ?? item.regularPrice,
-                }];
+                const updated = takeBumpPriceRows(item, pending);
+                return [updated ?? item];
               }
               const product = byId?.get(item.id);
               if (byId && (!product || isProductUnavailable(product))) return [];
@@ -209,7 +158,7 @@ export const useCart = create<CartState>()(
                 ? Number(item.flashUnitPrice ?? item.price)
                 : item.price;
               const changeIndex = pending.findIndex((row) =>
-                row.id === item.id && Math.abs(row.sentPrice - sentPrice) < 0.001,
+                !isBumpPriceRow(row) && row.id === item.id && Math.abs(row.sentPrice - sentPrice) < 0.001,
               );
               const accepted = changeIndex >= 0 ? pending.splice(changeIndex, 1)[0]?.currentPrice : null;
               if (item.flashOffer && item.flashReservationId) {
@@ -277,7 +226,7 @@ export const useCart = create<CartState>()(
             return {
               items: state.items.map((i) =>
                 i.id === cartId
-                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, bumpMaxQty: bumpedQty, image: product.image, name: product.name }
+                  ? { ...i, price: bumpedPrice, regularPrice: product.price, quantity: bumpedQty, lineKey: i.lineKey || cartId, bumpForProductId: anchorProductId, bumpProductId: product.id, bumpTierQty, bumpMaxQty: bumpedQty, image: product.image, name: product.name }
                   : i
               ),
             };
@@ -296,6 +245,7 @@ export const useCart = create<CartState>()(
                 isBump: true,
                 bumpForProductId: anchorProductId,
                 bumpOfferId,
+                lineKey: cartId,
                 bumpProductId: product.id,
                 bumpTierQty,
                 bumpMaxQty: bumpedQty,

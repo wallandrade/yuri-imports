@@ -121,6 +121,7 @@ import {
   checkoutLineQuantity,
   checkoutLineSentPrice,
   readBumpClaim,
+  readClientLineKey,
   resolveCheckoutLineUnitPrice,
 } from "../lib/order-bump-price";
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
@@ -1152,7 +1153,7 @@ router.post("/orders", async (req, res) => {
 
     const unavailableProducts: string[] = [];
     const variantErrors: string[] = [];
-    const priceChanges: Array<{ id: string; name: string; sentPrice: number; currentPrice: number; quantity: number }> = [];
+    const priceChanges: Array<{ id: string; name: string; sentPrice: number; currentPrice: number; quantity: number; lineKey?: string; bumpLine?: boolean }> = [];
     let flashUnits = 0;
     let rejectedLine = false;
     const anyLineMarkedFlash = productItems.some((item) => item.flashOffer === true && item.isBump !== true);
@@ -1184,6 +1185,7 @@ router.post("/orders", async (req, res) => {
         }
         const pageAvailable = !current.showPageStock || !pageStockViews ? null : (pageStockLeft.get(stockKey) ?? 0);
         const claim = readBumpClaim(item);
+        const clientLineKey = readClientLineKey((item as { lineKey?: unknown }).lineKey);
         const decision = resolveCheckoutLineUnitPrice({
           quantity,
           sentUnitPrice,
@@ -1252,6 +1254,7 @@ router.post("/orders", async (req, res) => {
                 sentPrice: sentUnitPrice,
                 currentPrice: segment.serverUnitPrice,
                 quantity: segment.quantity,
+                ...(claim.claimedBump && clientLineKey ? { lineKey: clientLineKey, bumpLine: true } : {}),
               });
             }
             return {
