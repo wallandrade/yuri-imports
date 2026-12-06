@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  balanceRowIdsForDestination,
   debitInventoryAfterClaim,
   inventoryDebitWon,
   inventoryPoolLabel,
@@ -10,6 +11,7 @@ import {
   isInventoryPoolChangeAllowed,
   itemsForPoolRelease,
   logInventoryPoolSwapFailure,
+  overlayLockedBalances,
   parseInventoryPool,
   rollbackReleasedPoolDebit,
   runInventoryPoolSwap,
@@ -267,11 +269,12 @@ test("falha no meio da troca desfaz o crédito e o retry não credita de novo", 
   const run = () => runInventoryPoolSwap({
     transaction,
     lockOrder: async () => ({ inventoryPool: state.pool, inventoryReserved: state.reserved }),
+    lockDestinationBalances: async () => {},
+    pickDestination: async () => ({ ok: true, items: tirzDestination }),
     fromPool: "motoboy",
     toPool: "minas",
     reserveOnDestination: true,
     releaseItems: tirzRelease,
-    destinationItems: tirzDestination,
     applyDelta: async (_tx, pool, items, kind) => {
       if (pool === "motoboy" && kind === "release") state.releaseIds.push(items[0]!.productId);
       if (kind === "reserve" && pool === "minas" && failDestination) throw new Error("falha no destino");
@@ -310,7 +313,7 @@ test("falha no meio da troca desfaz o crédito e o retry não credita de novo", 
   assert.deepEqual(state.stock, { motoboy: 3, minas: 3 });
 });
 
-test("destino sem estoque restaura o mesmo id e o retry não credita duas vezes", async () => {
+test("destino sem estoque não credita a origem nem muda o pool", async () => {
   const state: SwapWorld = {
     stock: { motoboy: 1, minas: 0 },
     pool: "motoboy",
@@ -319,63 +322,32 @@ test("destino sem estoque restaura o mesmo id e o retry não credita duas vezes"
     releaseIds: [],
     rollbackIds: [],
   };
-  let failRollback = false;
-
-  const transaction = async <T>(fn: (tx: { id: number }) => Promise<T>): Promise<T> => {
-    const snap = snapshotWorld(state);
-    try {
-      return await fn({ id: 1 });
-    } catch (err) {
-      state.stock = snap.stock;
-      state.pool = snap.pool;
-      state.reserved = snap.reserved;
-      state.holds = snap.holds;
-      state.releaseIds = snap.releaseIds;
-      state.rollbackIds = snap.rollbackIds;
-      throw err;
-    }
-  };
+  let moves = 0;
 
   const run = () => runInventoryPoolSwap({
-    transaction,
+    transaction: async (fn) => fn({ id: 1 }),
     lockOrder: async () => ({ inventoryPool: state.pool, inventoryReserved: state.reserved }),
+    lockDestinationBalances: async () => {},
+    pickDestination: async () => ({ ok: false, details: "Tirzepatida (precisa 2, disponível 0)" }),
     fromPool: "motoboy",
     toPool: "minas",
     reserveOnDestination: true,
     releaseItems: tirzRelease,
-    destinationItems: null,
-    destinationDetails: "Tirzepatida (precisa 2, disponível 0)",
-    applyDelta: async (_tx, pool, items, kind) => {
-      if (kind === "release") state.releaseIds.push(...items.map((item) => item.productId));
-      if (kind === "reserve" && pool === "motoboy") {
-        if (failRollback) throw new Error("banco");
-        state.rollbackIds.push(...items.map((item) => item.productId));
-      }
-      const sign = kind === "release" ? 1 : -1;
-      for (const item of items) state.stock[pool] += sign * item.quantity;
-      state.holds = moveHolds(state.holds, items, kind === "release" ? "restore" : "debit");
+    applyDelta: async () => {
+      moves += 1;
     },
     saveOrder: async () => {
       throw new Error("pedido não muda quando o destino não tem saldo");
     },
   });
 
-  failRollback = true;
-  await assert.rejects(run, /banco/);
-  assert.deepEqual(state.stock, { motoboy: 1, minas: 0 });
-  assert.equal(state.pool, "motoboy");
-  assert.equal(state.holds[0]?.releaseReason, "debited");
-  assert.equal(state.holds[1]?.releaseReason, "debited");
-
-  failRollback = false;
   const first = await run();
   assert.deepEqual(first, {
     ok: false,
     error: "INSUFFICIENT_STOCK",
     details: "Tirzepatida (precisa 2, disponível 0)",
   });
-  assert.deepEqual(state.releaseIds, ["old-tirz"]);
-  assert.deepEqual(state.rollbackIds, ["old-tirz"]);
+  assert.equal(moves, 0);
   assert.deepEqual(state.stock, { motoboy: 1, minas: 0 });
   assert.equal(state.pool, "motoboy");
   assert.equal(state.reserved, true);
@@ -386,9 +358,67 @@ test("destino sem estoque restaura o mesmo id e o retry não credita duas vezes"
 
   const second = await run();
   assert.equal(second.ok, false);
+  assert.equal(moves, 0);
   assert.deepEqual(state.stock, { motoboy: 1, minas: 0 });
-  assert.deepEqual(state.releaseIds, ["old-tirz", "old-tirz"]);
-  assert.deepEqual(state.rollbackIds, ["old-tirz", "old-tirz"]);
+});
+
+test("outro pedido consome o destino entre a leitura e a baixa", async () => {
+  let destination = 5;
+  const staleReadWouldDebit = destination >= 2;
+  assert.equal(staleReadWouldDebit, true);
+  destination = 0;
+
+  const state: SwapWorld = {
+    stock: { motoboy: 1, minas: 0 },
+    pool: "motoboy",
+    reserved: true,
+    holds: [settledHold("old-tirz")],
+    releaseIds: [],
+    rollbackIds: [],
+  };
+  let lockedBalances = false;
+  let moves = 0;
+
+  const result = await runInventoryPoolSwap({
+    transaction: async (fn) => fn({ id: 1 }),
+    lockOrder: async () => {
+      assert.equal(lockedBalances, false);
+      return { inventoryPool: state.pool, inventoryReserved: state.reserved };
+    },
+    lockDestinationBalances: async () => {
+      lockedBalances = true;
+    },
+    pickDestination: async () => {
+      assert.equal(lockedBalances, true);
+      if (destination < 2) {
+        return { ok: false, details: "Tirzepatida (precisa 2, disponível 0)" };
+      }
+      return { ok: true, items: tirzDestination };
+    },
+    fromPool: "motoboy",
+    toPool: "minas",
+    reserveOnDestination: true,
+    releaseItems: tirzRelease,
+    applyDelta: async () => {
+      moves += 1;
+      state.stock.motoboy += 2;
+    },
+    saveOrder: async () => {
+      state.pool = "minas";
+    },
+  });
+
+  assert.deepEqual(result, {
+    ok: false,
+    error: "INSUFFICIENT_STOCK",
+    details: "Tirzepatida (precisa 2, disponível 0)",
+  });
+  assert.equal(moves, 0);
+  assert.equal(state.stock.motoboy, 1);
+  assert.equal(state.pool, "motoboy");
+  assert.equal(state.reserved, true);
+  assert.equal(state.holds[0]?.releaseReason, "debited");
+  assert.equal(state.holds[0]?.settledQuantity, 2);
 });
 
 test("duas trocas ao mesmo tempo creditam uma vez só", async () => {
@@ -426,7 +456,8 @@ test("duas trocas ao mesmo tempo creditam uma vez só", async () => {
     toPool: "minas",
     reserveOnDestination: true,
     releaseItems: tirzRelease,
-    destinationItems: tirzDestination,
+    lockDestinationBalances: async () => {},
+    pickDestination: async () => ({ ok: true, items: tirzDestination }),
     applyDelta: async (_tx, pool, items, kind) => {
       await Promise.resolve();
       const sign = kind === "release" ? 1 : -1;
@@ -486,8 +517,33 @@ test("rollback que falha não é engolido e o log não leva cliente nem senha", 
   assert.equal(body.includes("rollbackReleasedPoolDebit"), false);
   assert.ok(body.indexOf("authorizeInventoryExit") < body.indexOf("swapOrderInventoryPool"));
   const lib = readFileSync(new URL("./order-inventory-debit.ts", import.meta.url), "utf8");
-  assert.match(lib, /\.for\("update"\)/);
+  assert.match(lib, /lockDestinationBalanceRows/);
+  const locks = lib.split('.for("update")').length - 1;
+  assert.ok(locks >= 2);
+  const swapFn = lib.slice(lib.indexOf("export async function runInventoryPoolSwap"));
+  const insufficientAt = swapFn.indexOf("INSUFFICIENT_STOCK");
+  const releaseAt = swapFn.indexOf('args.applyDelta');
+  assert.ok(insufficientAt > 0 && releaseAt > insufficientAt);
   assert.equal(lib.includes('console.error("Rollback inventory reserve failed:"'), false);
+});
+
+test("a releitura travada zera o saldo que outro pedido já consumiu", () => {
+  const ids = balanceRowIdsForDestination([{
+    productId: "catalog-tirz",
+    productName: "Tirzepatida",
+    quantity: 2,
+    fallbackProductId: "old-tirz",
+  }]);
+  assert.deepEqual(ids, ["catalog-tirz", "old-tirz"]);
+  const rows = overlayLockedBalances(
+    [{ productId: "catalog-tirz", productName: "Tirzepatida", quantity: 5 }],
+    ids,
+    [{ productId: "catalog-tirz", quantity: 0 }],
+  );
+  const catalog = rows.find((row) => row.productId === "catalog-tirz");
+  const oldId = rows.find((row) => row.productId === "old-tirz");
+  assert.equal(catalog?.quantity, 0);
+  assert.equal(oldId?.quantity, 0);
 });
 
 test("enviado com baixa feita não troca de pool (exige Pendente)", () => {

@@ -3972,17 +3972,6 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
         const releasePick = await pickOrderInventoryDebit(currentPool, resolvedItems);
         releaseItems = itemsForPoolRelease(resolvedItems, releasePick);
       }
-      let destinationItems: ReturnType<typeof itemsForPoolRelease> | null = null;
-      let destinationDetails = "";
-      if (reserveNow) {
-        if (resolvedItems.length === 0) {
-          destinationItems = [];
-        } else {
-          const nextPick = await pickOrderInventoryDebit(nextPool, resolvedItems);
-          if (nextPick.ok) destinationItems = nextPick.items;
-          else destinationDetails = nextPick.details;
-        }
-      }
       let swapped;
       try {
         swapped = await swapOrderInventoryPool({
@@ -3991,8 +3980,7 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
           toPool: nextPool,
           reserveOnDestination: reserveNow,
           releaseItems,
-          destinationItems,
-          destinationDetails,
+          resolvedItems,
           orderNumber: order.orderNumber ?? null,
           clientName: order.clientName || null,
         });

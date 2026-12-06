@@ -469,6 +469,31 @@ export type ReservationIdItem = {
   fallbackProductId?: string | null;
 };
 
+/**
+ * Desfazer a baixa reabre as mesmas reservas que ela fechou:
+ * o id do catálogo, o id antigo do recadastro e o id que saiu do depósito.
+ */
+export function pageStockUndoMoveItem(params: {
+  movementProductId: string;
+  quantity: number;
+  lines: Array<{ productId: string; fallbackProductId?: string | null }>;
+}): { productId: string; quantity: number; sourceProductId: string | null; fallbackProductId: string | null } {
+  const movementId = String(params.movementProductId || "").trim();
+  const key = movementId.toLowerCase();
+  const matched = params.lines.find((row) => {
+    const primary = String(row.productId || "").trim().toLowerCase();
+    const fallback = String(row.fallbackProductId || "").trim().toLowerCase();
+    return key.length > 0 && (primary === key || fallback === key);
+  });
+  const line = matched ?? (params.lines.length === 1 ? params.lines[0] : undefined);
+  return {
+    productId: movementId,
+    quantity: Math.max(0, Math.trunc(Number(params.quantity)) || 0),
+    sourceProductId: line ? String(line.productId || "").trim() || null : null,
+    fallbackProductId: line ? String(line.fallbackProductId || "").trim() || null : null,
+  };
+}
+
 /** Catálogo, id antigo do recadastro e o id que o depósito movimentou. Sem repetir. */
 export function reservationProductKeys(item: ReservationIdItem): string[] {
   const seen = new Set<string>();
