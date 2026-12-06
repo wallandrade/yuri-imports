@@ -112,6 +112,24 @@ export function pageStockConsumedAvailable(
   return Math.min(qty, left);
 }
 
+/**
+ * O que a linha tira do disponível da próxima, no preço e na reserva.
+ * Sem promo, faixa ou bump, a próxima linha ainda vê as unidades já seguradas.
+ */
+export function pageStockRunningTake(
+  product: PageStockPriceProduct,
+  quantity: number,
+  available: number | null,
+  now = new Date(),
+): number {
+  if (available == null) return 0;
+  const consumed = pageStockConsumedAvailable(product, quantity, available, now);
+  const qty = Math.max(0, Math.trunc(Number(quantity)) || 0);
+  const left = Math.max(0, Math.trunc(Number(available)) || 0);
+  const hold = Math.min(qty, left, MAX_UNPAID_RESERVED_PER_ORDER);
+  return Math.max(consumed, hold);
+}
+
 function parseTiers(raw: unknown): BulkTier[] {
   const source = typeof raw === "string"
     ? (() => {
@@ -449,6 +467,24 @@ export function applyInventoryRestoreToHold<T extends PageStockReservationView>(
  * Id órfão sem o id do pedido não solta outra linha.
  * O picker, quando troca pelo saldo órfão do mesmo nome, manda sourceProductId.
  */
+/**
+ * Desfazer a baixa no id órfão devolve a única reserva liquidada daquele pedido.
+ * Duas reservas liquidadas não escolhem sozinhas.
+ */
+export function restoreItemForReservation<T extends { productId: string; quantity: number; sourceProductId?: string | null }>(
+  item: T,
+  rows: Array<{ productId: string; settledQuantity?: number | null; releaseReason?: string | null }>,
+): T {
+  const key = String(item.sourceProductId || item.productId || "").trim().toLowerCase();
+  if (rows.some((row) => String(row.productId || "").trim().toLowerCase() === key)) return item;
+  const settled = rows.filter((row) => {
+    const qty = Math.trunc(Number(row.settledQuantity) || 0);
+    return qty > 0 || row.releaseReason === "debited";
+  });
+  if (settled.length !== 1) return item;
+  return { ...item, sourceProductId: settled[0]!.productId };
+}
+
 export function debitQuantitiesForReservations(
   rows: Array<{ productId: string }>,
   items: Array<{ productId: string; quantity: number; sourceProductId?: string | null }>,

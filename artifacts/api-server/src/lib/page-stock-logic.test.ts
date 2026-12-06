@@ -18,6 +18,8 @@ import {
   mainOrderLineQuantity,
   orderLinePrices,
   pageStockConsumedAvailable,
+  pageStockRunningTake,
+  restoreItemForReservation,
   pageStockFree,
   promoAvailable,
   pageStockAllowsPurchase,
@@ -195,6 +197,37 @@ test("edição não recoloca a fatia regular no preço promocional", () => {
   assert.equal(promoSlice, 80);
   assert.equal(regularSlice, 100);
   assert.equal(unitPriceForOrderLine(product, 99, null), 80);
+});
+
+test("segunda linha sem promo não segura o disponível inteiro de novo", () => {
+  const product = { price: "100", promoPrice: null, showPageStock: true as const };
+  let left = 4;
+  const first = pageStockRunningTake(product, 4, left);
+  assert.equal(first, 4);
+  left -= first;
+  assert.equal(pageStockRunningTake(product, 4, left), 0);
+  assert.equal(unitPriceForOrderLine({ ...product, promoPrice: "80" }, 4, left), 100);
+});
+
+test("desfazer baixa no id órfão devolve a única reserva liquidada", () => {
+  const item = restoreItemForReservation(
+    { productId: "orphan-9", quantity: 2, sourceProductId: undefined as string | undefined },
+    [{ productId: "catalog-1", settledQuantity: 2, releaseReason: "debited" }],
+  );
+  assert.equal(item.sourceProductId, "catalog-1");
+  const ambiguous = restoreItemForReservation(
+    { productId: "orphan-9", quantity: 2, sourceProductId: undefined as string | undefined },
+    [
+      { productId: "catalog-1", settledQuantity: 2, releaseReason: "debited" },
+      { productId: "catalog-2", settledQuantity: 1, releaseReason: "debited" },
+    ],
+  );
+  assert.equal(ambiguous.sourceProductId, undefined);
+  const assigned = debitQuantitiesForReservations(
+    [{ productId: "catalog-1" }],
+    [item],
+  );
+  assert.equal(assigned.get("catalog-1"), 2);
 });
 
 test("livre 1 não reserva não pago e a promo continua", () => {

@@ -97,7 +97,7 @@ import { PageStockPriceChangedError, loadPageStockViews, openPageStockHeldByOrde
 import {
   mainOrderLineQuantity,
   orderLinePrices,
-  pageStockConsumedAvailable,
+  pageStockRunningTake,
   showPageStockLineQuantity,
   sentPriceMatchesLine,
   unitPriceForOrderLine,
@@ -1188,8 +1188,8 @@ router.post("/orders", async (req, res) => {
           : isFlashLine
             ? flashPlan!.unitPrice
             : (useBulk ? catalogUnit : priced.compareUnit);
-        if (current.showPageStock && pageAvailable != null && !isBump && !isFlashLine) {
-          const used = pageStockConsumedAvailable(current, quantity, pageAvailable);
+        if (current.showPageStock && pageAvailable != null) {
+          const used = pageStockRunningTake(current, quantity, pageAvailable);
           pageStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
         }
         const rawSelectedVariants = normalizeOrderItemVariants(item.selectedVariants);
@@ -2626,7 +2626,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       // Catálogo recalcula a faixa. Com a chave ligada, a fatia seguinte vê o que a anterior já consumiu.
       const price = catalogProduct ? resolveUnitPriceForQuantity(catalogProduct, quantity, pageAvailable) : Number(item?.price) || 0;
       if (catalogProduct?.showPageStock === true && pageAvailable != null) {
-        const used = pageStockConsumedAvailable(catalogProduct, quantity, pageAvailable);
+        const used = pageStockRunningTake(catalogProduct, quantity, pageAvailable);
         editStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
       }
       const costPriceRaw = catalogProduct != null ? Number(catalogProduct.costPrice) : Number.NaN;

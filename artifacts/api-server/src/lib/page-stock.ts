@@ -15,8 +15,9 @@ import {
   applyInventoryDebitToHold,
   applyInventoryRestoreToHold,
   debitQuantitiesForReservations,
+  pageStockRunningTake,
+  restoreItemForReservation,
   resizeReservationToQuantity,
-  pageStockConsumedAvailable,
   pageStockFree,
   pageStockTotals,
   reservationOpenQuantity,
@@ -292,7 +293,10 @@ export async function settlePageStockForInventoryMove(
       .where(eq(productStockReservationsTable.orderId, id));
     if (rows.length === 0) return;
 
-    const qtyByProduct = debitQuantitiesForReservations(rows, items);
+    const linked = direction === "restore"
+      ? items.map((item) => restoreItemForReservation(item, rows))
+      : items;
+    const qtyByProduct = debitQuantitiesForReservations(rows, linked);
 
     const now = new Date();
     for (const row of rows) {
@@ -454,10 +458,8 @@ export async function reservePageStockInTransaction(
         });
       }
     }
-    const consumed = line.skipPriceCheck
-      ? 0
-      : pageStockConsumedAvailable(product, line.quantity, available, now);
-    stockLeft.set(line.productId.toLowerCase(), Math.max(0, available - consumed));
+    const taken = pageStockRunningTake(product, line.quantity, available, now);
+    stockLeft.set(line.productId.toLowerCase(), Math.max(0, available - taken));
     if (reserved > 0) {
       const existing = holds.find((hold) => hold.productId === line.productId);
       if (existing) existing.quantity += reserved;
