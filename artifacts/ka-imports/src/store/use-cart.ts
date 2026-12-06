@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { CartItem, Product } from "@workspace/api-client-react";
 import { catalogBaseUnitPrice, catalogUnitPrice } from "@/lib/catalog-unit-price";
-import { isBumpPriceRow, takeBumpPriceRows } from "@/lib/bump-cart-resync";
+import { isBumpPriceRow, mixedBumpUnitPrice, takeBumpPriceRows } from "@/lib/bump-cart-resync";
 import { isProductUnavailable } from "@/lib/product-availability";
 import {
   buildVariantLabel,
@@ -38,6 +38,9 @@ type CartItemExtended = CartItem & {
   bumpProductId?: string;
   bumpTierQty?: number;
   bumpMaxQty?: number;
+  bumpOfferQty?: number;
+  bumpOfferPrice?: number;
+  bumpExcessPrice?: number;
   flashOffer?: boolean;
   flashReservationId?: string;
   flashUnitPrice?: number;
@@ -410,7 +413,13 @@ export const useCart = create<CartState>()(
               ...item,
               quantity: cappedQuantity,
               price: item.isBump === true
-                ? Number(item.price)
+                ? mixedBumpUnitPrice({
+                    quantity: cappedQuantity,
+                    offerQty: item.bumpOfferQty,
+                    offerPrice: item.bumpOfferPrice,
+                    excessPrice: item.bumpExcessPrice,
+                    fallback: Number(item.price),
+                  })
                 : (item.bulkDiscountEnabled === true)
                   ? getTierUnitPrice(Number(item.baseUnitPrice ?? item.price), cappedQuantity, item.bulkDiscountTiers ?? [])
                   : Number(item.baseUnitPrice ?? item.price),

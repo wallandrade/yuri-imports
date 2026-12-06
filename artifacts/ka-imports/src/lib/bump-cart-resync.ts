@@ -16,6 +16,9 @@ export type BumpCartLine = {
   regularPrice?: number;
   quantity: number;
   bumpMaxQty?: number;
+  bumpOfferQty?: number;
+  bumpOfferPrice?: number;
+  bumpExcessPrice?: number;
   selectedVariants?: unknown;
 };
 
@@ -55,14 +58,36 @@ export function takeBumpPriceRows<T extends BumpCartLine>(item: T, pending: Bump
   if (!(nextQty > 0) || !(total > 0)) return item;
   const blended = total / nextQty;
   const listOnly = priced.length === 1 && close(priced[0]!.sentPrice, list) && !close(list, charged);
+  const offer = priced[0]!;
+  const excess = priced[1];
   return {
     ...item,
     quantity: nextQty,
     price: listOnly ? item.price : blended,
     regularPrice: listOnly ? blended : item.regularPrice,
     bumpMaxQty: Math.max(item.bumpMaxQty ?? 0, nextQty),
+    bumpOfferQty: offer.quantity ?? nextQty,
+    bumpOfferPrice: offer.currentPrice,
+    bumpExcessPrice: excess?.currentPrice,
     isBump: true,
     lineKey,
     selectedVariants: item.selectedVariants,
   };
+}
+
+/** Total da linha continua certo se a quantidade mudar depois da confirmação. */
+export function mixedBumpUnitPrice(input: {
+  quantity: number;
+  offerQty?: number;
+  offerPrice?: number;
+  excessPrice?: number;
+  fallback: number;
+}): number {
+  const qty = input.quantity;
+  if (!(qty > 0) || input.offerPrice == null || input.offerQty == null || !(input.offerQty > 0)) {
+    return input.fallback;
+  }
+  if (qty < input.offerQty) return input.excessPrice ?? input.offerPrice;
+  const extra = input.excessPrice ?? input.offerPrice;
+  return (input.offerQty * input.offerPrice + (qty - input.offerQty) * extra) / qty;
 }
