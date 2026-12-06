@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-06 | Bump sem oferta devolve a chave da linha | Oferta inativa cai no catálogo e o `PRICE_CHANGED` leva `lineKey` e `bumpLine`. O carrinho grava esse preço na linha inteira e o retry passa | Reserva da página, PIX antigo, senha de baixa e a cópia 48h iguais |
 | 2026-12-06 | Carrinho do bump guarda oferta, tabela e pacote | A linha guarda o preço PIX da oferta, o preço de tabela do excedente e a quantidade do pacote. Abaixo do pacote cobra a tabela; no pacote, a oferta; acima, oferta mais tabela. Sem o preço de tabela, a quantidade não muda. O sync do cartão não grava o preço cheio por cima da oferta | PIX antigo, compra de esgotado, senha de baixa, n8n, cupom e a cópia 48h iguais |
 | 2026-12-06 | Faixa e leve/pague exigem a quantidade do pacote | Com menos unidades que a faixa ou que o leve/pague, o preço de volume não entra. Cabe uma faixa menor, usa essa. Senão, a tabela. A quantidade exata continua com o desconto | PIX antigo, compra de esgotado, senha de baixa, n8n, cupom e a cópia 48h iguais |
 | 2026-12-06 | Troca de pool sem estoque no destino devolve a baixa antiga | Motoboy já baixado que não cabe em Minas volta ao Motoboy baixado. A reserva da página continua liquidada. O retry não credita de novo | A senha de baixa e a primeira baixa com CAS iguais |

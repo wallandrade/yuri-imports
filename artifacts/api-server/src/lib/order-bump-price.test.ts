@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   checkoutLineQuantity,
   checkoutLineSentPrice,
+  priceChangeLineMarker,
   resolveCheckoutLineUnitPrice,
   type OrderBumpPriceConfig,
 } from "./order-bump-price";
@@ -104,6 +105,35 @@ test("bump forjado com 0,01 sem oferta cai no catálogo", () => {
   assert.equal(decision.isBump, false);
   assert.equal(decision.serverUnitPrice, 80);
   assert.equal(decision.priceChanged, true);
+});
+
+test("oferta inativa devolve o catálogo com a chave da linha e o retry passa", () => {
+  const inactive = bump({ isActive: false });
+  const first = price({ sentUnitPrice: 90, bumps: [inactive] });
+  assert.equal(first.ok && first.isBump, false);
+  assert.equal(first.ok && first.priceChanged, true);
+  assert.equal(first.ok && first.serverUnitPrice, 100);
+  assert.equal(first.ok && first.segments.length, 1);
+  assert.deepEqual(priceChangeLineMarker(true, "bump_oferta"), { lineKey: "bump_oferta", bumpLine: true });
+
+  const retry = price({
+    sentUnitPrice: first.ok ? first.serverUnitPrice : 0,
+    bumps: [inactive],
+  });
+  assert.equal(retry.ok && retry.priceChanged, false);
+  assert.equal(retry.ok && retry.serverUnitPrice, 100);
+
+  const overflow = price({ sentUnitPrice: 90, quantity: 6, bumps: [inactive] });
+  assert.equal(overflow.ok && overflow.priceChanged, true);
+  assert.equal(overflow.ok && overflow.segments.length, 1);
+  assert.equal(overflow.ok && overflow.segments[0]?.quantity, 6);
+  assert.equal(overflow.ok && overflow.segments[0]?.serverUnitPrice, 100);
+  const overflowRetry = price({
+    sentUnitPrice: 100,
+    quantity: 6,
+    bumps: [inactive],
+  });
+  assert.equal(overflowRetry.ok && overflowRetry.priceChanged, false);
 });
 
 test("produto com isBump sem bump configurado para o carrinho paga o catálogo", () => {

@@ -109,6 +109,41 @@ test("confirmação abaixo do pacote grava a tabela e preserva a oferta", () => 
   }) * 4, 40);
 });
 
+test("oferta inativa reescreve a linha inteira e o retry manda o catálogo", () => {
+  const bump: BumpCartLine = {
+    id: "bump_oferta",
+    lineKey: "bump_oferta",
+    isBump: true,
+    bumpProductId: "prod",
+    price: 90,
+    regularPrice: 100,
+    quantity: 6,
+    bumpOfferQty: 1,
+    bumpOfferPrice: 90,
+    bumpExcessPrice: 100,
+    selectedVariants: variants,
+  };
+  const pending: BumpPriceRow[] = [
+    { id: "prod", sentPrice: 90, currentPrice: 100, quantity: 6, lineKey: "bump_oferta", bumpLine: true },
+  ];
+  const updated = takeBumpPriceRows(bump, pending);
+  assert.ok(updated);
+  assert.equal(updated.quantity, 6);
+  assert.equal(updated.price, 100);
+  assert.equal(updated.price * updated.quantity, 600);
+  assert.equal(updated.bumpOfferPrice, 100);
+  assert.equal(pending.length, 0);
+
+  const exact: BumpCartLine = { ...bump, quantity: 1, bumpOfferQty: 1 };
+  const exactRow: BumpPriceRow[] = [
+    { id: "prod", sentPrice: 90, currentPrice: 100, quantity: 1, lineKey: "bump_oferta", bumpLine: true },
+  ];
+  const exactUpdate = takeBumpPriceRows(exact, exactRow);
+  assert.ok(exactUpdate);
+  assert.equal(exactUpdate.price, 100);
+  assert.equal(exactUpdate.price * exactUpdate.quantity, 100);
+});
+
 test("sync do cartão não sobrescreve o preço PIX da oferta", () => {
   const bump: BumpCartLine = {
     id: "bump_oferta",

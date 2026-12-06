@@ -55,6 +55,7 @@ import {
   anchorProductIdsFromLines,
   checkoutLineQuantity,
   checkoutLineSentPrice,
+  priceChangeLineMarker,
   readBumpClaim,
   readClientLineKey,
   resolveCheckoutLineUnitPrice,
@@ -412,7 +413,7 @@ router.post("/checkout/pix", async (req, res) => {
                 sentPrice: sentUnitPrice,
                 currentPrice: segment.serverUnitPrice,
                 quantity: segment.quantity,
-                ...(claim.claimedBump && clientLineKey ? { lineKey: clientLineKey, bumpLine: true } : {}),
+                ...priceChangeLineMarker(claim.claimedBump, clientLineKey),
               });
             }
             return {
@@ -449,6 +450,7 @@ router.post("/checkout/pix", async (req, res) => {
             sentPrice: sentUnitPrice,
             currentPrice: pricedUnit,
             quantity,
+            ...priceChangeLineMarker(claim.claimedBump, clientLineKey),
           });
         }
         pageStockLines.push({

@@ -68,15 +68,30 @@ export function takeBumpPriceRows<T extends BumpCartLine>(item: T, pending: Bump
         selectedVariants: item.selectedVariants,
       };
     }
-    const knownOffer = item.bumpOfferQty != null && item.bumpOfferQty > 0
-      && item.bumpOfferPrice != null && item.bumpOfferPrice > 0;
+    const packageQty = item.bumpOfferQty;
+    const packagePrice = item.bumpOfferPrice;
+    const knownOffer = packageQty != null && packageQty > 0
+      && packagePrice != null && packagePrice > 0;
     const rowQty = row.quantity;
-    if (knownOffer && rowQty != null && rowQty !== item.bumpOfferQty) {
+    if (knownOffer && rowQty != null && rowQty > packageQty) {
+      return {
+        ...item,
+        quantity: nextQty,
+        price: row.currentPrice,
+        bumpOfferQty: nextQty,
+        bumpOfferPrice: row.currentPrice,
+        bumpExcessPrice: row.currentPrice,
+        isBump: true,
+        lineKey,
+        selectedVariants: item.selectedVariants,
+      };
+    }
+    if (knownOffer && rowQty != null && rowQty < packageQty) {
       const excessPrice = row.currentPrice;
       const price = mixedBumpUnitPrice({
         quantity: nextQty,
-        offerQty: item.bumpOfferQty,
-        offerPrice: item.bumpOfferPrice,
+        offerQty: packageQty,
+        offerPrice: packagePrice,
         excessPrice,
       });
       return {

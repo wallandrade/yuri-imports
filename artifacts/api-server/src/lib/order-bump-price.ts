@@ -91,6 +91,15 @@ export function readClientLineKey(raw: unknown): string | null {
   return text;
 }
 
+/** O carrinho só reescreve a linha do bump se a resposta trouxer a chave. */
+export function priceChangeLineMarker(
+  claimedBump: boolean,
+  lineKey: string | null,
+): { lineKey: string; bumpLine: true } | Record<string, never> {
+  if (!claimedBump || !lineKey) return {};
+  return { lineKey, bumpLine: true };
+}
+
 export function readBumpClaim(item: object): {
   claimedBump: boolean;
   bumpOfferId: string | null;
