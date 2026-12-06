@@ -18,6 +18,8 @@ import {
   mainOrderLineQuantity,
   orderLinePrices,
   pageStockConsumedAvailable,
+  pageStockFree,
+  promoAvailable,
   pageStockAllowsPurchase,
   pageStockPromoApplies,
   pageStockTotals,
@@ -52,10 +54,10 @@ test("disponível é estoque menos reservas ativas, nunca negativo", () => {
     { quantity: 2, expiresAt, releasedAt: null },
     { quantity: 1, expiresAt, releasedAt: null },
   ], now);
-  assert.deepEqual(live, { available: 2, reserved: 3 });
+  assert.deepEqual(live, { available: 3, reserved: 3 });
 
   const over = pageStockTotals(1, [{ quantity: 4, expiresAt, releasedAt: null }], now);
-  assert.deepEqual(over, { available: 0, reserved: 4 });
+  assert.deepEqual(over, { available: 1, reserved: 4 });
 
   const after = pageStockTotals(5, [{ quantity: 3, expiresAt, releasedAt: null }], expiresAt);
   assert.deepEqual(after, { available: 5, reserved: 0 });
@@ -74,7 +76,8 @@ test("com a chave ligada e disponível 0 o preço volta ao regular e a compra se
 test("reserva que vence devolve a promoção sem bloquear pagamento nem baixar estoque", () => {
   const expiresAt = reservationExpiresAt(created);
   const product = { price: "200", promoPrice: "150", showPageStock: true as const };
-  const whileHeld = pageStockTotals(1, [{ quantity: 1, expiresAt, releasedAt: null }], new Date(created.getTime() + 1000));
+  const whileHeld = pageStockTotals(1, [{ quantity: 1, heldUntilDebit: true, expiresAt, releasedAt: null }], new Date(created.getTime() + 1000));
+  assert.equal(whileHeld.available, 0);
   assert.equal(unitPriceForOrderLine(product, 1, whileHeld.available), 200);
 
   const freed = pageStockTotals(1, [{ quantity: 1, expiresAt, releasedAt: null }], new Date(expiresAt.getTime() + 1));
@@ -167,7 +170,7 @@ test("segunda linha segue o disponível consumido mesmo quando a reserva é zero
   assert.equal(cappedUnpaidReservation({
     requested: 6,
     available: 10,
-    physical: 10,
+    free: 10,
     unpaidReserved: 0,
     reservedThisOrder: 0,
     identityOk: false,
@@ -194,6 +197,58 @@ test("edição não recoloca a fatia regular no preço promocional", () => {
   assert.equal(unitPriceForOrderLine(product, 99, null), 80);
 });
 
+test("livre 1 não reserva não pago e a promo continua", () => {
+  const product = { price: "100", promoPrice: "80", showPageStock: true as const, promoEndsAt: null };
+  assert.equal(pageStockFree(1, 0), 1);
+  assert.equal(unpaidHoldCeiling(1), 0);
+  assert.equal(promoAvailable(1, 0), 1);
+  assert.equal(cappedUnpaidReservation({
+    requested: 50,
+    available: promoAvailable(1, 0),
+    free: 1,
+    unpaidReserved: 0,
+    reservedThisOrder: 0,
+    identityOk: true,
+    cpfActiveOrders: 0,
+    ipActiveOrders: 0,
+  }), 0);
+  assert.equal(pageStockPromoApplies(product, promoAvailable(1, 0)), true);
+  assert.equal(unitPriceForOrderLine(product, 1, promoAvailable(1, 0)), 80);
+});
+
+test("físico 10 com 5 pagos sem baixa deixa a promo para o comprador real", () => {
+  const product = { price: "100", promoPrice: "80", showPageStock: true as const, promoEndsAt: null };
+  const expiresAt = reservationExpiresAt(created);
+  const now = new Date(created.getTime() + 1000);
+  const paid = { quantity: 5, heldUntilDebit: true, expiresAt, releasedAt: null };
+  const totals = pageStockTotals(10, [paid], now);
+  assert.equal(pageStockFree(10, 5), 5);
+  assert.equal(unpaidHoldCeiling(5), 2);
+  assert.equal(totals.available, 5);
+  let unpaid = 0;
+  const taken: number[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const available = promoAvailable(pageStockFree(10, 5), unpaid);
+    const qty = cappedUnpaidReservation({
+      requested: 50,
+      available,
+      free: pageStockFree(10, 5),
+      unpaidReserved: unpaid,
+      reservedThisOrder: 0,
+      identityOk: true,
+      cpfActiveOrders: 0,
+      ipActiveOrders: 0,
+    });
+    taken.push(qty);
+    unpaid += qty;
+  }
+  assert.deepEqual(taken, [2, 0, 0, 0]);
+  const left = promoAvailable(pageStockFree(10, 5), unpaid);
+  assert.equal(left, 3);
+  assert.equal(pageStockPromoApplies(product, left), true);
+  assert.equal(unitPriceForOrderLine(product, 1, left), 80);
+});
+
 test("chave desligada usa a quantidade da main, e 200 com a chave ligada passa", () => {
   // Oracle da main em POST /api/orders: Number(item.quantity) || 0, e <= 0 sai da linha.
   const samples = [200, 1.5, 10000, 1000000, 0, "abc", "200"];
@@ -215,7 +270,7 @@ test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () =>
     const qty = cappedUnpaidReservation({
       requested: 2,
       available: 10,
-      physical: 10,
+      free: 10,
       unpaidReserved: 0,
       reservedThisOrder: 0,
       identityOk: true,
@@ -230,7 +285,7 @@ test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () =>
   assert.equal(cappedUnpaidReservation({
     requested: 50,
     available: 10,
-    physical: 10,
+    free: 10,
     unpaidReserved: 0,
     reservedThisOrder: 0,
     identityOk: true,
@@ -240,7 +295,7 @@ test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () =>
   assert.equal(cappedUnpaidReservation({
     requested: 50,
     available: 10,
-    physical: 10,
+    free: 10,
     unpaidReserved: 0,
     reservedThisOrder: 0,
     identityOk: false,

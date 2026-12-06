@@ -9,15 +9,18 @@ import {
 import { isSuperfreteDelivered, packageHasSuperfreteBinding } from "./superfrete-status";
 import {
   applyOrderInventoryDelta,
+  debitInventoryAfterClaim,
   inventoryPoolLabel,
   parseInventoryPool,
   pickOrderInventoryDebit,
+  publishInventoryDebitNotices,
   resolveOrderInventoryItems,
   type InventoryPoolKind,
 } from "./order-inventory-debit";
 import { inventoryOrderLabel } from "./inventory-movement-reason";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { inventoryDebitWon } from "./order-inventory-debit";
+import type { InventoryEntryNotice, InventoryWriter } from "./reshipments";
 import {
   alignShipmentItemsToOrderProducts,
   isPackageExcludedFromShippingCopyList,
@@ -591,17 +594,21 @@ export async function ensurePackageInventoryDebited(
     picked = pick.items;
   }
 
-  const won = await db.transaction(async (tx) => {
-    const claimed = await tx
-      .update(orderShipmentsTable)
-      .set({ inventoryReserved: true, inventoryPool: pool })
-      .where(and(
-        eq(orderShipmentsTable.id, pkg.id),
-        eq(orderShipmentsTable.inventoryReserved, false),
-      ));
-    if (!inventoryDebitWon(mysqlAffectedRows(claimed))) return false;
-    if (picked.length > 0) {
-      await applyOrderInventoryDelta({
+  const outcome = await debitInventoryAfterClaim<InventoryWriter, InventoryEntryNotice>({
+    transaction: (fn) => db.transaction(async (tx) => fn(tx as unknown as InventoryWriter)),
+    claim: async (tx) => {
+      const claimed = await tx
+        .update(orderShipmentsTable)
+        .set({ inventoryReserved: true, inventoryPool: pool })
+        .where(and(
+          eq(orderShipmentsTable.id, pkg.id),
+          eq(orderShipmentsTable.inventoryReserved, false),
+        ));
+      return inventoryDebitWon(mysqlAffectedRows(claimed));
+    },
+    write: async (tx) => {
+      if (picked.length === 0) return [];
+      return applyOrderInventoryDelta({
         pool,
         items: picked,
         orderId: order.id,
@@ -610,11 +617,12 @@ export async function ensurePackageInventoryDebited(
         kind: "reserve",
         reasonOverride: opts?.reason || `Saída ${inventoryPoolLabel(pool)} pedido ${inventoryOrderLabel(order)}`,
         referenceId: packageInventoryReferenceId(pkg.id),
+        exec: tx,
       });
-    }
-    return true;
+    },
   });
-  if (!won) return { ok: true, alreadyReserved: true, reserved: true, pool };
+  if (!outcome.won) return { ok: true, alreadyReserved: true, reserved: true, pool };
+  publishInventoryDebitNotices(outcome.notices);
   return { ok: true, alreadyReserved: false, reserved: true, pool };
 }
 

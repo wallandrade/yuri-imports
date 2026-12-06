@@ -18,6 +18,7 @@ import {
 } from "./inventory-catalog";
 import { enrichNameMapWithLegacyOrders, fetchCatalogIndex, loadCatalogContext } from "./inventory-resolve";
 import { inventoryOrderLabel } from "./inventory-movement-reason";
+import { scheduleInventoryChangedNotify } from "./inventory-sync";
 import { settlePageStockForInventoryMove } from "./page-stock";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import {
@@ -25,6 +26,8 @@ import {
   registerMinasInventoryEntry,
   registerMotoboyInventoryEntry,
   registerSantaCatarinaInventoryEntry,
+  type InventoryEntryNotice,
+  type InventoryWriter,
 } from "./reshipments";
 
 export type InventoryPoolKind = "loja" | "motoboy" | "minas" | "santa_catarina";
@@ -226,8 +229,10 @@ export async function applyOrderInventoryDelta(params: {
   kind: "reserve" | "release" | "ship" | "unship";
   reasonOverride?: string;
   referenceId?: string;
-}): Promise<void> {
+  exec?: InventoryWriter;
+}): Promise<InventoryEntryNotice[]> {
   const isExit = params.kind === "reserve" || params.kind === "ship";
+  const exec = params.exec;
   const poolLabel = inventoryPoolLabel(params.pool);
   const pedido = inventoryOrderLabel({ id: params.orderId, orderNumber: params.orderNumber });
   const reasonByKind: Record<typeof params.kind, string> = {
@@ -237,6 +242,7 @@ export async function applyOrderInventoryDelta(params: {
     unship: `Estorno ${poolLabel} de saída do pedido ${pedido}`,
   };
   const reason = params.reasonOverride || reasonByKind[params.kind];
+  const notices: InventoryEntryNotice[] = [];
   for (const item of params.items) {
     const qty = isExit ? -item.quantity : item.quantity;
     const entry = {
@@ -246,21 +252,49 @@ export async function applyOrderInventoryDelta(params: {
       referenceId: params.referenceId || params.orderId,
       clientName: params.clientName,
     };
-    if (params.pool === "motoboy") {
-      await registerMotoboyInventoryEntry(entry);
-    } else if (params.pool === "minas") {
-      await registerMinasInventoryEntry(entry);
-    } else if (params.pool === "santa_catarina") {
-      await registerSantaCatarinaInventoryEntry(entry);
-    } else {
-      await registerInventoryEntry(entry);
-    }
+    const notice = !exec
+      ? params.pool === "motoboy"
+        ? await registerMotoboyInventoryEntry(entry)
+        : params.pool === "minas"
+          ? await registerMinasInventoryEntry(entry)
+          : params.pool === "santa_catarina"
+            ? await registerSantaCatarinaInventoryEntry(entry)
+            : await registerInventoryEntry(entry)
+      : params.pool === "motoboy"
+        ? await registerMotoboyInventoryEntry(entry, exec, true)
+        : params.pool === "minas"
+          ? await registerMinasInventoryEntry(entry, exec, true)
+          : params.pool === "santa_catarina"
+            ? await registerSantaCatarinaInventoryEntry(entry, exec, true)
+            : await registerInventoryEntry(entry, exec);
+    if (notice) notices.push(notice);
   }
-  await settlePageStockForInventoryMove(
-    params.orderId,
-    params.items,
-    isExit ? "debit" : "restore",
-  );
+  if (exec) {
+    await settlePageStockForInventoryMove(params.orderId, params.items, isExit ? "debit" : "restore", exec, true);
+  } else {
+    await settlePageStockForInventoryMove(params.orderId, params.items, isExit ? "debit" : "restore");
+  }
+  return notices;
+}
+
+export function publishInventoryDebitNotices(notices: InventoryEntryNotice[]): void {
+  for (const notice of notices) scheduleInventoryChangedNotify(notice);
+}
+
+/**
+ * CAS, lançamentos e settle na mesma transação.
+ * Se o write falha, a transação desfaz o claim. O aviso só sai depois do commit.
+ */
+export async function debitInventoryAfterClaim<E, N>(args: {
+  transaction: <T>(fn: (tx: E) => Promise<T>) => Promise<T>;
+  claim: (tx: E) => Promise<boolean>;
+  write: (tx: E) => Promise<N[]>;
+}): Promise<{ won: boolean; notices: N[] }> {
+  return args.transaction(async (tx) => {
+    if (!await args.claim(tx)) return { won: false, notices: [] };
+    const notices = await args.write(tx);
+    return { won: true, notices };
+  });
 }
 
 export type EnsureOrderInventoryDebitedResult = {
@@ -288,21 +322,25 @@ export async function debitOrderInventoryOnce(params: {
   clientName?: string | null;
   reason?: string;
 }): Promise<{ won: boolean }> {
-  return db.transaction(async (tx) => {
-    const claimed = await tx
-      .update(ordersTable)
-      .set({
-        inventoryReserved: true,
-        inventoryPool: params.pool,
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(ordersTable.id, params.orderId),
-        eq(ordersTable.inventoryReserved, false),
-      ));
-    if (!inventoryDebitWon(mysqlAffectedRows(claimed))) return { won: false };
-    if (params.items.length > 0) {
-      await applyOrderInventoryDelta({
+  const outcome = await debitInventoryAfterClaim<InventoryWriter, InventoryEntryNotice>({
+    transaction: (fn) => db.transaction(async (tx) => fn(tx as unknown as InventoryWriter)),
+    claim: async (tx) => {
+      const claimed = await tx
+        .update(ordersTable)
+        .set({
+          inventoryReserved: true,
+          inventoryPool: params.pool,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(ordersTable.id, params.orderId),
+          eq(ordersTable.inventoryReserved, false),
+        ));
+      return inventoryDebitWon(mysqlAffectedRows(claimed));
+    },
+    write: async (tx) => {
+      if (params.items.length === 0) return [];
+      return applyOrderInventoryDelta({
         pool: params.pool,
         items: params.items,
         orderId: params.orderId,
@@ -310,10 +348,12 @@ export async function debitOrderInventoryOnce(params: {
         clientName: params.clientName || null,
         kind: "reserve",
         reasonOverride: params.reason,
+        exec: tx,
       });
-    }
-    return { won: true };
+    },
   });
+  if (outcome.won) publishInventoryDebitNotices(outcome.notices);
+  return { won: outcome.won };
 }
 
 /** Baixa o estoque do pedido uma vez (`inventory_reserved`). Só chamar no clique manual (Dar baixa agora). Não duplica. */

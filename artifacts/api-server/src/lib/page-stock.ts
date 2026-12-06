@@ -17,6 +17,7 @@ import {
   debitQuantitiesForReservations,
   resizeReservationToQuantity,
   pageStockConsumedAvailable,
+  pageStockFree,
   pageStockTotals,
   reservationOpenQuantity,
   cappedUnpaidReservation,
@@ -167,7 +168,7 @@ export function schedulePageStockSweep(): void {
 export async function sweepExpiredPageStockReservations(now = new Date()): Promise<void> {
   await db
     .update(productStockReservationsTable)
-    .set({ releasedAt: now, releaseReason: "expired" })
+    .set({ releasedAt: now, releaseReason: "expired", clientIp: null })
     .where(and(
       isNull(productStockReservationsTable.releasedAt),
       eq(productStockReservationsTable.heldUntilDebit, false),
@@ -277,13 +278,15 @@ function pageStockKey(productId: string): string {
  */
 export async function settlePageStockForInventoryMove(
   orderId: string,
-  items: Array<{ productId: string; quantity: number }>,
+  items: Array<{ productId: string; quantity: number; sourceProductId?: string | null }>,
   direction: "debit" | "restore",
+  exec: { select: typeof db.select; update: typeof db.update } = db,
+  strict = false,
 ): Promise<void> {
   const id = String(orderId || "").trim();
   if (!id || items.length === 0) return;
   try {
-    const rows = await db
+    const rows = await exec
       .select()
       .from(productStockReservationsTable)
       .where(eq(productStockReservationsTable.orderId, id));
@@ -304,17 +307,19 @@ export async function settlePageStockForInventoryMove(
         && next.releaseReason === row.releaseReason
         && next.heldUntilDebit === row.heldUntilDebit
       ) continue;
-      await db
+      await exec
         .update(productStockReservationsTable)
         .set({
           settledQuantity: next.settledQuantity ?? 0,
           heldUntilDebit: next.heldUntilDebit === true,
           releasedAt: next.releasedAt ?? null,
           releaseReason: next.releaseReason ?? null,
+          ...(next.releaseReason === "debited" ? { clientIp: null } : {}),
         })
         .where(eq(productStockReservationsTable.id, row.id));
     }
   } catch (err) {
+    if (strict) throw err;
     console.error("[page-stock] falha ao alinhar reserva com a baixa", id, direction, err);
   }
 }
@@ -419,11 +424,16 @@ export async function reservePageStockInTransaction(
     const unpaidRows = productRows.filter((row) => row.heldUntilDebit !== true);
     const cpfOrders = new Set(unpaidRows.filter((row) => cpfByOrder.get(String(row.orderId || "")) === buyerCpf).map((row) => String(row.orderId || ""))).size;
     const ipOrders = new Set(unpaidRows.filter((row) => String(row.clientIp || "").trim() === buyerIp && buyerIp).map((row) => String(row.orderId || ""))).size;
+    const paidReserved = productRows.reduce((sum, row) => {
+      if (!row.heldUntilDebit) return sum;
+      return sum + Math.max(0, Math.trunc(Number(row.quantity)) - Math.trunc(Number(row.settledQuantity) || 0));
+    }, 0);
     const physicalQty = customerStockQtyForProduct(physical, line.productId);
+    const free = pageStockFree(physicalQty, paidReserved);
     const reserved = cappedUnpaidReservation({
       requested: line.quantity,
       available,
-      physical: physicalQty,
+      free,
       unpaidReserved,
       reservedThisOrder,
       identityOk,

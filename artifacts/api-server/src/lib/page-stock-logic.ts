@@ -60,11 +60,18 @@ export function pageStockTotals(
   now = new Date(),
 ): { available: number; reserved: number } {
   const physical = Number.isFinite(physicalQty) ? Math.max(0, Math.trunc(physicalQty)) : 0;
-  let reserved = 0;
+  let paid = 0;
+  let unpaid = 0;
   for (const row of reservations) {
-    reserved += reservationOpenQuantity(row, now);
+    const open = reservationOpenQuantity(row, now);
+    if (row.heldUntilDebit) paid += open;
+    else unpaid += open;
   }
-  return { reserved, available: Math.max(0, physical - reserved) };
+  const free = pageStockFree(physical, paid);
+  return {
+    reserved: paid + unpaid,
+    available: promoAvailable(free, unpaid),
+  };
 }
 
 /**
@@ -192,11 +199,28 @@ export const MAX_UNPAID_RESERVED_PER_ORDER = 5;
 export const MAX_ACTIVE_RESERVATIONS_PER_CPF = 3;
 export const MAX_ACTIVE_RESERVATIONS_PER_IP = 3;
 
-/** Reservas não pagas somadas: no máximo metade do estoque, para baixo. Estoque 1 ainda pode reservar 1. */
-export function unpaidHoldCeiling(physical: number): number {
+/** Livre = físico − reservas pagas que ainda não tiveram baixa. */
+export function pageStockFree(physical: number, paidOpen: number): number {
   const stock = Math.max(0, Math.trunc(Number(physical)) || 0);
-  if (stock < 1) return 0;
-  return Math.max(1, Math.floor(stock / 2));
+  const paid = Math.max(0, Math.trunc(Number(paidOpen)) || 0);
+  return Math.max(0, stock - paid);
+}
+
+/** Reservas não pagas somadas: no máximo metade do livre, para baixo. Livre 1 reserva 0. */
+export function unpaidHoldCeiling(free: number): number {
+  const stock = Math.max(0, Math.trunc(Number(free)) || 0);
+  return Math.floor(stock / 2);
+}
+
+/**
+ * Disponível que decide a promo. Só conta não pago até o teto.
+ * Com livre ≥ 1 o resultado fica pelo menos 1, mesmo com vários pedidos falsos.
+ */
+export function promoAvailable(free: number, unpaidOpen: number): number {
+  const left = Math.max(0, Math.trunc(Number(free)) || 0);
+  if (left < 1) return 0;
+  const unpaid = Math.max(0, Math.trunc(Number(unpaidOpen)) || 0);
+  return left - Math.min(unpaid, unpaidHoldCeiling(left));
 }
 
 export function isPlausibleEmail(raw: string | null | undefined): boolean {
@@ -220,7 +244,7 @@ export function normalizedCpf(raw: string | null | undefined): string {
 export function cappedUnpaidReservation(input: {
   requested: number;
   available: number;
-  physical: number;
+  free: number;
   unpaidReserved: number;
   reservedThisOrder: number;
   identityOk: boolean;
@@ -232,7 +256,9 @@ export function cappedUnpaidReservation(input: {
   if (input.ipActiveOrders >= MAX_ACTIVE_RESERVATIONS_PER_IP) return 0;
   const requested = Math.max(0, Math.trunc(Number(input.requested)) || 0);
   const available = Math.max(0, Math.trunc(Number(input.available)) || 0);
-  const globalLeft = Math.max(0, unpaidHoldCeiling(input.physical) - Math.max(0, Math.trunc(Number(input.unpaidReserved)) || 0));
+  const already = Math.max(0, Math.trunc(Number(input.unpaidReserved)) || 0)
+    + Math.max(0, Math.trunc(Number(input.reservedThisOrder)) || 0);
+  const globalLeft = Math.max(0, unpaidHoldCeiling(input.free) - already);
   const orderLeft = Math.max(0, MAX_UNPAID_RESERVED_PER_ORDER - Math.max(0, Math.trunc(Number(input.reservedThisOrder)) || 0));
   return Math.min(requested, available, globalLeft, orderLeft);
 }
