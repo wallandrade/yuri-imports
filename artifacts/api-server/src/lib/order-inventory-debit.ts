@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import {
   db,
   inventoryBalancesTable,
@@ -9,6 +9,7 @@ import {
 } from "@workspace/db";
 import {
   buildNamedStockMap,
+  foldInventoryName,
   mapInventoryBalanceRows,
   pickNamedInventoryDebit,
   remapInventoryItem,
@@ -22,6 +23,7 @@ import { scheduleInventoryChangedNotify } from "./inventory-sync";
 import { settlePageStockForInventoryMove } from "./page-stock";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import {
+  InventoryBalanceShortError,
   registerInventoryEntry,
   registerMinasInventoryEntry,
   registerMotoboyInventoryEntry,
@@ -147,25 +149,28 @@ export async function resolveOrderInventoryItems(products: unknown): Promise<Res
   return resolvedItems;
 }
 
-async function listNamedBalancesForPool(pool: InventoryPoolKind): Promise<{
+async function listNamedBalancesForPool(
+  pool: InventoryPoolKind,
+  exec: InventoryWriter = db,
+): Promise<{
   catalog: CatalogIndex;
   balances: NamedStockRow[];
 }> {
   const rows = pool === "motoboy"
-    ? await db
+    ? await exec
       .select({ productId: inventoryMotoboyBalancesTable.productId, quantity: inventoryMotoboyBalancesTable.quantity })
       .from(inventoryMotoboyBalancesTable)
     : pool === "minas"
-      ? await db
+      ? await exec
         .select({ productId: inventoryMinasBalancesTable.productId, quantity: inventoryMinasBalancesTable.quantity })
         .from(inventoryMinasBalancesTable)
       : pool === "santa_catarina"
-        ? await db
+        ? await exec
           .select({ productId: inventorySantaCatarinaBalancesTable.productId, quantity: inventorySantaCatarinaBalancesTable.quantity })
           .from(inventorySantaCatarinaBalancesTable)
-        : await db
-        .select({ productId: inventoryBalancesTable.productId, quantity: inventoryBalancesTable.quantity })
-        .from(inventoryBalancesTable);
+        : await exec
+          .select({ productId: inventoryBalancesTable.productId, quantity: inventoryBalancesTable.quantity })
+          .from(inventoryBalancesTable);
   const catalog = await loadCatalogContext();
   const nameMap = await enrichNameMapWithLegacyOrders(
     catalog.nameMap,
@@ -178,12 +183,20 @@ async function listNamedBalancesForPool(pool: InventoryPoolKind): Promise<{
   };
 }
 
+export type InventoryMoveItem = {
+  productId: string;
+  productName: string;
+  quantity: number;
+  sourceProductId?: string | null;
+  fallbackProductId?: string | null;
+};
+
 export async function pickOrderInventoryDebit(
   pool: InventoryPoolKind,
   items: ResolvedOrderInventoryItem[],
 ): Promise<{
   ok: true;
-  items: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }>;
+  items: InventoryMoveItem[];
 } | {
   ok: false;
   details: string;
@@ -191,7 +204,7 @@ export async function pickOrderInventoryDebit(
   if (items.length === 0) return { ok: true, items: [] };
   const named = await listNamedBalancesForPool(pool);
   const stockByProduct = buildNamedStockMap(named.balances);
-  const debitItems: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
+  const debitItems: InventoryMoveItem[] = [];
   const insufficient: string[] = [];
   for (const item of items) {
     const picked = pickNamedInventoryDebit({
@@ -212,6 +225,7 @@ export async function pickOrderInventoryDebit(
       productName: picked.productName,
       quantity: item.quantity,
       sourceProductId: item.productId,
+      fallbackProductId: item.fallbackProductId,
     });
   }
   if (insufficient.length > 0) {
@@ -222,7 +236,7 @@ export async function pickOrderInventoryDebit(
 
 export async function applyOrderInventoryDelta(params: {
   pool: InventoryPoolKind;
-  items: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string | null }>;
+  items: InventoryMoveItem[];
   orderId: string;
   orderNumber?: number | null;
   clientName: string | null;
@@ -230,6 +244,7 @@ export async function applyOrderInventoryDelta(params: {
   reasonOverride?: string;
   referenceId?: string;
   exec?: InventoryWriter;
+  atomicBalance?: boolean;
 }): Promise<InventoryEntryNotice[]> {
   const isExit = params.kind === "reserve" || params.kind === "ship";
   const exec = params.exec;
@@ -251,6 +266,7 @@ export async function applyOrderInventoryDelta(params: {
       reason,
       referenceId: params.referenceId || params.orderId,
       clientName: params.clientName,
+      atomicBalance: params.atomicBalance === true,
     };
     const notice = !exec
       ? params.pool === "motoboy"
@@ -282,14 +298,360 @@ export function publishInventoryDebitNotices(notices: InventoryEntryNotice[]): v
 }
 
 /**
- * Troca de pool com destino sem saldo: a baixa do pool antigo já foi devolvida.
- * Este passo baixa de novo o pool antigo. O pedido não muda de pool.
+ * Solta e rollback usam a mesma lista.
+ * Com saldo escolhido, o id é o da baixa e o fallback do recadastro vai junto.
+ * Sem saldo escolhido, o crédito vai para o id antigo (`fallbackProductId`) ou, se não houver, o do catálogo.
+ */
+export function itemsForPoolRelease(
+  resolved: ResolvedOrderInventoryItem[],
+  pick: { ok: true; items: InventoryMoveItem[] } | { ok: false; details?: string },
+): InventoryMoveItem[] {
+  if (!pick.ok) {
+    return resolved.map((item) => ({
+      productId: item.fallbackProductId || item.productId,
+      productName: item.productName,
+      quantity: item.quantity,
+      sourceProductId: item.productId,
+      fallbackProductId: item.fallbackProductId,
+    }));
+  }
+  return pick.items.map((item, index) => {
+    const source = resolved[index];
+    return {
+      productId: item.productId,
+      productName: item.productName,
+      quantity: item.quantity,
+      sourceProductId: item.sourceProductId || source?.productId,
+      fallbackProductId: item.fallbackProductId ?? source?.fallbackProductId ?? null,
+    };
+  });
+}
+
+/**
+ * Devolve, na mesma transação, a baixa que acabou de ser solta.
+ * A lista é a do crédito. Se falhar, a exceção sobe e a transação inteira aborta.
  */
 export async function rollbackReleasedPoolDebit(restore: () => Promise<void>): Promise<void> {
+  await restore();
+}
+
+/** Log da troca: id do pedido e pools. Sem nome, documento, telefone ou senha. */
+export function logInventoryPoolSwapFailure(orderId: string, fromPool: string, toPool: string, err: unknown): void {
+  const name = err instanceof Error ? err.name : "Error";
+  console.error("[inventory-pool] troca abortada", orderId, fromPool, toPool, name);
+}
+
+export type PoolSwapEnd =
+  | { ok: true; alreadyApplied: boolean; inventoryPool: InventoryPoolKind; inventoryReserved: boolean }
+  | { ok: false; error: "INSUFFICIENT_STOCK"; details: string }
+  | { ok: false; error: "POOL_CHANGED" };
+
+/** Ids do catálogo, do recadastro e das linhas do destino com o mesmo nome. Ordem estável para o lock. */
+export function balanceRowIdsForDestination(
+  resolved: ResolvedOrderInventoryItem[],
+  named: NamedStockRow[] = [],
+): string[] {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const item of resolved) {
+    const primary = String(item.productId || "").trim();
+    const fallback = String(item.fallbackProductId || "").trim();
+    if (primary) ids.add(primary);
+    if (fallback) ids.add(fallback);
+    const folded = foldInventoryName(item.productName);
+    if (folded) names.add(folded);
+  }
+  for (const row of named) {
+    const id = String(row.productId || "").trim();
+    if (!id) continue;
+    if (names.has(foldInventoryName(row.productName))) ids.add(id);
+  }
+  return [...ids].sort((a, b) => a.localeCompare(b));
+}
+
+/** A leitura travada substitui a quantidade vista antes do lock. Linha que sumiu fica em zero. */
+export function overlayLockedBalances(
+  named: NamedStockRow[],
+  lockedIds: string[],
+  locked: Array<{ productId: string; quantity: number }>,
+): NamedStockRow[] {
+  const wanted = new Set(lockedIds.map((id) => String(id || "").trim()).filter(Boolean));
+  const qty = new Map(locked.map((row) => [String(row.productId || "").trim(), Number(row.quantity) || 0]));
+  const next: NamedStockRow[] = [];
+  const seen = new Set<string>();
+  for (const row of named) {
+    const id = String(row.productId || "").trim();
+    if (!id) continue;
+    if (!wanted.has(id)) {
+      next.push(row);
+      continue;
+    }
+    seen.add(id);
+    next.push({ ...row, quantity: qty.get(id) ?? 0 });
+  }
+  for (const id of wanted) {
+    if (seen.has(id)) continue;
+    next.push({ productId: id, productName: "", quantity: qty.get(id) ?? 0 });
+  }
+  return next;
+}
+
+/** Trava as linhas de saldo do destino. Outro pedido que baixa o mesmo id espera. */
+export async function lockDestinationBalanceRows(
+  tx: InventoryWriter,
+  pool: InventoryPoolKind,
+  productIds: string[],
+): Promise<Array<{ productId: string; quantity: number }>> {
+  const ids = [...new Set(productIds.map((id) => String(id || "").trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  if (ids.length === 0) return [];
+  const rows = pool === "motoboy"
+    ? await tx
+      .select({ productId: inventoryMotoboyBalancesTable.productId, quantity: inventoryMotoboyBalancesTable.quantity })
+      .from(inventoryMotoboyBalancesTable)
+      .where(inArray(inventoryMotoboyBalancesTable.productId, ids))
+      .orderBy(asc(inventoryMotoboyBalancesTable.productId))
+      .for("update")
+    : pool === "minas"
+      ? await tx
+        .select({ productId: inventoryMinasBalancesTable.productId, quantity: inventoryMinasBalancesTable.quantity })
+        .from(inventoryMinasBalancesTable)
+      .where(inArray(inventoryMinasBalancesTable.productId, ids))
+      .orderBy(asc(inventoryMinasBalancesTable.productId))
+      .for("update")
+      : pool === "santa_catarina"
+        ? await tx
+          .select({ productId: inventorySantaCatarinaBalancesTable.productId, quantity: inventorySantaCatarinaBalancesTable.quantity })
+          .from(inventorySantaCatarinaBalancesTable)
+      .where(inArray(inventorySantaCatarinaBalancesTable.productId, ids))
+      .orderBy(asc(inventorySantaCatarinaBalancesTable.productId))
+      .for("update")
+        : await tx
+          .select({ productId: inventoryBalancesTable.productId, quantity: inventoryBalancesTable.quantity })
+          .from(inventoryBalancesTable)
+      .where(inArray(inventoryBalancesTable.productId, ids))
+      .orderBy(asc(inventoryBalancesTable.productId))
+      .for("update");
+  return rows.map((row) => ({
+    productId: String(row.productId || ""),
+    quantity: Number(row.quantity) || 0,
+  }));
+}
+
+/**
+ * Escolhe o saldo do destino depois do lock.
+ * A quantidade vem da releitura travada, não da consulta de antes.
+ */
+export async function pickDestinationAfterLock(
+  tx: InventoryWriter,
+  pool: InventoryPoolKind,
+  resolved: ResolvedOrderInventoryItem[],
+): Promise<{ ok: true; items: InventoryMoveItem[] } | { ok: false; details: string }> {
+  if (resolved.length === 0) return { ok: true, items: [] };
+  const named = await listNamedBalancesForPool(pool, tx);
+  const ids = balanceRowIdsForDestination(resolved, named.balances);
+  const locked = await lockDestinationBalanceRows(tx, pool, ids);
+  const stockRows = overlayLockedBalances(named.balances, ids, locked);
+  const stock = buildNamedStockMap(stockRows);
+  const debitItems: InventoryMoveItem[] = [];
+  const insufficient: string[] = [];
+  for (const item of resolved) {
+    const picked = pickNamedInventoryDebit({
+      catalog: named.catalog,
+      stock,
+      namedBalances: stockRows,
+      productId: item.productId,
+      productName: item.productName,
+      quantity: item.quantity,
+      fallbackProductId: item.fallbackProductId,
+    });
+    if (picked.available < item.quantity) {
+      insufficient.push(`${item.productName} (precisa ${item.quantity}, disponível ${picked.available})`);
+      continue;
+    }
+    debitItems.push({
+      productId: picked.productId,
+      productName: picked.productName,
+      quantity: item.quantity,
+      sourceProductId: item.productId,
+      fallbackProductId: item.fallbackProductId,
+    });
+  }
+  if (insufficient.length > 0) return { ok: false, details: insufficient.join("; ") };
+  return { ok: true, items: debitItems };
+}
+
+/**
+ * Troca o depósito do pedido numa transação só.
+ * O pedido é travado antes. O saldo do destino é escolhido depois desse lock.
+ * Sem saldo suficiente, nada é creditado e o pool do pedido não muda.
+ */
+export async function runInventoryPoolSwap<E>(args: {
+  transaction: <T>(fn: (tx: E) => Promise<T>) => Promise<T>;
+  lockOrder: (tx: E) => Promise<{ inventoryPool: string | null; inventoryReserved: boolean }>;
+  lockDestinationBalances: (tx: E) => Promise<void>;
+  pickDestination: (tx: E) => Promise<{ ok: true; items: InventoryMoveItem[] } | { ok: false; details: string }>;
+  fromPool: InventoryPoolKind;
+  toPool: InventoryPoolKind;
+  reserveOnDestination: boolean;
+  releaseItems: InventoryMoveItem[];
+  applyDelta: (tx: E, pool: InventoryPoolKind, items: InventoryMoveItem[], kind: "release" | "reserve") => Promise<void>;
+  saveOrder: (tx: E, pool: InventoryPoolKind, reserved: boolean) => Promise<void>;
+}): Promise<PoolSwapEnd> {
+  return args.transaction(async (tx) => {
+    const locked = await args.lockOrder(tx);
+    const pool = parseInventoryPool(locked.inventoryPool);
+    const reserved = !!locked.inventoryReserved;
+    const desiredReserved = args.reserveOnDestination;
+
+    if (pool === args.toPool && reserved === desiredReserved) {
+      return { ok: true, alreadyApplied: true, inventoryPool: args.toPool, inventoryReserved: desiredReserved };
+    }
+    if (pool !== args.fromPool || !reserved) {
+      return { ok: false, error: "POOL_CHANGED" };
+    }
+
+    let destinationItems: InventoryMoveItem[] = [];
+    if (args.reserveOnDestination) {
+      await args.lockDestinationBalances(tx);
+      const picked = await args.pickDestination(tx);
+      if (!picked.ok) {
+        return { ok: false, error: "INSUFFICIENT_STOCK", details: picked.details };
+      }
+      destinationItems = picked.items;
+    }
+
+    if (args.releaseItems.length > 0) {
+      await args.applyDelta(tx, args.fromPool, args.releaseItems, "release");
+    }
+    if (destinationItems.length > 0) {
+      await args.applyDelta(tx, args.toPool, destinationItems, "reserve");
+    }
+    await args.saveOrder(tx, args.toPool, desiredReserved);
+    return { ok: true, alreadyApplied: false, inventoryPool: args.toPool, inventoryReserved: desiredReserved };
+  });
+}
+
+/**
+ * Saldo depois de uma baixa que commitou antes do lock e da nossa.
+ * A conta usa o valor vivo, não a foto do SELECT anterior.
+ */
+export function finalBalanceAfterPriorDebit(starting: number, priorDebit: number, ourDebit: number): number | null {
+  const live = Math.trunc(starting) - Math.trunc(priorDebit);
+  const debit = Math.trunc(ourDebit);
+  if (live < debit) return null;
+  return live - debit;
+}
+
+/** O que a leitura comum gravaria: foto antiga + delta, com teto em zero. */
+export function staleSnapshotBalance(snapshot: number, ourDebit: number): number {
+  return Math.max(0, Math.trunc(snapshot) - Math.trunc(ourDebit));
+}
+
+/** Deadlock (1213) e espera de lock (1205) podem repetir a transação inteira. */
+export function isRetryableInventoryLockError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const row = current as { errno?: unknown; code?: unknown; cause?: unknown };
+    const errno = Number(row.errno);
+    const code = String(row.code || "");
+    if (errno === 1213 || errno === 1205) return true;
+    if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") return true;
+    current = row.cause;
+  }
+  return false;
+}
+
+export async function withInventoryLockRetry<T>(run: () => Promise<T>): Promise<T> {
+  let last: unknown;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await run();
+    } catch (err) {
+      last = err;
+      if (attempt === 3 || !isRetryableInventoryLockError(err)) throw err;
+    }
+  }
+  throw last;
+}
+
+export async function swapOrderInventoryPool(params: {
+  orderId: string;
+  fromPool: InventoryPoolKind;
+  toPool: InventoryPoolKind;
+  reserveOnDestination: boolean;
+  releaseItems: InventoryMoveItem[];
+  resolvedItems: ResolvedOrderInventoryItem[];
+  orderNumber?: number | null;
+  clientName: string | null;
+}): Promise<PoolSwapEnd> {
+  const notices: InventoryEntryNotice[] = [];
   try {
-    await restore();
+    const end = await withInventoryLockRetry(() => {
+      notices.length = 0;
+      return runInventoryPoolSwap<InventoryWriter>({
+      transaction: (fn) => db.transaction(async (tx) => fn(tx as unknown as InventoryWriter)),
+      lockOrder: async (tx) => {
+        const [row] = await tx
+          .select({
+            inventoryPool: ordersTable.inventoryPool,
+            inventoryReserved: ordersTable.inventoryReserved,
+          })
+          .from(ordersTable)
+          .where(eq(ordersTable.id, params.orderId))
+          .limit(1)
+          .for("update");
+        if (!row) {
+          const missing = new Error("Pedido não encontrado.") as Error & { code?: string };
+          missing.code = "NOT_FOUND";
+          throw missing;
+        }
+        return {
+          inventoryPool: row.inventoryPool,
+          inventoryReserved: !!row.inventoryReserved,
+        };
+      },
+      fromPool: params.fromPool,
+      toPool: params.toPool,
+      reserveOnDestination: params.reserveOnDestination,
+      releaseItems: params.releaseItems,
+      lockDestinationBalances: async () => {},
+      pickDestination: (tx) => pickDestinationAfterLock(tx, params.toPool, params.resolvedItems),
+      applyDelta: async (tx, pool, items, kind) => {
+        const batch = await applyOrderInventoryDelta({
+          pool,
+          items,
+          orderId: params.orderId,
+          orderNumber: params.orderNumber ?? null,
+          clientName: params.clientName,
+          kind,
+          exec: tx,
+          atomicBalance: true,
+        });
+        notices.push(...batch);
+      },
+      saveOrder: async (tx, pool, reserved) => {
+        await tx
+          .update(ordersTable)
+          .set({
+            inventoryPool: pool,
+            inventoryReserved: reserved,
+            updatedAt: new Date(),
+          } as Record<string, unknown>)
+          .where(eq(ordersTable.id, params.orderId));
+      },
+    });
+    });
+    if (end.ok && !end.alreadyApplied) publishInventoryDebitNotices(notices);
+    return end;
   } catch (err) {
-    console.error("Rollback inventory reserve failed:", err);
+    if (err instanceof InventoryBalanceShortError) {
+      return { ok: false, error: "INSUFFICIENT_STOCK", details: "O depósito de destino ficou sem saldo." };
+    }
+    logInventoryPoolSwapFailure(params.orderId, params.fromPool, params.toPool, err);
+    throw err;
   }
 }
 
@@ -329,7 +691,7 @@ export function inventoryDebitWon(affectedRows: number): boolean {
 export async function debitOrderInventoryOnce(params: {
   orderId: string;
   pool: InventoryPoolKind;
-  items: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string | null }>;
+  items: InventoryMoveItem[];
   orderNumber?: number | null;
   clientName?: string | null;
   reason?: string;
@@ -396,7 +758,7 @@ export async function ensureOrderInventoryDebited(
     return { ok: false, alreadyReserved: false, reserved: false, pool, details };
   }
 
-  let picked: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
+  let picked: InventoryMoveItem[] = [];
   if (items.length > 0) {
     const pick = await pickOrderInventoryDebit(pool, items);
     if (!pick.ok) {

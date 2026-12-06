@@ -24,14 +24,14 @@ import {
 } from "../lib/affiliates";
 import { getReshipmentByOrderIds } from "../lib/reshipments";
 import {
-  applyOrderInventoryDelta,
   debitOrderInventoryOnce,
-  rollbackReleasedPoolDebit,
   inventoryPoolLabel,
   isInventoryPoolChangeAllowed,
+  itemsForPoolRelease,
   parseInventoryPool,
   pickOrderInventoryDebit,
   resolveOrderInventoryItems,
+  swapOrderInventoryPool,
   type InventoryPoolKind,
   type ResolvedOrderInventoryItem,
 } from "../lib/order-inventory-debit";
@@ -3966,25 +3966,74 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
       }
     }
 
-    if (currentlyReserved && currentPool && resolvedItems.length > 0 && currentPool !== nextPool) {
-      const releasePick = await pickOrderInventoryDebit(currentPool, resolvedItems);
-      await applyOrderInventoryDelta({
-        pool: currentPool,
-        items: releasePick.ok ? releasePick.items : resolvedItems.map((item) => ({
-          productId: item.fallbackProductId || item.productId,
-          productName: item.productName,
-          quantity: item.quantity,
-        })),
-        orderId: id,
-        orderNumber: order.orderNumber ?? null,
-        clientName: order.clientName || null,
-        kind: "release",
+    if (currentlyReserved && currentPool && currentPool !== nextPool) {
+      let releaseItems: ReturnType<typeof itemsForPoolRelease> = [];
+      if (resolvedItems.length > 0) {
+        const releasePick = await pickOrderInventoryDebit(currentPool, resolvedItems);
+        releaseItems = itemsForPoolRelease(resolvedItems, releasePick);
+      }
+      let swapped;
+      try {
+        swapped = await swapOrderInventoryPool({
+          orderId: id,
+          fromPool: currentPool,
+          toPool: nextPool,
+          reserveOnDestination: reserveNow,
+          releaseItems,
+          resolvedItems,
+          orderNumber: order.orderNumber ?? null,
+          clientName: order.clientName || null,
+        });
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === "NOT_FOUND") {
+          res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
+          return;
+        }
+        res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao atualizar estoque do pedido." });
+        return;
+      }
+      if (!swapped.ok && swapped.error === "INSUFFICIENT_STOCK") {
+        res.status(400).json({
+          error: "INSUFFICIENT_STOCK",
+          message: `Estoque ${inventoryPoolLabel(nextPool)} insuficiente para dar baixa: ${swapped.details}.`,
+        });
+        return;
+      }
+      if (!swapped.ok) {
+        res.status(409).json({
+          error: "POOL_CHANGED",
+          message: "O estoque deste pedido mudou. Atualize o card e tente de novo.",
+        });
+        return;
+      }
+      const inventoryReserved = swapped.inventoryReserved;
+      const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
+      broadcastNotification({
+        type: "order_inventory_pool_updated",
+        data: { id, inventoryPool: nextPool, inventoryReserved },
       });
+      const poolLabel = inventoryPoolLabel(nextPool);
+      recordAdminActivity(
+        req,
+        id,
+        "inventory",
+        inventoryReserved ? `Baixa de estoque: ${poolLabel}` : `Estoque escolhido: ${poolLabel}`,
+        reserveNow ? "Dar baixa agora" : null,
+      );
+      res.json({
+        ok: true,
+        order: updated[0] ? mapOrder(updated[0]) : null,
+        inventoryPool: nextPool,
+        inventoryReserved,
+        reservedNow: reserveNow && inventoryReserved,
+      });
+      return;
     }
 
     let inventoryReserved = reserveNow;
     if (reserveNow && !currentlyReserved) {
-      let picked: Array<{ productId: string; productName: string; quantity: number }> = [];
+      let picked: ReturnType<typeof itemsForPoolRelease> = [];
       if (resolvedItems.length > 0) {
         const nextPick = await pickOrderInventoryDebit(nextPool, resolvedItems);
         if (!nextPick.ok) {
@@ -4015,44 +4064,6 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
         });
         return;
       }
-    } else if (reserveNow && resolvedItems.length > 0 && currentPool && currentPool !== nextPool) {
-      const nextPick = await pickOrderInventoryDebit(nextPool, resolvedItems);
-      if (!nextPick.ok) {
-        if (currentlyReserved) {
-          const sourcePool = currentPool;
-          await rollbackReleasedPoolDebit(async () => {
-            const rollbackPick = await pickOrderInventoryDebit(sourcePool, resolvedItems);
-            await applyOrderInventoryDelta({
-              pool: sourcePool,
-              items: rollbackPick.ok ? rollbackPick.items : resolvedItems.map((item) => ({
-                productId: item.productId,
-                productName: item.productName,
-                quantity: item.quantity,
-              })),
-              orderId: id,
-              orderNumber: order.orderNumber ?? null,
-              clientName: order.clientName || null,
-              kind: "reserve",
-            });
-          });
-        }
-        res.status(400).json({
-          error: "INSUFFICIENT_STOCK",
-          message: `Estoque ${inventoryPoolLabel(nextPool)} insuficiente para dar baixa: ${nextPick.details}.`,
-        });
-        return;
-      }
-      await applyOrderInventoryDelta({
-        pool: nextPool,
-        items: nextPick.items,
-        orderId: id,
-        orderNumber: order.orderNumber ?? null,
-        clientName: order.clientName || null,
-        kind: "reserve",
-      });
-      await db.update(ordersTable)
-        .set({ inventoryPool: nextPool, inventoryReserved: true, updatedAt: new Date() } as any)
-        .where(buildAdminOrderWhere(id, adminScope));
     } else {
       inventoryReserved = reserveNow;
       await db.update(ordersTable)

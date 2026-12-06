@@ -18,6 +18,7 @@ import {
   mainOrderLineQuantity,
   orderLinePrices,
   pageStockConsumedAvailable,
+  pageStockUndoMoveItem,
   pageStockRunningTake,
   restoreItemForReservation,
   pageStockFree,
@@ -208,6 +209,82 @@ test("segunda linha sem promo não segura o disponível inteiro de novo", () => 
   left -= first;
   assert.equal(pageStockRunningTake(product, 4, left), 0);
   assert.equal(unitPriceForOrderLine({ ...product, promoPrice: "80" }, 4, left), 100);
+});
+
+test("reserva no id antigo do recadastro fecha junto com o id do catálogo", () => {
+  const tirz = {
+    productId: "catalog-tirz",
+    quantity: 2,
+    sourceProductId: "catalog-tirz",
+    fallbackProductId: "old-tirz",
+  };
+  const onlyOld = debitQuantitiesForReservations([{ productId: "old-tirz" }], [tirz]);
+  assert.equal(onlyOld.get("old-tirz"), 2);
+  assert.equal(onlyOld.get("catalog-tirz"), undefined);
+
+  const both = debitQuantitiesForReservations(
+    [{ productId: "old-tirz" }, { productId: "catalog-tirz" }],
+    [tirz],
+  );
+  assert.equal(both.get("old-tirz"), 2);
+  assert.equal(both.get("catalog-tirz"), 2);
+
+  const other = debitQuantitiesForReservations(
+    [{ productId: "old-tirz" }, { productId: "outro" }],
+    [tirz],
+  );
+  assert.equal(other.get("outro"), undefined);
+
+  const restored = restoreItemForReservation(tirz, [
+    { productId: "old-tirz", settledQuantity: 2, releaseReason: "debited" },
+  ], ["old-tirz"]);
+  assert.equal(restored.fallbackProductId, "old-tirz");
+  assert.equal(restored.sourceProductId, "catalog-tirz");
+});
+
+test("desfazer a baixa do recadastro reabre a reserva no id antigo", () => {
+  const expiresAt = reservationExpiresAt(created);
+  const now = new Date(created.getTime() + 1000);
+  const open = {
+    productId: "old-tirz",
+    quantity: 2,
+    settledQuantity: 0,
+    heldUntilDebit: true,
+    expiresAt,
+    releasedAt: null as Date | null,
+    releaseReason: null as string | null,
+  };
+  const debitItem = {
+    productId: "catalog-tirz",
+    quantity: 2,
+    sourceProductId: "catalog-tirz",
+    fallbackProductId: "old-tirz",
+  };
+  const debitQty = debitQuantitiesForReservations([open], [debitItem]);
+  const closed = applyInventoryDebitToHold(open, debitQty.get("old-tirz") ?? 0, now);
+  assert.equal(closed.settledQuantity, 2);
+  assert.equal(closed.releaseReason, "debited");
+
+  const movementOnly = debitQuantitiesForReservations(
+    [closed],
+    [{ productId: "catalog-tirz", quantity: 2 }],
+  );
+  assert.equal(movementOnly.get("old-tirz"), undefined);
+
+  const undoItem = pageStockUndoMoveItem({
+    movementProductId: "catalog-tirz",
+    quantity: 2,
+    lines: [{ productId: "catalog-tirz", fallbackProductId: "old-tirz" }],
+  });
+  assert.equal(undoItem.productId, "catalog-tirz");
+  assert.equal(undoItem.sourceProductId, "catalog-tirz");
+  assert.equal(undoItem.fallbackProductId, "old-tirz");
+  const undoQty = debitQuantitiesForReservations([closed], [undoItem]);
+  const reopened = applyInventoryRestoreToHold(closed, undoQty.get("old-tirz") ?? 0);
+  assert.equal(reopened.settledQuantity, 0);
+  assert.equal(reopened.releaseReason, null);
+  assert.equal(reopened.heldUntilDebit, true);
+  assert.equal(isPageStockReservationActive(reopened, new Date(expiresAt.getTime() + 1000)), true);
 });
 
 test("desfazer baixa no id órfão devolve a única reserva liquidada", () => {
