@@ -92,6 +92,7 @@ export type ServerUnitPrice = {
   id: string;
   sentPrice: number;
   currentPrice: number;
+  quantity?: number;
 };
 
 type CatalogProduct = Product & {
@@ -148,6 +149,40 @@ export const useCart = create<CartState>()(
                 if (!productId) return [item];
                 const charged = Number(item.price);
                 const list = Number(item.regularPrice ?? item.price);
+                const takeMatches = (sent: number) => pending.filter((row) =>
+                  row.id === productId && Math.abs(row.sentPrice - sent) < 0.001,
+                );
+                const chargedMatches = takeMatches(charged);
+                if (chargedMatches.length > 1 || (chargedMatches[0]?.quantity != null && chargedMatches[0].quantity < item.quantity)) {
+                  const [offerRow, ...extraRows] = chargedMatches;
+                  if (!offerRow || !(offerRow.currentPrice > 0)) return [item];
+                  for (const row of chargedMatches) {
+                    const index = pending.indexOf(row);
+                    if (index >= 0) pending.splice(index, 1);
+                  }
+                  const offerQty = offerRow.quantity != null && offerRow.quantity > 0
+                    ? offerRow.quantity
+                    : item.quantity;
+                  const extras = extraRows.flatMap((row) => {
+                    const qty = row.quantity ?? 0;
+                    if (!(qty > 0) || !(row.currentPrice > 0)) return [];
+                    return [{
+                      id: productId,
+                      name: item.name,
+                      price: row.currentPrice,
+                      baseUnitPrice: row.currentPrice,
+                      regularPrice: row.currentPrice,
+                      quantity: qty,
+                      image: item.image,
+                    } as CartItemExtended];
+                  });
+                  return [{
+                    ...item,
+                    price: offerRow.currentPrice,
+                    quantity: offerQty,
+                    bumpMaxQty: offerQty,
+                  }, ...extras];
+                }
                 const take = (sent: number) => {
                   const index = pending.findIndex((row) =>
                     row.id === productId && Math.abs(row.sentPrice - sent) < 0.001,

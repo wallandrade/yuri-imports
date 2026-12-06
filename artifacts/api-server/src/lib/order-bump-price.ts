@@ -335,10 +335,10 @@ function finishResolution(
 
 /**
  * Preço que o pedido pode gravar.
- * A oferta cobre só o teto dela. O excedente vira outra parte, no catálogo, e o pedido segue.
+ * A oferta cobre só o teto dela. O excedente fica no catálogo.
+ * Se o total da linha não for o que o cliente mandou, a resposta é `PRICE_CHANGED` e o pedido não grava.
  * Uma oferta desconta uma linha. A repetida paga o catálogo.
  * Cartão não usa o desconto: a linha fica no preço de tabela.
- * O número enviado pelo cliente só serve para `PRICE_CHANGED` na parte da oferta.
  */
 export function resolveCheckoutLineUnitPrice(input: {
   quantity: number;
@@ -408,6 +408,10 @@ export function resolveCheckoutLineUnitPrice(input: {
         isFlashLine: false,
         priceChanged: false,
       });
+    }
+    const serverTotal = segments.reduce((sum, segment) => sum + segment.serverUnitPrice * segment.quantity, 0);
+    if (pricesDiffer(input.sentUnitPrice * input.quantity, serverTotal)) {
+      for (const segment of segments) segment.priceChanged = true;
     }
     return finishResolution(input.sentUnitPrice, segments);
   }

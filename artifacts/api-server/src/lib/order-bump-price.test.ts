@@ -239,7 +239,7 @@ test("quantidade 500, faixa errada e linha duplicada não multiplicam o desconto
     { quantity: 1, serverUnitPrice: 90, isBump: true },
     { quantity: 499, serverUnitPrice: 100, isBump: false },
   ]);
-  assert.equal(many.priceChanged, false);
+  assert.equal(many.priceChanged, true);
 
   const wrongTier = price({
     quantity: 100,
@@ -279,7 +279,7 @@ test("quantidade 500, faixa errada e linha duplicada não multiplicam o desconto
     { quantity: 4, serverUnitPrice: 10, isBump: true },
     { quantity: 96, serverUnitPrice: 100, isBump: false },
   ]);
-  assert.equal(tierOverflow.priceChanged, false);
+  assert.equal(tierOverflow.priceChanged, true);
 
   const used = new Set<string>();
   const first = price({ quantity: 1, sentUnitPrice: 90, usedBumpIds: used });
@@ -401,6 +401,41 @@ test("leve/pague não estende o preço médio além do pacote", () => {
     { quantity: 2, serverUnitPrice: 50 },
     { quantity: 498, serverUnitPrice: 100 },
   ]);
+  assert.equal(overflow.priceChanged, true);
+  assert.equal(exact.ok && exact.priceChanged, false);
+});
+
+test("segunda tentativa acima do pacote grava o total que o carrinho passou a mostrar", () => {
+  const first = price({ quantity: 500, sentUnitPrice: 90 });
+  assert.equal(first.ok && first.priceChanged, true);
+  if (!first.ok) return;
+  const offer = first.segments[0];
+  const extra = first.segments[1];
+  if (!offer || !extra) return;
+  const displayed = offer.serverUnitPrice * offer.quantity + extra.serverUnitPrice * extra.quantity;
+
+  const used = new Set<string>();
+  const confirmedOffer = price({
+    quantity: offer.quantity,
+    sentUnitPrice: offer.serverUnitPrice,
+    usedBumpIds: used,
+  });
+  const confirmedExtra = price({
+    quantity: extra.quantity,
+    sentUnitPrice: extra.serverUnitPrice,
+    claimedBump: false,
+    lineProductId: "offer",
+    bumpOfferId: null,
+    bumpAnchorProductId: null,
+    usedBumpIds: used,
+  });
+  assert.equal(confirmedOffer.ok && confirmedOffer.priceChanged, false);
+  assert.equal(confirmedExtra.ok && confirmedExtra.priceChanged, false);
+  if (!confirmedOffer.ok || !confirmedExtra.ok) return;
+  const saved = [...confirmedOffer.segments, ...confirmedExtra.segments]
+    .reduce((sum, segment) => sum + segment.serverUnitPrice * segment.quantity, 0);
+  assert.equal(saved, displayed);
+  assert.equal(saved, 90 + 499 * 100);
 });
 
 test("duas ofertas com preços diferentes não deixam o cliente escolher a mais barata", () => {

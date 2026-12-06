@@ -238,7 +238,14 @@ function readServerUnitPrices(value: unknown): ServerUnitPrice[] {
     const sentPrice = Number((row as { sentPrice?: unknown }).sentPrice);
     const currentPrice = Number((row as { currentPrice?: unknown }).currentPrice);
     if (!id || !Number.isFinite(sentPrice) || !Number.isFinite(currentPrice)) return [];
-    return [{ id, sentPrice, currentPrice }];
+    const quantityRaw = (row as { quantity?: unknown }).quantity;
+    const quantity = Number(quantityRaw);
+    return [{
+      id,
+      sentPrice,
+      currentPrice,
+      quantity: Number.isInteger(quantity) && quantity > 0 ? quantity : undefined,
+    }];
   });
 }
 

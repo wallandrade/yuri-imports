@@ -1152,7 +1152,7 @@ router.post("/orders", async (req, res) => {
 
     const unavailableProducts: string[] = [];
     const variantErrors: string[] = [];
-    const priceChanges: Array<{ id: string; name: string; sentPrice: number; currentPrice: number }> = [];
+    const priceChanges: Array<{ id: string; name: string; sentPrice: number; currentPrice: number; quantity: number }> = [];
     let flashUnits = 0;
     let rejectedLine = false;
     const anyLineMarkedFlash = productItems.some((item) => item.flashOffer === true && item.isBump !== true);
@@ -1251,6 +1251,7 @@ router.post("/orders", async (req, res) => {
                 name: current.name,
                 sentPrice: sentUnitPrice,
                 currentPrice: segment.serverUnitPrice,
+                quantity: segment.quantity,
               });
             }
             return {
@@ -1286,6 +1287,7 @@ router.post("/orders", async (req, res) => {
             name: current.name,
             sentPrice: sentUnitPrice,
             currentPrice: pricedUnit,
+            quantity,
           });
         }
         pageStockLines.push({

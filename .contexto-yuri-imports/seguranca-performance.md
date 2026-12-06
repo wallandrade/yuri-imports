@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-06 | Excedente do bump pede confirmação do total | Se a linha passa do pacote, `PRICE_CHANGED` devolve a parte da oferta e a parte na tabela. O pedido não grava até o cliente mandar esses preços. O carrinho separa as duas partes | Webhook de PIX, senha de baixa, cupom e compra de esgotado iguais |
 | 2026-12-06 | Reserva da página não usa o IP do ingress | O teto de 3 por IP usa o visitante provado por `x-storefront-proxy-secret`. Sem essa prova, não reserva. Pedido pago ainda sem baixa não entra nesse teto | O limite de POST continua. A senha de baixa igual |
 | 2026-12-06 | `POST /api/orders` não sai do limite por Origin | Origin permitida, ausente ou forjada entra no mesmo balde (40 / 10 min) e exige `x-checkout-token`. O checkout da loja já manda esse header. Sessão conferida continua fora | Webhook, PIX callback e Z-API continuam fora. A senha de baixa igual |
 | 2026-12-06 | Estoque da página pública só devolve totais | `GET /api/products/:id/page-stock` manda `available` e `reserved`. Sem nome, pedido ou documento. `Cache-Control: no-store`. A loja trancada continua 401 | Senha de baixa, PIX e CORS iguais |
