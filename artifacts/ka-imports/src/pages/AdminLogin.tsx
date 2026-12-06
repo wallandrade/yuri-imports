@@ -24,8 +24,7 @@ export default function AdminLogin() {
 
     setLoading(true);
     try {
-      const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "");
-      const loginUrl = API_URL ? `${API_URL}/api/admin/login` : `${BASE}/api/admin/login`;
+      const loginUrl = `${BASE}/api/admin/login`;
 
       const res = await fetch(loginUrl, {
         method: "POST",

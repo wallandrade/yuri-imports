@@ -1939,6 +1939,8 @@ export default function Admin() {
   const [shippingQueueMap, setShippingQueueMap] = useState<Record<string, { queueDate: string; queueSlot: number; deadlineHours: number; postingDeadlineAt: string }>>({});
   const [chargesReady, setChargesReady] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authAttempt, setAuthAttempt] = useState(0);
   const [isPrimary, setIsPrimary] = useState(getIsPrimary);
   const [preconfirmReload, setPreconfirmReload] = useState(0);
   const [adminRole, setAdminRole] = useState<"admin" | "vendedora">(
@@ -3675,24 +3677,27 @@ export default function Admin() {
   // Mount
   // -------------------------------------------------------------------------
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
     const token = getToken();
-    console.log('[DEBUG] Token encontrado:', token);
     if (!token) {
-      console.log('[DEBUG] Nenhum token encontrado, redirecionando para login');
       setLocation("/admin/login");
       return;
     }
 
-    fetch(`${BASE}/api/admin/verify`, { headers: authHeaders(), credentials: "include" })
+    fetch(`${BASE}/api/admin/verify`, { headers: authHeaders(), credentials: "include", signal: controller.signal })
       .then(async (res) => {
-        console.log('[DEBUG] Resposta /api/admin/verify:', res.status);
+        if (cancelled) return;
         if (res.status === 401) {
-          console.log('[DEBUG] Não autorizado, chamando handleUnauthorized');
           handleUnauthorized();
           return;
         }
-        const data = await res.json() as { ok: boolean; isPrimary: boolean; username: string; role?: string };
-        console.log('[DEBUG] Dados recebidos do backend:', { ok: data.ok, isPrimary: data.isPrimary, username: data.username, role: data.role });
+        const data = await res.json().catch(() => null) as { ok?: boolean; isPrimary?: boolean; username?: string; role?: string; message?: string } | null;
+        if (!res.ok || !data?.ok) {
+          setAuthError(data?.message || "Não foi possível confirmar o acesso. A sessão continua salva.");
+          return;
+        }
+        setAuthError("");
         const role = data.role === "vendedora" ? "vendedora" : "admin";
         const primary = role === "vendedora" ? false : Boolean(data.isPrimary);
         setAdminRole(role);
@@ -3710,12 +3715,14 @@ export default function Admin() {
         connectSSE();
         requestNotifPermission();
       })
-      .catch((err) => {
-        console.log('[DEBUG] Erro no fetch /api/admin/verify:', err);
-        handleUnauthorized();
+      .catch((err: unknown) => {
+        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+        setAuthError("Não foi possível confirmar o acesso. A sessão continua salva.");
       });
 
     return () => {
+      cancelled = true;
+      controller.abort();
       sseRef.current?.close();
       if (sseReconnectTimerRef.current !== null) {
         window.clearTimeout(sseReconnectTimerRef.current);
@@ -3723,7 +3730,7 @@ export default function Admin() {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authAttempt]);
 
   useEffect(() => {
     if (authChecked) fetchAll();
@@ -4706,10 +4713,28 @@ export default function Admin() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/30">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className="w-10 h-10 text-primary animate-spin" />
-          <p className="text-muted-foreground font-medium">Verificando acesso...</p>
+      <div className="min-h-screen flex items-center justify-center bg-muted/30 px-4">
+        <div className="flex flex-col items-center gap-3 text-center max-w-sm">
+          {authError ? (
+            <>
+              <p className="text-foreground font-medium">{authError}</p>
+              <button
+                type="button"
+                className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                onClick={() => {
+                  setAuthError("");
+                  setAuthAttempt((attempt) => attempt + 1);
+                }}
+              >
+                Tentar de novo
+              </button>
+            </>
+          ) : (
+            <>
+              <Loader2 className="w-10 h-10 text-primary animate-spin" />
+              <p className="text-muted-foreground font-medium">Verificando acesso...</p>
+            </>
+          )}
         </div>
       </div>
     );
