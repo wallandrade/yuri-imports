@@ -92,7 +92,7 @@ import { getChannelPixGateway, isChannelPaymentMethodEnabled } from "../lib/chec
 import { resolveCheckoutSeller } from "../lib/assign-checkout-seller";
 import { claimGuestOrdersForCustomer } from "../lib/claim-guest-orders";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
-import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReservations } from "../lib/page-stock";
+import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReservations, syncPageStockReservationsToLines } from "../lib/page-stock";
 import {
   maxLineQuantityFromEnv,
   orderLinePrices,
@@ -2773,6 +2773,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     await db.update(ordersTable)
       .set(updates)
       .where(buildAdminOrderWhere(id, adminScope));
+    await syncPageStockReservationsToLines(id, resolvedProducts);
 
     if (!isPaid && (newStatus === "paid" || newStatus === "completed")) {
       await scheduleFilmagemPaidNotice(id);

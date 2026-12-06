@@ -13,6 +13,8 @@ import { customerStockQtyForProduct, customerStockTotals } from "./customer-visi
 import {
   applyInventoryDebitToHold,
   applyInventoryRestoreToHold,
+  debitQuantitiesForReservations,
+  resizeReservationToQuantity,
   activeReservationOrderCount,
   customerIdentityKeys,
   customerMayReserve,
@@ -192,6 +194,50 @@ export async function holdPageStockUntilDebit(orderId: string): Promise<void> {
   }
 }
 
+/** Edição: a reserva acompanha a quantidade nova e não cresce. */
+export async function syncPageStockReservationsToLines(
+  orderId: string,
+  lines: Array<{ id?: string; quantity?: number }>,
+): Promise<void> {
+  const id = String(orderId || "").trim();
+  if (!id) return;
+  try {
+    const rows = await db
+      .select()
+      .from(productStockReservationsTable)
+      .where(eq(productStockReservationsTable.orderId, id));
+    if (rows.length === 0) return;
+    const qtyByProduct = new Map<string, number>();
+    for (const line of lines) {
+      const key = pageStockKey(String(line.id || ""));
+      const qty = Math.trunc(Number(line.quantity));
+      if (!key || !Number.isFinite(qty) || qty <= 0) continue;
+      qtyByProduct.set(key, (qtyByProduct.get(key) ?? 0) + qty);
+    }
+    const now = new Date();
+    for (const row of rows) {
+      const nextQty = qtyByProduct.get(pageStockKey(row.productId)) ?? 0;
+      const next = resizeReservationToQuantity(row, nextQty, now);
+      if (
+        next.quantity === row.quantity
+        && next.settledQuantity === row.settledQuantity
+        && next.releasedAt === row.releasedAt
+        && next.releaseReason === row.releaseReason
+        && next.heldUntilDebit === row.heldUntilDebit
+      ) continue;
+      await db.update(productStockReservationsTable).set({
+        quantity: Math.max(0, Math.trunc(Number(next.quantity)) || 0),
+        settledQuantity: next.settledQuantity ?? 0,
+        heldUntilDebit: next.heldUntilDebit === true,
+        releasedAt: next.releasedAt ?? null,
+        releaseReason: next.releaseReason ?? null,
+      }).where(eq(productStockReservationsTable.id, row.id));
+    }
+  } catch (err) {
+    console.error("[page-stock] falha ao alinhar reserva com a edição", id, err);
+  }
+}
+
 function pageStockKey(productId: string): string {
   return String(productId || "").trim().toLowerCase();
 }
@@ -214,13 +260,7 @@ export async function settlePageStockForInventoryMove(
       .where(eq(productStockReservationsTable.orderId, id));
     if (rows.length === 0) return;
 
-    const qtyByProduct = new Map<string, number>();
-    for (const item of items) {
-      const key = pageStockKey(item.productId);
-      const qty = Math.trunc(Number(item.quantity));
-      if (!key || !Number.isFinite(qty) || qty <= 0) continue;
-      qtyByProduct.set(key, (qtyByProduct.get(key) ?? 0) + qty);
-    }
+    const qtyByProduct = debitQuantitiesForReservations(rows, items);
 
     const now = new Date();
     for (const row of rows) {

@@ -6,6 +6,8 @@ import {
   activeReservationOrderCount,
   applyInventoryDebitToHold,
   applyInventoryRestoreToHold,
+  debitQuantitiesForReservations,
+  resizeReservationToQuantity,
   customerIdentityKeys,
   customerMayReserve,
   isPageStockReservationActive,
@@ -192,4 +194,48 @@ test("chave desligada não reserva e não muda o preço", () => {
   assert.deepEqual(payload, { showPageStock: true, available: 2, reserved: 1 });
   assert.equal("orderId" in payload, false);
   assert.equal("clientName" in payload, false);
+});
+
+test("desfazer baixa não vira reserva sem prazo e id órfão ainda cobre a linha", () => {
+  const expiresAt = reservationExpiresAt(created);
+  const now = new Date(created.getTime() + 1000);
+  const unpaid = applyInventoryDebitToHold({
+    quantity: 2,
+    settledQuantity: 0,
+    heldUntilDebit: false,
+    expiresAt,
+    releasedAt: null,
+    releaseReason: null,
+  }, 2, now);
+  const restoredUnpaid = applyInventoryRestoreToHold(unpaid, 2);
+  assert.equal(restoredUnpaid.heldUntilDebit, false);
+  assert.equal(isPageStockReservationActive(restoredUnpaid, new Date(expiresAt.getTime() + 1000)), false);
+
+  const cancelled = applyInventoryRestoreToHold({
+    quantity: 2,
+    settledQuantity: 2,
+    heldUntilDebit: false,
+    expiresAt,
+    releasedAt: now,
+    releaseReason: "cancelled",
+  }, 2);
+  assert.equal(cancelled.heldUntilDebit, false);
+  assert.equal(cancelled.releasedAt, now);
+
+  const assigned = debitQuantitiesForReservations(
+    [{ productId: "catalog-1" }],
+    [{ productId: "orphan-9", quantity: 2 }],
+  );
+  assert.equal(assigned.get("catalog-1"), 2);
+
+  const shrunk = resizeReservationToQuantity({
+    quantity: 4,
+    settledQuantity: 0,
+    heldUntilDebit: true,
+    expiresAt,
+    releasedAt: null,
+    releaseReason: null,
+  }, 1, now);
+  assert.equal(shrunk.quantity, 1);
+  assert.equal(pageStockTotals(10, [shrunk], now).reserved, 1);
 });

@@ -322,18 +322,93 @@ export function applyInventoryDebitToHold<T extends PageStockReservationView>(ro
  */
 export function applyInventoryRestoreToHold<T extends PageStockReservationView>(row: T, quantity: number): T {
   const move = Math.max(0, Math.trunc(Number(quantity)) || 0);
+  if (move <= 0) return row;
   const settledNow = Math.max(0, Math.trunc(Number(row.settledQuantity ?? 0)) || 0);
-  const wasDebited = row.heldUntilDebit === true || row.releaseReason === "debited" || settledNow > 0;
-  if (!wasDebited || move <= 0) return row;
   const qty = Math.max(0, Math.trunc(Number(row.quantity)) || 0);
   const settled = Math.max(0, settledNow - move);
+  if (row.releaseReason === "cancelled") {
+    return { ...row, settledQuantity: settled, heldUntilDebit: false };
+  }
+  const paidHold = row.heldUntilDebit === true;
+  const wasSettled = paidHold || row.releaseReason === "debited" || settledNow > 0;
+  if (!wasSettled) return row;
   const stillOpen = settled < qty;
+  if (!paidHold) {
+    const reopenClock = row.releaseReason === "debited" && stillOpen;
+    return {
+      ...row,
+      settledQuantity: settled,
+      heldUntilDebit: false,
+      releasedAt: reopenClock ? null : row.releasedAt ?? null,
+      releaseReason: reopenClock ? null : row.releaseReason ?? null,
+    };
+  }
   return {
     ...row,
     settledQuantity: settled,
-    heldUntilDebit: stillOpen ? true : row.heldUntilDebit,
+    heldUntilDebit: stillOpen,
     releasedAt: stillOpen ? null : row.releasedAt ?? null,
     releaseReason: stillOpen ? null : row.releaseReason ?? null,
+  };
+}
+
+/** Id da baixa pode ser o órfão. Se sobrar quantidade e só uma reserva do pedido, ela recebe. */
+export function debitQuantitiesForReservations(
+  rows: Array<{ productId: string }>,
+  items: Array<{ productId: string; quantity: number }>,
+): Map<string, number> {
+  const leftover = new Map<string, number>();
+  for (const item of items) {
+    const key = String(item.productId || "").trim().toLowerCase();
+    const qty = Math.trunc(Number(item.quantity));
+    if (!key || !Number.isFinite(qty) || qty <= 0) continue;
+    leftover.set(key, (leftover.get(key) ?? 0) + qty);
+  }
+  const assigned = new Map<string, number>();
+  for (const row of rows) {
+    const key = String(row.productId || "").trim().toLowerCase();
+    const qty = leftover.get(key) ?? 0;
+    if (!key || qty <= 0) continue;
+    assigned.set(key, qty);
+    leftover.set(key, 0);
+  }
+  let unused = 0;
+  for (const qty of leftover.values()) unused += qty;
+  const unmatched = rows.filter((row) => (assigned.get(String(row.productId || "").trim().toLowerCase()) ?? 0) === 0);
+  if (unused > 0 && unmatched.length === 1) {
+    const key = String(unmatched[0]?.productId || "").trim().toLowerCase();
+    if (key) assigned.set(key, (assigned.get(key) ?? 0) + unused);
+  }
+  return assigned;
+}
+
+/** Edição do pedido não aumenta a reserva. Quantidade menor encolhe. Zero solta. */
+export function resizeReservationToQuantity<T extends PageStockReservationView>(
+  row: T,
+  nextQuantity: number,
+  now = new Date(),
+): T {
+  const next = Math.max(0, Math.trunc(Number(nextQuantity)) || 0);
+  const qty = Math.max(0, Math.trunc(Number(row.quantity)) || 0);
+  if (row.releaseReason === "cancelled") return row;
+  if (next <= 0) {
+    return {
+      ...row,
+      heldUntilDebit: false,
+      releasedAt: row.releasedAt ?? now,
+      releaseReason: row.releasedAt ? row.releaseReason ?? "edited" : "edited",
+    };
+  }
+  if (next >= qty) return row;
+  const settled = Math.min(Math.max(0, Math.trunc(Number(row.settledQuantity ?? 0)) || 0), next);
+  const done = settled >= next;
+  return {
+    ...row,
+    quantity: next,
+    settledQuantity: settled,
+    heldUntilDebit: done ? false : row.heldUntilDebit,
+    releasedAt: done ? (row.releasedAt ?? now) : row.releasedAt ?? null,
+    releaseReason: done ? (row.releaseReason === "debited" ? "debited" : row.releaseReason ?? "edited") : row.releaseReason ?? null,
   };
 }
 
