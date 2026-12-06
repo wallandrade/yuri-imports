@@ -990,7 +990,7 @@ import { AdminLayout } from "@/components/layout/AdminLayout";
 import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
-import { preconfirmProofClientError, readFileAsDataUrl } from "@/lib/preconfirm-proof";
+import { PreconfirmProofError, preconfirmProofClientError, preparePreconfirmProofFile } from "@/lib/preconfirm-proof";
 import { navItemByTab, pathForTab, PRIMARY_ONLY_TABS, resolveAdminPath, type TabType } from "@/pages/admin/adminNav";
 import AdminEnvioEcomTrackingPanel from "@/pages/AdminEnvioEcomTrackingPanel";
 import LossBlacklistBoard from "@/components/admin/LossBlacklistBoard";
@@ -14595,7 +14595,7 @@ function OrdersPanel({
                         {preconfirmProofName ? (
                           <p className="truncate text-xs text-emerald-800">{preconfirmProofName}</p>
                         ) : (
-                          <p className="text-xs text-muted-foreground">Nenhum arquivo selecionado · até 8 MB</p>
+                          <p className="text-xs text-muted-foreground">Nenhum arquivo selecionado · a foto grande é reduzida</p>
                         )}
                         {preconfirmProofPreview ? (
                           <img src={preconfirmProofPreview} alt="Prévia do comprovante" className="max-h-32 w-full rounded-lg border object-contain" />
@@ -14615,7 +14615,7 @@ function OrdersPanel({
                                   if (file) {
                                     const problem = preconfirmProofClientError(file);
                                     if (problem) { toast.error(problem); return; }
-                                    proofUrl = await readFileAsDataUrl(file);
+                                    proofUrl = await preparePreconfirmProofFile(file);
                                   }
                                   const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/payment-preconfirm`, {
                                     method: "POST",
@@ -14632,8 +14632,8 @@ function OrdersPanel({
                                   preconfirmFileRef.current = null;
                                   setPreconfirmProofName("");
                                   setPreconfirmProofPreview("");
-                                } catch {
-                                  toast.error("Não foi possível pré-confirmar.");
+                                } catch (err) {
+                                  toast.error(err instanceof PreconfirmProofError ? err.message : "Não foi possível pré-confirmar.");
                                 } finally {
                                   setPreconfirmSaving(false);
                                 }
