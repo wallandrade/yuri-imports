@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import {
   db,
   inventoryMinasBalancesTable,
@@ -10,11 +10,14 @@ import {
 import crypto from "crypto";
 import { customerStockQtyForProduct, customerStockTotals } from "./customer-visible-stock";
 import {
+  applyInventoryDebitToHold,
+  applyInventoryRestoreToHold,
   pageStockTotals,
   quantitiesToReserve,
   reservationExpiresAt,
   unitPriceForOrderLine,
   type PageStockCommitLine,
+  type PageStockReservationView,
 } from "./page-stock-logic";
 
 type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -61,6 +64,8 @@ export async function loadPageStockViews(
     .select({
       productId: productStockReservationsTable.productId,
       quantity: productStockReservationsTable.quantity,
+      settledQuantity: productStockReservationsTable.settledQuantity,
+      heldUntilDebit: productStockReservationsTable.heldUntilDebit,
       expiresAt: productStockReservationsTable.expiresAt,
       releasedAt: productStockReservationsTable.releasedAt,
     })
@@ -68,15 +73,24 @@ export async function loadPageStockViews(
     .where(and(
       inArray(productStockReservationsTable.productId, ids),
       isNull(productStockReservationsTable.releasedAt),
-      gt(productStockReservationsTable.expiresAt, now),
+      or(
+        eq(productStockReservationsTable.heldUntilDebit, true),
+        gt(productStockReservationsTable.expiresAt, now),
+      ),
     ));
 
-  const grouped = new Map<string, Array<{ quantity: number; expiresAt: Date; releasedAt: null }>>();
+  const grouped = new Map<string, PageStockReservationView[]>();
   for (const row of rows) {
     const key = String(row.productId || "").trim().toLowerCase();
     if (!key) continue;
     const list = grouped.get(key) ?? [];
-    list.push({ quantity: row.quantity, expiresAt: row.expiresAt, releasedAt: null });
+    list.push({
+      quantity: row.quantity,
+      settledQuantity: row.settledQuantity,
+      heldUntilDebit: row.heldUntilDebit,
+      expiresAt: row.expiresAt,
+      releasedAt: null,
+    });
     grouped.set(key, list);
   }
 
@@ -111,30 +125,114 @@ export async function sweepExpiredPageStockReservations(now = new Date()): Promi
     .set({ releasedAt: now, releaseReason: "expired" })
     .where(and(
       isNull(productStockReservationsTable.releasedAt),
+      eq(productStockReservationsTable.heldUntilDebit, false),
       lte(productStockReservationsTable.expiresAt, now),
     ));
 }
 
 /**
  * Solta a reserva do pedido. Não altera `orders` e não baixa estoque.
- * Pago depois de 1h continua confirmando: esta função só corre depois do status.
+ * Cancelado ou estornado: a quantidade volta ao disponível se o depósito ainda não baixou.
  */
 export async function releasePageStockReservations(
   orderId: string,
-  reason: "paid" | "cancelled",
+  reason: "cancelled",
 ): Promise<void> {
   const id = String(orderId || "").trim();
   if (!id) return;
   try {
     await db
       .update(productStockReservationsTable)
-      .set({ releasedAt: new Date(), releaseReason: reason })
+      .set({ releasedAt: new Date(), releaseReason: reason, heldUntilDebit: false })
       .where(and(
         eq(productStockReservationsTable.orderId, id),
         isNull(productStockReservationsTable.releasedAt),
       ));
   } catch (err) {
     console.error("[page-stock] falha ao soltar reserva", id, reason, err);
+  }
+}
+
+/**
+ * Pedido pago: segura as linhas que já existem, sem prazo, até a baixa.
+ * Não cria reserva. Pedido antigo sem linha fica de fora.
+ */
+export async function holdPageStockUntilDebit(orderId: string): Promise<void> {
+  const id = String(orderId || "").trim();
+  if (!id) return;
+  try {
+    await db
+      .update(productStockReservationsTable)
+      .set({ heldUntilDebit: true, releasedAt: null, releaseReason: null })
+      .where(and(
+        eq(productStockReservationsTable.orderId, id),
+        lt(productStockReservationsTable.settledQuantity, productStockReservationsTable.quantity),
+        or(
+          isNull(productStockReservationsTable.releasedAt),
+          eq(productStockReservationsTable.releaseReason, "expired"),
+          eq(productStockReservationsTable.releaseReason, "cancelled"),
+        ),
+      ));
+  } catch (err) {
+    console.error("[page-stock] falha ao segurar reserva paga", id, err);
+  }
+}
+
+function pageStockKey(productId: string): string {
+  return String(productId || "").trim().toLowerCase();
+}
+
+/**
+ * Abaixa ou devolve só a conta da vitrine, na mesma quantidade do movimento do depósito.
+ * Sem linha de reserva, não faz nada.
+ */
+export async function settlePageStockForInventoryMove(
+  orderId: string,
+  items: Array<{ productId: string; quantity: number }>,
+  direction: "debit" | "restore",
+): Promise<void> {
+  const id = String(orderId || "").trim();
+  if (!id || items.length === 0) return;
+  try {
+    const rows = await db
+      .select()
+      .from(productStockReservationsTable)
+      .where(eq(productStockReservationsTable.orderId, id));
+    if (rows.length === 0) return;
+
+    const qtyByProduct = new Map<string, number>();
+    for (const item of items) {
+      const key = pageStockKey(item.productId);
+      const qty = Math.trunc(Number(item.quantity));
+      if (!key || !Number.isFinite(qty) || qty <= 0) continue;
+      qtyByProduct.set(key, (qtyByProduct.get(key) ?? 0) + qty);
+    }
+
+    const now = new Date();
+    for (const row of rows) {
+      const move = qtyByProduct.get(pageStockKey(row.productId)) ?? 0;
+      if (move <= 0) continue;
+      const next = direction === "debit"
+        ? applyInventoryDebitToHold(row, move, now)
+        : applyInventoryRestoreToHold(row, move);
+      if (
+        next.settledQuantity === row.settledQuantity
+        && next.releasedAt === row.releasedAt
+        && next.releaseReason === row.releaseReason
+        && next.heldUntilDebit === row.heldUntilDebit
+      ) continue;
+      await db
+        .update(productStockReservationsTable)
+        .set({
+          settledQuantity: next.settledQuantity ?? 0,
+          heldUntilDebit: next.heldUntilDebit === true,
+          releasedAt: next.releasedAt ?? null,
+          releaseReason: next.releaseReason ?? null,
+        })
+        .where(eq(productStockReservationsTable.id, row.id));
+    }
+  } catch (err) {
+    console.error("[page-stock] falha ao alinhar reserva com a baixa", id, direction, err);
   }
 }
 
@@ -164,6 +262,8 @@ export async function reservePageStockInTransaction(
     .select({
       productId: productStockReservationsTable.productId,
       quantity: productStockReservationsTable.quantity,
+      settledQuantity: productStockReservationsTable.settledQuantity,
+      heldUntilDebit: productStockReservationsTable.heldUntilDebit,
       expiresAt: productStockReservationsTable.expiresAt,
       releasedAt: productStockReservationsTable.releasedAt,
     })
@@ -171,14 +271,23 @@ export async function reservePageStockInTransaction(
     .where(and(
       inArray(productStockReservationsTable.productId, flaggedIds),
       isNull(productStockReservationsTable.releasedAt),
-      gt(productStockReservationsTable.expiresAt, now),
+      or(
+        eq(productStockReservationsTable.heldUntilDebit, true),
+        gt(productStockReservationsTable.expiresAt, now),
+      ),
     ));
 
-  const grouped = new Map<string, Array<{ quantity: number; expiresAt: Date; releasedAt: null }>>();
+  const grouped = new Map<string, PageStockReservationView[]>();
   for (const row of openRows) {
     const key = String(row.productId || "").trim().toLowerCase();
     const list = grouped.get(key) ?? [];
-    list.push({ quantity: row.quantity, expiresAt: row.expiresAt, releasedAt: null });
+    list.push({
+      quantity: row.quantity,
+      settledQuantity: row.settledQuantity,
+      heldUntilDebit: row.heldUntilDebit,
+      expiresAt: row.expiresAt,
+      releasedAt: null,
+    });
     grouped.set(key, list);
   }
 

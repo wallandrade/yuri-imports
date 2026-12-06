@@ -18,6 +18,7 @@ import {
 } from "./inventory-catalog";
 import { enrichNameMapWithLegacyOrders, fetchCatalogIndex, loadCatalogContext } from "./inventory-resolve";
 import { inventoryOrderLabel } from "./inventory-movement-reason";
+import { settlePageStockForInventoryMove } from "./page-stock";
 import {
   registerInventoryEntry,
   registerMinasInventoryEntry,
@@ -253,6 +254,11 @@ export async function applyOrderInventoryDelta(params: {
       await registerInventoryEntry(entry);
     }
   }
+  await settlePageStockForInventoryMove(
+    params.orderId,
+    params.items,
+    isExit ? "debit" : "restore",
+  );
 }
 
 export type EnsureOrderInventoryDebitedResult = {

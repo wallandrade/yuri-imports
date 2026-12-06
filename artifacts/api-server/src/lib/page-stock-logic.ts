@@ -5,8 +5,11 @@ export const PAGE_STOCK_HOLD_MS = 60 * 60 * 1000;
 
 export type PageStockReservationView = {
   quantity: number;
+  settledQuantity?: number;
+  heldUntilDebit?: boolean | null;
   expiresAt: Date | string;
   releasedAt?: Date | string | null;
+  releaseReason?: string | null;
 };
 
 export type PageStockPriceProduct = {
@@ -34,11 +37,21 @@ export function reservationExpiresAt(createdAt: Date): Date {
   return new Date(createdAt.getTime() + PAGE_STOCK_HOLD_MS);
 }
 
-/** Vale enquanto não foi solta e o prazo ainda não chegou. No instante do prazo, já venceu. */
+/** Sem pagamento, vale até o prazo. Pago e ainda sem baixa, vale sem prazo. */
 export function isPageStockReservationActive(row: PageStockReservationView, now = new Date()): boolean {
   if (row.releasedAt) return false;
+  if (row.heldUntilDebit) return true;
   const expires = new Date(row.expiresAt).getTime();
   return Number.isFinite(expires) && expires > now.getTime();
+}
+
+/** O que ainda sai do disponível. A parte já baixada no depósito não conta de novo. */
+export function reservationOpenQuantity(row: PageStockReservationView, now = new Date()): number {
+  if (!isPageStockReservationActive(row, now)) return 0;
+  const qty = Math.trunc(Number(row.quantity));
+  const settled = Math.trunc(Number(row.settledQuantity ?? 0));
+  const openQty = (Number.isFinite(qty) ? Math.max(0, qty) : 0) - (Number.isFinite(settled) ? Math.max(0, settled) : 0);
+  return Math.max(0, openQty);
 }
 
 export function pageStockTotals(
@@ -49,10 +62,7 @@ export function pageStockTotals(
   const physical = Number.isFinite(physicalQty) ? Math.max(0, Math.trunc(physicalQty)) : 0;
   let reserved = 0;
   for (const row of reservations) {
-    if (!isPageStockReservationActive(row, now)) continue;
-    const qty = Math.trunc(Number(row.quantity));
-    if (!Number.isFinite(qty) || qty <= 0) continue;
-    reserved += qty;
+    reserved += reservationOpenQuantity(row, now);
   }
   return { reserved, available: Math.max(0, physical - reserved) };
 }
@@ -139,12 +149,66 @@ export function paymentAfterReservationExpiry(input: {
   };
 }
 
-/** Soltar a reserva não mexe no saldo do depósito. */
-export function releaseDoesNotDebitInventory(reason: "paid" | "cancelled" | "expired"): {
+/** Soltar ou segurar a reserva da página não mexe no saldo do depósito. */
+export function releaseDoesNotDebitInventory(reason: "cancelled" | "expired" | "debited" | "paid_hold"): {
   debitInventory: false;
-  reason: "paid" | "cancelled" | "expired";
+  reason: "cancelled" | "expired" | "debited" | "paid_hold";
 } {
   return { debitInventory: false, reason };
+}
+
+/**
+ * Pedido pago: a linha que já existe fica sem prazo.
+ * Não cria linha. Pedido antigo, sem reserva, não entra.
+ * Baixa já coberta (settled >= quantity) não reabre.
+ */
+export function markHoldUntilDebit<T extends PageStockReservationView>(row: T): T {
+  const qty = Math.max(0, Math.trunc(Number(row.quantity)) || 0);
+  const settled = Math.max(0, Math.trunc(Number(row.settledQuantity ?? 0)) || 0);
+  if (qty > 0 && settled >= qty) return row;
+  if (row.releasedAt && row.releaseReason === "debited") return row;
+  return {
+    ...row,
+    heldUntilDebit: true,
+    releasedAt: null,
+    releaseReason: null,
+  };
+}
+
+/** A baixa do depósito cobre a reserva. Não é outra saída de estoque. */
+export function applyInventoryDebitToHold<T extends PageStockReservationView>(row: T, quantity: number, now = new Date()): T {
+  const move = Math.max(0, Math.trunc(Number(quantity)) || 0);
+  if (move <= 0) return row;
+  const qty = Math.max(0, Math.trunc(Number(row.quantity)) || 0);
+  const settled = Math.min(qty, Math.max(0, Math.trunc(Number(row.settledQuantity ?? 0)) || 0) + move);
+  const done = qty > 0 && settled >= qty;
+  return {
+    ...row,
+    settledQuantity: settled,
+    releasedAt: done ? now : row.releasedAt ?? null,
+    releaseReason: done ? "debited" : row.releaseReason ?? null,
+  };
+}
+
+/**
+ * Desfazer a baixa devolve a reserva da página, se essa linha existia.
+ * O saldo físico volta por outro caminho. Aqui só a conta da vitrine.
+ */
+export function applyInventoryRestoreToHold<T extends PageStockReservationView>(row: T, quantity: number): T {
+  const move = Math.max(0, Math.trunc(Number(quantity)) || 0);
+  const settledNow = Math.max(0, Math.trunc(Number(row.settledQuantity ?? 0)) || 0);
+  const wasDebited = row.heldUntilDebit === true || row.releaseReason === "debited" || settledNow > 0;
+  if (!wasDebited || move <= 0) return row;
+  const qty = Math.max(0, Math.trunc(Number(row.quantity)) || 0);
+  const settled = Math.max(0, settledNow - move);
+  const stillOpen = settled < qty;
+  return {
+    ...row,
+    settledQuantity: settled,
+    heldUntilDebit: stillOpen ? true : row.heldUntilDebit,
+    releasedAt: stillOpen ? null : row.releasedAt ?? null,
+    releaseReason: stillOpen ? null : row.releaseReason ?? null,
+  };
 }
 
 export function quantitiesToReserve(

@@ -3,7 +3,10 @@ import test from "node:test";
 
 import { isOrderProductBlocked } from "./product-purchase";
 import {
+  applyInventoryDebitToHold,
+  applyInventoryRestoreToHold,
   isPageStockReservationActive,
+  markHoldUntilDebit,
   pageStockAllowsPurchase,
   pageStockPromoApplies,
   pageStockTotals,
@@ -78,12 +81,46 @@ test("reserva que vence devolve a promoção sem bloquear pagamento nem baixar e
   assert.equal(expiredDecision.confirm, true);
   assert.equal(expiredDecision.cancelOrder, false);
   assert.equal(expiredDecision.blockPayment, false);
-  assert.deepEqual(releaseDoesNotDebitInventory("paid"), { debitInventory: false, reason: "paid" });
+  assert.deepEqual(releaseDoesNotDebitInventory("paid_hold"), { debitInventory: false, reason: "paid_hold" });
   assert.equal(paymentAfterReservationExpiry({
     reservationExpired: true,
     webhookConfirmed: true,
     orderStatus: "paid",
   }).confirm, false);
+});
+
+test("pedido pago continua reservado depois de 1 hora até a baixa, sem descontar duas vezes", () => {
+  const expiresAt = reservationExpiresAt(created);
+  const afterHour = new Date(expiresAt.getTime() + 60_000);
+  const unpaid = { quantity: 4, settledQuantity: 0, heldUntilDebit: false, expiresAt, releasedAt: null as Date | null, releaseReason: null as string | null };
+  assert.equal(pageStockTotals(10, [unpaid], afterHour).available, 10);
+
+  const paid = markHoldUntilDebit({ ...unpaid, releasedAt: afterHour, releaseReason: "expired" });
+  assert.equal(paid.heldUntilDebit, true);
+  assert.equal(paid.releasedAt, null);
+  const beforeDebit = pageStockTotals(10, [paid], afterHour);
+  assert.deepEqual(beforeDebit, { available: 6, reserved: 4 });
+
+  const partial = applyInventoryDebitToHold(paid, 1, afterHour);
+  const afterPartial = pageStockTotals(9, [partial], afterHour);
+  assert.equal(afterPartial.reserved, 3);
+  assert.equal(afterPartial.available, beforeDebit.available);
+
+  const debited = applyInventoryDebitToHold(paid, 4, afterHour);
+  assert.equal(debited.releaseReason, "debited");
+  const afterDebit = pageStockTotals(6, [debited], afterHour);
+  assert.deepEqual(afterDebit, { available: 6, reserved: 0 });
+  assert.equal(afterDebit.available, beforeDebit.available);
+  assert.deepEqual(releaseDoesNotDebitInventory("debited"), { debitInventory: false, reason: "debited" });
+
+  const restored = applyInventoryRestoreToHold(debited, 4);
+  assert.equal(pageStockTotals(10, [restored], afterHour).available, 6);
+
+  const cancelled = { ...paid, releasedAt: afterHour, releaseReason: "cancelled", heldUntilDebit: false };
+  assert.equal(pageStockTotals(10, [cancelled], afterHour).available, 10);
+
+  const oldPaidOrders: typeof unpaid[] = [];
+  assert.deepEqual(oldPaidOrders.map((row) => markHoldUntilDebit(row)), []);
 });
 
 test("chave desligada não reserva e não muda o preço", () => {

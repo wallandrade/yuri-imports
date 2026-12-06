@@ -1,8 +1,8 @@
-import { datetime, index, int, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, datetime, index, int, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 /**
  * Reserva da vitrine. Não baixa Motoboy, Minas nem Santa Catarina.
- * Expira por `expires_at` na consulta. `released_at` marca pago, cancelado ou limpeza.
+ * Sem pagamento, vence em `expires_at`. Pago fica em `held_until_debit` até a baixa ou o cancelamento.
  */
 export const productStockReservationsTable = mysqlTable(
   "product_stock_reservations",
@@ -11,6 +11,10 @@ export const productStockReservationsTable = mysqlTable(
     orderId: varchar("order_id", { length: 255 }).notNull(),
     productId: varchar("product_id", { length: 255 }).notNull(),
     quantity: int("quantity").notNull(),
+    /** Quanto dessa reserva a baixa do depósito já cobriu. Não é uma segunda baixa. */
+    settledQuantity: int("settled_quantity").notNull().default(0),
+    /** Pago: continua contando mesmo depois de 1 hora, até a baixa ou o cancelamento. */
+    heldUntilDebit: boolean("held_until_debit").notNull().default(false),
     expiresAt: datetime("expires_at", { mode: "date" }).notNull(),
     releasedAt: datetime("released_at", { mode: "date" }),
     releaseReason: varchar("release_reason", { length: 32 }),
