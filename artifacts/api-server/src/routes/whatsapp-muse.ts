@@ -11,6 +11,8 @@
 // "x-muse-read-token" ou "Authorization: Bearer <token>". NÃO aceita token na query
 // (query vaza em log). Sem o token, ou com o token errado, é 401 — e o token nunca
 // entra no log nem na resposta. Sem a env var configurada, tudo é 503 (falha fechada).
+// A trava vale só em /whatsapp/muse. Sem esse prefixo ela barrava o resto da API,
+// inclusive a pré-confirmação do PIX.
 
 import { Router, type IRouter, type Request, type Response } from "express";
 import { supportTokensMatch } from "../lib/whatsapp-support";
@@ -63,7 +65,7 @@ function safeLog(req: Request, extra: Record<string, unknown>): void {
   });
 }
 
-router.use((req, res, next) => {
+router.use("/whatsapp/muse", (req, res, next) => {
   const expected = museReadToken();
   if (!expected) {
     res.status(503).json({ error: "MUSE_READ_NOT_CONFIGURED" });

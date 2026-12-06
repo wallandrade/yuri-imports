@@ -6,7 +6,10 @@
 // Não toca em rede, banco ou env vars: o acesso à Z-API é injetado (fake zapiGet).
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
 import {
   listMuseChats,
   listMuseMessages,
@@ -19,6 +22,12 @@ import {
 } from "./whatsapp-muse-read";
 
 const FAKE_SECRET = "segredo-falso-de-teste-1234567890";
+
+test("a trava do Muse não cobre o resto da API", () => {
+  const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../routes/whatsapp-muse.ts"), "utf8");
+  assert.match(source, /router\.use\("\/whatsapp\/muse",/);
+  assert.equal(source.includes("router.use((req, res, next)"), false);
+});
 
 function fakeZapiGet(payload: unknown, failWith?: Error): MuseZapiGet {
   return async (suffix: string) => {
