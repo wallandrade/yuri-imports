@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-06 | Troca de pool sem estoque no destino devolve a baixa antiga | Motoboy já baixado que não cabe em Minas volta ao Motoboy baixado. A reserva da página continua liquidada. O retry não credita de novo | A senha de baixa e a primeira baixa com CAS iguais |
 | 2026-12-06 | Teto da reserva não paga usa o estoque livre | Livre = físico menos o pago sem baixa. O teto é a metade, para baixo. Livre 1 não reserva. A promo usa essa mesma conta. A baixa (CAS, depósito e settle) corre numa transação só | PIX antigo, compra de esgotado, senha de baixa e a troca de pool iguais |
 | 2026-12-06 | Reserva da página usa o IP do visitante e não trava pedido pago | O teto de 3 por IP exige o segredo da Vercel. Sem ele, não reserva. Pedido pago ainda sem baixa não entra no teto. A baixa no saldo órfão do mesmo produto solta a reserva daquele id | `req.ip` não é a chave. Id órfão de outro produto não solta a linha. A troca de pool igual |
 | 2026-12-06 | Duas linhas do mesmo produto dividem o disponível da página | A segunda linha usa o que a primeira já consumiu no preço. A edição não recoloca a fatia regular no promocional | A reserva continua podendo ser menor que o preço. A troca de pool do card igual |

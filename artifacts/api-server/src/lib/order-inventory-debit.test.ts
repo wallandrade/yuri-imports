@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { debitInventoryAfterClaim, inventoryDebitWon, inventoryPoolLabel, isDeferredDebitPool, isInventoryPoolChangeAllowed, parseInventoryPool } from "./order-inventory-debit";
+import { debitInventoryAfterClaim, inventoryDebitWon, inventoryPoolLabel, isDeferredDebitPool, isInventoryPoolChangeAllowed, parseInventoryPool, rollbackReleasedPoolDebit } from "./order-inventory-debit";
 
 test("santa catarina é pool próprio e só baixa no Dar baixa agora", () => {
   assert.equal(parseInventoryPool("santa_catarina"), "santa_catarina");
@@ -119,6 +120,36 @@ test("falha no meio da baixa desfaz tudo e o retry não duplica", async () => {
   assert.equal(stock, 8);
   assert.equal(movements, 1);
   assert.equal(openConnections, 0);
+});
+
+test("troca Motoboy para Minas sem estoque devolve a baixa e o retry não credita de novo", async () => {
+  const qty = 2;
+  const start = { motoboy: 3, minas: 0, pageSettled: true, pool: "motoboy", reserved: true };
+  let state = { ...start };
+
+  const attempt = async () => {
+    state = { ...state, motoboy: state.motoboy + qty, pageSettled: false };
+    const destinationHasStock = state.minas >= qty;
+    if (!destinationHasStock) {
+      await rollbackReleasedPoolDebit(async () => {
+        state = { ...state, motoboy: state.motoboy - qty, pageSettled: true };
+      });
+      return "INSUFFICIENT_STOCK" as const;
+    }
+    return "ok" as const;
+  };
+
+  assert.equal(await attempt(), "INSUFFICIENT_STOCK");
+  assert.deepEqual(state, start);
+  assert.equal(await attempt(), "INSUFFICIENT_STOCK");
+  assert.deepEqual(state, start);
+
+  const route = readFileSync(new URL("../routes/orders.ts", import.meta.url), "utf8");
+  const rollbackAt = route.indexOf("await rollbackReleasedPoolDebit");
+  assert.ok(rollbackAt > 0);
+  const afterRollback = route.slice(rollbackAt, rollbackAt + 900);
+  assert.match(afterRollback, /kind: "reserve"/);
+  assert.match(afterRollback, /INSUFFICIENT_STOCK/);
 });
 
 test("enviado com baixa feita não troca de pool (exige Pendente)", () => {

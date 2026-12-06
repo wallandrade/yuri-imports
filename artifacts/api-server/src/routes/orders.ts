@@ -26,6 +26,7 @@ import { getReshipmentByOrderIds } from "../lib/reshipments";
 import {
   applyOrderInventoryDelta,
   debitOrderInventoryOnce,
+  rollbackReleasedPoolDebit,
   inventoryPoolLabel,
   isInventoryPoolChangeAllowed,
   parseInventoryPool,
@@ -4017,6 +4018,24 @@ router.patch("/admin/orders/:id/inventory-pool", requireAdminAuth, forbidSellerS
     } else if (reserveNow && resolvedItems.length > 0 && currentPool && currentPool !== nextPool) {
       const nextPick = await pickOrderInventoryDebit(nextPool, resolvedItems);
       if (!nextPick.ok) {
+        if (currentlyReserved) {
+          const sourcePool = currentPool;
+          await rollbackReleasedPoolDebit(async () => {
+            const rollbackPick = await pickOrderInventoryDebit(sourcePool, resolvedItems);
+            await applyOrderInventoryDelta({
+              pool: sourcePool,
+              items: rollbackPick.ok ? rollbackPick.items : resolvedItems.map((item) => ({
+                productId: item.productId,
+                productName: item.productName,
+                quantity: item.quantity,
+              })),
+              orderId: id,
+              orderNumber: order.orderNumber ?? null,
+              clientName: order.clientName || null,
+              kind: "reserve",
+            });
+          });
+        }
         res.status(400).json({
           error: "INSUFFICIENT_STOCK",
           message: `Estoque ${inventoryPoolLabel(nextPool)} insuficiente para dar baixa: ${nextPick.details}.`,

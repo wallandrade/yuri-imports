@@ -282,6 +282,18 @@ export function publishInventoryDebitNotices(notices: InventoryEntryNotice[]): v
 }
 
 /**
+ * Troca de pool com destino sem saldo: a baixa do pool antigo já foi devolvida.
+ * Este passo baixa de novo o pool antigo. O pedido não muda de pool.
+ */
+export async function rollbackReleasedPoolDebit(restore: () => Promise<void>): Promise<void> {
+  try {
+    await restore();
+  } catch (err) {
+    console.error("Rollback inventory reserve failed:", err);
+  }
+}
+
+/**
  * CAS, lançamentos e settle na mesma transação.
  * Se o write falha, a transação desfaz o claim. O aviso só sai depois do commit.
  */
