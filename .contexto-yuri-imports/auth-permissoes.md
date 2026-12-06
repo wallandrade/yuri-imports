@@ -8,7 +8,7 @@ RBAC/admin e auth de cliente **como implementados**. Precedência: código > mem
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
-| 2026-12-06 | Login do admin usa o mesmo `/api` do painel | `POST /api/admin/login` não segue mais `VITE_API_URL`. O verify só volta ao login no 401. Falha de rede ou 403 mostra a mensagem e mantém o token. O papel vendedora continua no verify | Sessão de 12 h, cookie, Bearer e senha PBKDF2 iguais |
+| 2026-12-06 | Login do admin usa o mesmo `/api` do painel | `POST /api/admin/login` não segue mais `VITE_API_URL`. O verify só volta ao login no 401. Falha de rede ou 403 mostra a mensagem e mantém o token. O papel vendedora continua no verify. As chamadas do painel mandam cookie e Bearer. Um 401 só desloga se o verify também recusar | Sessão de 12 h, cookie, Bearer e senha PBKDF2 iguais |
 | 2026-11-28 | Comprovante da pré-confirmação abre para qualquer login do admin | `GET .../payment-preconfirm/proof` não olha papel nem quem enviou. Sem sessão, 401 | Aprovar e recusar continuam só com o admin principal. O card da fila continua só para ele |
 | 2026-11-28 | Widgets da vitrine respeitam a senha do site | `useStorefrontWidgetsAllowed` fica falso na tela “Acesso Restrito” e enquanto `site` ainda é desconhecido. Rota isenta e `ka_site_unlocked` continuam liberando na hora | Não é login de admin nem de cliente. `PaymentPasswordGate` segue separado |
 | 2026-11-27 | Card Pré-confirmados só com admin principal | O painel não monta o card para a vendedora. A fila continua em `requirePrimaryAdmin` | Sessão, papel e o bloqueio 403 das rotas de preço, estoque e envio iguais |
@@ -49,6 +49,7 @@ RBAC/admin e auth de cliente **como implementados**. Precedência: código > mem
 - Rotas: `artifacts/api-server/src/routes/admin-auth.ts`.
 - Login `/api/admin/login` na mesma origem do painel (`BASE/api`, sem `VITE_API_URL`). Verify `/api/admin/verify`.
 - O painel só manda de volta para `/admin/login` quando o verify responde 401. Rede fora ou outro status mostra o erro e deixa o token no `sessionStorage`. A ida de `/admin` para `/admin/vendas/pedidos` cancela o verify anterior para ele não apagar a sessão.
+- `adminFetch` manda o cookie (`credentials: include`) junto com o Bearer. Se uma lista responder 401 e o verify ainda aceitar a sessão, o painel não desloga.
 - Sessão persistida em `admin_sessions`; token no JSON + cookie httpOnly `admin_session`.
 - Seed se `admin_users` vazio: `ADMIN_USERNAME`/`ADMIN_PASSWORD` (primário) e `ADMIN_USERNAME_2`/`ADMIN_PASSWORD_2` (secundário). O seed grava PBKDF2.
 - Hash de senha admin: PBKDF2 nas senhas novas. SHA-256 + salt ainda valida o que já está no banco. Comparação em tempo constante. `?token=` só com `ADMIN_ALLOW_QUERY_TOKEN=true`.
