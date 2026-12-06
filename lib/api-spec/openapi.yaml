@@ -255,7 +255,16 @@ components:
           description: Interruptor do admin. Ligado, a loja pode mostrar a quantidade.
         stockQty:
           type: integer
-          description: Soma Motoboy + Minas. Só vem no GET público quando showStockQuantity está ligado.
+          description: Soma Motoboy + Minas + Santa Catarina. Só vem no GET público quando showStockQuantity está ligado.
+        showPageStock:
+          type: boolean
+          description: Interruptor Mostrar estoque na página. Ligado, a página mostra disponíveis e reservadas.
+        pageStockAvailable:
+          type: integer
+          description: Estoque Motoboy + Minas + Santa Catarina menos reservas ativas. Só vem com showPageStock ligado. Mínimo 0.
+        pageStockReserved:
+          type: integer
+          description: Quantidade em reservas ativas de 1 hora. Só o total, sem dados de cliente.
       required:
         - id
         - name

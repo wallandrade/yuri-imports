@@ -14,6 +14,7 @@ import {
 } from "../gateway";
 import { ensureOrderCommission } from "../lib/affiliates";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
+import { releasePageStockReservations } from "../lib/page-stock";
 import { sendOutboundWebhook } from "../lib/outbound-webhook";
 import { queueReportanaOrderSync } from "../lib/reportana";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
@@ -195,6 +196,9 @@ router.get("/pix/status/:transactionId", async (req, res) => {
             await ensureOrderCommission(row.id);
             await consumePromoStockForPaidOrder(row.id);
             if (isStandardShipping(row.shippingType)) void allocateShippingSlot(row.id);
+          }
+          if (nextOrderStatus === "cancelled") {
+            await releasePageStockReservations(row.id, "cancelled");
           }
           queueReportanaOrderSync(row.id);
         }

@@ -41,6 +41,27 @@ test("sem promoção fora da faixa volta para a tabela", () => {
   }, 4), 100);
 });
 
+test("estoque da página zerado tira a promoção e a chave desligada não mexe", () => {
+  assert.equal(catalogUnitPrice({
+    price: 100,
+    promoPrice: 80,
+    showPageStock: true,
+    pageStockAvailable: 0,
+  }, 1), 100);
+  assert.equal(catalogUnitPrice({
+    price: 100,
+    promoPrice: 80,
+    showPageStock: true,
+    pageStockAvailable: 2,
+  }, 1), 80);
+  assert.equal(catalogUnitPrice({
+    price: 100,
+    promoPrice: 80,
+    showPageStock: false,
+    pageStockAvailable: 0,
+  }, 1), 80);
+});
+
 test("promoção vencida ou sem estoque não entra no unitário", () => {
   const past = "2000-01-01T00:00:00.000Z";
   assert.equal(catalogUnitPrice({ price: 100, promoPrice: 80, promoEndsAt: past }, 1, new Date("2026-10-25T12:00:00Z")), 100);

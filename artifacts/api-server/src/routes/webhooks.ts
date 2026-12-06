@@ -26,6 +26,7 @@ import {
 import { incrementCouponUse } from "./coupons";
 import { ensureOrderCommission } from "../lib/affiliates";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
+import { releasePageStockReservations } from "../lib/page-stock";
 import { sendOutboundWebhook } from "../lib/outbound-webhook";
 import { queueReportanaOrderSync } from "../lib/reportana";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
@@ -134,6 +135,9 @@ async function handleCallback(body: GatewayCallback) {
             if (confirmed && newStatus === "paid") {
               await ensureOrderCommission(row.id);
               await consumePromoStockForPaidOrder(row.id);
+            }
+            if (!confirmed && newStatus === "cancelled") {
+              await releasePageStockReservations(row.id, "cancelled");
             }
 
             broadcastNotification({
@@ -479,6 +483,9 @@ router.post("/webhook", async (req, res) => {
             if (isConfirmed && newStatus === "paid") {
               await ensureOrderCommission(rawOrderId);
               await consumePromoStockForPaidOrder(rawOrderId);
+            }
+            if (!isConfirmed && newStatus === "cancelled") {
+              await releasePageStockReservations(rawOrderId, "cancelled");
             }
             broadcastNotification({ type: isConfirmed ? "order_paid" : "order_status_updated", data: { id: rawOrderId, status: newStatus } });
             if (isConfirmed && newStatus === "paid") {

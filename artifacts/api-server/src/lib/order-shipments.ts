@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { db, ordersTable, orderShipmentsTable, type Order, type OrderShipment } from "@workspace/db";
 import {
   isDeliveredStatus,
@@ -9,13 +9,18 @@ import {
 import { isSuperfreteDelivered, packageHasSuperfreteBinding } from "./superfrete-status";
 import {
   applyOrderInventoryDelta,
+  debitInventoryAfterClaim,
   inventoryPoolLabel,
   parseInventoryPool,
   pickOrderInventoryDebit,
+  publishInventoryDebitNotices,
   resolveOrderInventoryItems,
   type InventoryPoolKind,
 } from "./order-inventory-debit";
 import { inventoryOrderLabel } from "./inventory-movement-reason";
+import { mysqlAffectedRows } from "./mysql-affected-rows";
+import { inventoryDebitWon } from "./order-inventory-debit";
+import type { InventoryEntryNotice, InventoryWriter } from "./reshipments";
 import {
   alignShipmentItemsToOrderProducts,
   isPackageExcludedFromShippingCopyList,
@@ -580,24 +585,44 @@ export async function ensurePackageInventoryDebited(
     return { ok: false, alreadyReserved: false, reserved: false, pool, details };
   }
 
+  let picked: Array<{ productId: string; productName: string; quantity: number; sourceProductId?: string }> = [];
   if (resolved.length > 0) {
     const pick = await pickOrderInventoryDebit(pool, resolved);
     if (!pick.ok) {
       return { ok: false, alreadyReserved: false, reserved: false, pool, details: pick.details };
     }
-    await applyOrderInventoryDelta({
-      pool,
-      items: pick.items,
-      orderId: order.id,
-      orderNumber: order.orderNumber ?? null,
-      clientName: order.clientName || null,
-      kind: "reserve",
-      reasonOverride: opts?.reason || `Saída ${inventoryPoolLabel(pool)} pedido ${inventoryOrderLabel(order)}`,
-      referenceId: packageInventoryReferenceId(pkg.id),
-    });
+    picked = pick.items;
   }
 
-  await updateOrderShipment(pkg.id, { inventoryReserved: true, inventoryPool: pool });
+  const outcome = await debitInventoryAfterClaim<InventoryWriter, InventoryEntryNotice>({
+    transaction: (fn) => db.transaction(async (tx) => fn(tx as unknown as InventoryWriter)),
+    claim: async (tx) => {
+      const claimed = await tx
+        .update(orderShipmentsTable)
+        .set({ inventoryReserved: true, inventoryPool: pool })
+        .where(and(
+          eq(orderShipmentsTable.id, pkg.id),
+          eq(orderShipmentsTable.inventoryReserved, false),
+        ));
+      return inventoryDebitWon(mysqlAffectedRows(claimed));
+    },
+    write: async (tx) => {
+      if (picked.length === 0) return [];
+      return applyOrderInventoryDelta({
+        pool,
+        items: picked,
+        orderId: order.id,
+        orderNumber: order.orderNumber ?? null,
+        clientName: order.clientName || null,
+        kind: "reserve",
+        reasonOverride: opts?.reason || `Saída ${inventoryPoolLabel(pool)} pedido ${inventoryOrderLabel(order)}`,
+        referenceId: packageInventoryReferenceId(pkg.id),
+        exec: tx,
+      });
+    },
+  });
+  if (!outcome.won) return { ok: true, alreadyReserved: true, reserved: true, pool };
+  publishInventoryDebitNotices(outcome.notices);
   return { ok: true, alreadyReserved: false, reserved: true, pool };
 }
 

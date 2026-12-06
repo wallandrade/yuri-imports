@@ -139,8 +139,19 @@ function hasEnoughStock(items: ReshipmentProduct[], stockByProduct: Map<string, 
   return items.every((item) => (stockByProduct.get(item.id) || 0) >= item.quantity);
 }
 
-async function changeBalance(productId: string, delta: number): Promise<void> {
-  const currentRows = await db
+export type InventoryWriter = Pick<typeof db, "select" | "insert" | "update">;
+
+export type InventoryEntryNotice = {
+  pool: "motoboy" | "minas" | "santa_catarina";
+  productId: string;
+  movementId: string;
+  quantityDelta: number;
+  reason: string | null;
+  referenceId: string | null;
+};
+
+async function changeBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+  const currentRows = await exec
     .select({ quantity: inventoryBalancesTable.quantity })
     .from(inventoryBalancesTable)
     .where(eq(inventoryBalancesTable.productId, productId))
@@ -150,7 +161,7 @@ async function changeBalance(productId: string, delta: number): Promise<void> {
   const next = Math.max(0, current + delta);
 
   if (!currentRows[0]) {
-    await db.insert(inventoryBalancesTable).values({
+    await exec.insert(inventoryBalancesTable).values({
       productId,
       quantity: next,
       updatedAt: new Date(),
@@ -158,7 +169,7 @@ async function changeBalance(productId: string, delta: number): Promise<void> {
     return;
   }
 
-  await db
+  await exec
     .update(inventoryBalancesTable)
     .set({ quantity: next, updatedAt: new Date() })
     .where(eq(inventoryBalancesTable.productId, productId));
@@ -933,14 +944,14 @@ export async function registerInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
-}): Promise<void> {
+}, exec: InventoryWriter = db): Promise<null> {
   if (params.affectBalance !== false) {
-    await changeBalance(params.productId, params.quantity);
+    await changeBalance(params.productId, params.quantity, exec);
   }
 
   const isExit = Number(params.quantity) < 0;
 
-  await db.insert(inventoryMovementsTable).values({
+  await exec.insert(inventoryMovementsTable).values({
     id: crypto.randomBytes(8).toString("hex"),
     productId: params.productId,
     type: isExit ? "exit" : "entry",
@@ -953,10 +964,11 @@ export async function registerInventoryEntry(params: {
     referenceId: params.referenceId || null,
     createdAt: new Date(),
   });
+  return null;
 }
 
-async function changeMotoboyBalance(productId: string, delta: number): Promise<void> {
-  const currentRows = await db
+async function changeMotoboyBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+  const currentRows = await exec
     .select({ quantity: inventoryMotoboyBalancesTable.quantity })
     .from(inventoryMotoboyBalancesTable)
     .where(eq(inventoryMotoboyBalancesTable.productId, productId))
@@ -966,7 +978,7 @@ async function changeMotoboyBalance(productId: string, delta: number): Promise<v
   const next = Math.max(0, current + delta);
 
   if (!currentRows[0]) {
-    await db.insert(inventoryMotoboyBalancesTable).values({
+    await exec.insert(inventoryMotoboyBalancesTable).values({
       productId,
       quantity: next,
       updatedAt: new Date(),
@@ -974,7 +986,7 @@ async function changeMotoboyBalance(productId: string, delta: number): Promise<v
     return;
   }
 
-  await db
+  await exec
     .update(inventoryMotoboyBalancesTable)
     .set({ quantity: next, updatedAt: new Date() })
     .where(eq(inventoryMotoboyBalancesTable.productId, productId));
@@ -1000,16 +1012,16 @@ export async function registerMotoboyInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
-}): Promise<void> {
+}, exec: InventoryWriter = db, deferNotify = false): Promise<InventoryEntryNotice | null> {
   if (params.affectBalance !== false) {
-    await changeMotoboyBalance(params.productId, params.quantity);
+    await changeMotoboyBalance(params.productId, params.quantity, exec);
   }
 
   const isExit = Number(params.quantity) < 0;
   const movementId = crypto.randomBytes(8).toString("hex");
   const reason = params.reason || (isExit ? "Saida manual estoque Motoboy" : "Entrada manual estoque Motoboy");
 
-  await db.insert(inventoryMotoboyMovementsTable).values({
+  await exec.insert(inventoryMotoboyMovementsTable).values({
     id: movementId,
     productId: params.productId,
     type: isExit ? "exit" : "entry",
@@ -1023,16 +1035,17 @@ export async function registerMotoboyInventoryEntry(params: {
     createdAt: new Date(),
   });
 
-  if (params.affectBalance !== false) {
-    scheduleInventoryChangedNotify({
-      pool: "motoboy",
-      productId: params.productId,
-      movementId,
-      quantityDelta: params.quantity,
-      reason,
-      referenceId: params.referenceId || null,
-    });
-  }
+  if (params.affectBalance === false) return null;
+  const notice: InventoryEntryNotice = {
+    pool: "motoboy",
+    productId: params.productId,
+    movementId,
+    quantityDelta: params.quantity,
+    reason,
+    referenceId: params.referenceId || null,
+  };
+  if (!deferNotify) scheduleInventoryChangedNotify(notice);
+  return deferNotify ? notice : null;
 }
 
 type InventoryMovementOverview = {
@@ -1169,8 +1182,8 @@ export async function getMotoboyInventoryOverview(dates?: InventoryOverviewDates
   };
 }
 
-async function changeMinasBalance(productId: string, delta: number): Promise<void> {
-  const currentRows = await db
+async function changeMinasBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+  const currentRows = await exec
     .select({ quantity: inventoryMinasBalancesTable.quantity })
     .from(inventoryMinasBalancesTable)
     .where(eq(inventoryMinasBalancesTable.productId, productId))
@@ -1180,7 +1193,7 @@ async function changeMinasBalance(productId: string, delta: number): Promise<voi
   const next = Math.max(0, current + delta);
 
   if (!currentRows[0]) {
-    await db.insert(inventoryMinasBalancesTable).values({
+    await exec.insert(inventoryMinasBalancesTable).values({
       productId,
       quantity: next,
       updatedAt: new Date(),
@@ -1188,7 +1201,7 @@ async function changeMinasBalance(productId: string, delta: number): Promise<voi
     return;
   }
 
-  await db
+  await exec
     .update(inventoryMinasBalancesTable)
     .set({ quantity: next, updatedAt: new Date() })
     .where(eq(inventoryMinasBalancesTable.productId, productId));
@@ -1214,16 +1227,16 @@ export async function registerMinasInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
-}): Promise<void> {
+}, exec: InventoryWriter = db, deferNotify = false): Promise<InventoryEntryNotice | null> {
   if (params.affectBalance !== false) {
-    await changeMinasBalance(params.productId, params.quantity);
+    await changeMinasBalance(params.productId, params.quantity, exec);
   }
 
   const isExit = Number(params.quantity) < 0;
   const movementId = crypto.randomBytes(8).toString("hex");
   const reason = params.reason || (isExit ? "Saida manual estoque Minas" : "Entrada manual estoque Minas");
 
-  await db.insert(inventoryMinasMovementsTable).values({
+  await exec.insert(inventoryMinasMovementsTable).values({
     id: movementId,
     productId: params.productId,
     type: isExit ? "exit" : "entry",
@@ -1237,16 +1250,17 @@ export async function registerMinasInventoryEntry(params: {
     createdAt: new Date(),
   });
 
-  if (params.affectBalance !== false) {
-    scheduleInventoryChangedNotify({
-      pool: "minas",
-      productId: params.productId,
-      movementId,
-      quantityDelta: params.quantity,
-      reason,
-      referenceId: params.referenceId || null,
-    });
-  }
+  if (params.affectBalance === false) return null;
+  const notice: InventoryEntryNotice = {
+    pool: "minas",
+    productId: params.productId,
+    movementId,
+    quantityDelta: params.quantity,
+    reason,
+    referenceId: params.referenceId || null,
+  };
+  if (!deferNotify) scheduleInventoryChangedNotify(notice);
+  return deferNotify ? notice : null;
 }
 
 export async function getMinasInventoryOverview(dates?: InventoryOverviewDates): Promise<{
@@ -1287,8 +1301,8 @@ export async function getMinasInventoryOverview(dates?: InventoryOverviewDates):
   };
 }
 
-async function changeSantaCatarinaBalance(productId: string, delta: number): Promise<void> {
-  const currentRows = await db
+async function changeSantaCatarinaBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+  const currentRows = await exec
     .select({ quantity: inventorySantaCatarinaBalancesTable.quantity })
     .from(inventorySantaCatarinaBalancesTable)
     .where(eq(inventorySantaCatarinaBalancesTable.productId, productId))
@@ -1298,7 +1312,7 @@ async function changeSantaCatarinaBalance(productId: string, delta: number): Pro
   const next = Math.max(0, current + delta);
 
   if (!currentRows[0]) {
-    await db.insert(inventorySantaCatarinaBalancesTable).values({
+    await exec.insert(inventorySantaCatarinaBalancesTable).values({
       productId,
       quantity: next,
       updatedAt: new Date(),
@@ -1306,7 +1320,7 @@ async function changeSantaCatarinaBalance(productId: string, delta: number): Pro
     return;
   }
 
-  await db
+  await exec
     .update(inventorySantaCatarinaBalancesTable)
     .set({ quantity: next, updatedAt: new Date() })
     .where(eq(inventorySantaCatarinaBalancesTable.productId, productId));
@@ -1332,16 +1346,16 @@ export async function registerSantaCatarinaInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
-}): Promise<void> {
+}, exec: InventoryWriter = db, deferNotify = false): Promise<InventoryEntryNotice | null> {
   if (params.affectBalance !== false) {
-    await changeSantaCatarinaBalance(params.productId, params.quantity);
+    await changeSantaCatarinaBalance(params.productId, params.quantity, exec);
   }
 
   const isExit = Number(params.quantity) < 0;
   const movementId = crypto.randomBytes(8).toString("hex");
   const reason = params.reason || (isExit ? "Saida manual estoque Santa Catarina" : "Entrada manual estoque Santa Catarina");
 
-  await db.insert(inventorySantaCatarinaMovementsTable).values({
+  await exec.insert(inventorySantaCatarinaMovementsTable).values({
     id: movementId,
     productId: params.productId,
     type: isExit ? "exit" : "entry",
@@ -1355,16 +1369,17 @@ export async function registerSantaCatarinaInventoryEntry(params: {
     createdAt: new Date(),
   });
 
-  if (params.affectBalance !== false) {
-    scheduleInventoryChangedNotify({
-      pool: "santa_catarina",
-      productId: params.productId,
-      movementId,
-      quantityDelta: params.quantity,
-      reason,
-      referenceId: params.referenceId || null,
-    });
-  }
+  if (params.affectBalance === false) return null;
+  const notice: InventoryEntryNotice = {
+    pool: "santa_catarina",
+    productId: params.productId,
+    movementId,
+    quantityDelta: params.quantity,
+    reason,
+    referenceId: params.referenceId || null,
+  };
+  if (!deferNotify) scheduleInventoryChangedNotify(notice);
+  return deferNotify ? notice : null;
 }
 
 export async function getSantaCatarinaInventoryOverview(dates?: InventoryOverviewDates): Promise<{

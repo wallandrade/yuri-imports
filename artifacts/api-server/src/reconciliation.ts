@@ -13,6 +13,7 @@
 import { db, ordersTable, customChargesTable } from "@workspace/db";
 import { eq, or, lt, and } from "drizzle-orm";
 import { broadcastNotification } from "./routes/notifications";
+import { releasePageStockReservations } from "./lib/page-stock";
 
 const INTERVAL_MS      = 60 * 60 * 1000; // 1 hour
 const EXPIRY_THRESHOLD = 24 * 60 * 60 * 1000; // 24 hours
@@ -38,6 +39,7 @@ async function expireStaleOrders(): Promise<void> {
         .update(ordersTable)
         .set({ status: "cancelled", updatedAt: new Date() })
         .where(eq(ordersTable.id, row.id));
+      await releasePageStockReservations(row.id, "cancelled");
 
       broadcastNotification({
         type: "order_expired",

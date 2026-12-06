@@ -12,6 +12,7 @@ export * from "./admin-audit-log";
 export * from "./order-payment-preconfirms";
 export * from "./coupons";
 export * from "./products";
+export * from "./product-stock-reservations";
 export * from "./settings";
 export * from "./sellers";
 export * from "./shipping-options";

@@ -1,6 +1,6 @@
 # Segurança e performance — Yuri Import
 
-> **Última atualização:** 2026-12-04
+> **Última atualização:** 2026-12-06
 
 Controles de segurança/performance **no código** (`artifacts/api-server/src/app.ts` e afins).
 
@@ -8,6 +8,9 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-06 | Reserva da página não usa o IP do ingress | O teto de 3 por IP usa o visitante provado por `x-storefront-proxy-secret`. Sem essa prova, não reserva. Pedido pago ainda sem baixa não entra nesse teto | O limite de POST continua. A senha de baixa igual |
+| 2026-12-06 | `POST /api/orders` não sai do limite por Origin | Origin permitida, ausente ou forjada entra no mesmo balde (40 / 10 min) e exige `x-checkout-token`. O checkout da loja já manda esse header. Sessão conferida continua fora | Webhook, PIX callback e Z-API continuam fora. A senha de baixa igual |
+| 2026-12-06 | Estoque da página pública só devolve totais | `GET /api/products/:id/page-stock` manda `available` e `reserved`. Sem nome, pedido ou documento. `Cache-Control: no-store`. A loja trancada continua 401 | Senha de baixa, PIX e CORS iguais |
 | 2026-12-04 | Consulta de CEP do motoboy não acumula no mapa | `sharedFetches` sai quando o fetch termina, no busy e no aborto. Cache de rota e de geo-distance para em 5.000. HTTP 403 da rota cai na faixa de CEP por 60 s | PIX, senha de baixa e CORS iguais |
 | 2026-12-04 | Pico de CEP do motoboy não derruba a cotação | Até 500 fetches de AwesomeAPI/BrasilAPI, com dedupe pela URL. O teto de 5 continua só no ViaCEP e no Nominatim. Timeout da origem fica 60 s no cache dela, sem null longo e sem entrar no cache do cliente | PIX, senha de baixa e CORS iguais |
 | 2026-12-04 | Lookup de motoboy tem teto por IP e por consulta externa | 40 leituras por IP a cada 10 min, 429 em português, sem token de checkout. 5 geocodificações ao mesmo tempo. Fila do Nominatim com 5 esperando ou 3 s. Cache de 5.000 e “sem resultado” por 1 h. CEP dentro do texto do log sai mascarado | PIX, senha de baixa e CORS iguais |
@@ -73,7 +76,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 - Recuperação de senha: `POST /api/auth/forgot-password` e `POST /api/auth/reset-password` ficam fora do checkout token. O pedido tem limite próprio em memória (3/hora por e-mail, 8/hora por IP), num `Map` do processo. O IP é `X-Real-IP`, senão o primeiro de `X-Forwarded-For`, senão `req.ip`. `req.ip` com `trust proxy` 1, atrás da borda da Railway, era o IP do proxy (18.231 / 54.20 / 54.232) e misturava todos os clientes. O log do limite diz se estourou e-mail ou IP, com o e-mail mascarado. A resposta diz o resultado: enviado, e-mail sem conta, limite, e-mail inválido ou falha. Sucesso só com `messageId` do Brevo. O token cru não entra no banco nem no log.
 - Atendimento WhatsApp: `POST /api/whatsapp/support/inbound` fica fora do checkout token. Exige o token do atendimento (mínimo 8 caracteres) na query ou no header `x-whatsapp-support-token`. 20 mensagens a cada 10 minutos por telefone. `POST /api/whatsapp/groups/inbound` usa o mesmo token e também fica fora do checkout token. A moderação nasce desligada.
 - `GET /api/security/checkout-token` → HMAC. O segredo vem só de `CHECKOUT_TOKEN_SECRET`, com pelo menos 32 caracteres. Sem isso, a emissão e o write que exige token respondem 503. Não há segredo embutido.
-- Writes exigem `x-checkout-token`, com duas exceções: Bearer de sessão de cliente ou de admin conferida no banco; `POST /api/orders` com origem oficial vazia ou permitida. Header `Authorization` inválido não entra na exceção e segue para o token e para o limite.
+- Writes exigem `x-checkout-token`. A exceção é Bearer de sessão de cliente ou de admin conferida no banco. `POST /api/orders` entra no token e no limite mesmo com Origin permitida, ausente ou forjada. Header `Authorization` inválido não entra na exceção e segue para o token e para o limite.
 - `ADMIN_ALLOW_QUERY_TOKEN` nasce desligado. Cookie e Bearer continuam. `true` religa `?token=` só na sessão admin.
 - Senha de admin nova: PBKDF2-SHA256, 120 mil iterações, comparação em tempo constante. Hash SHA-256 já gravado ainda autentica. Troca de senha e seed gravam PBKDF2. O login não reescreve o hash antigo.
 - Baixa Motoboy/Minas: se não houver hash em `site_settings`, só `INVENTORY_EXIT_PASSWORD` semeia. Variável vazia não grava senha. Hash já gravado permanece até alguém definir outra senha.

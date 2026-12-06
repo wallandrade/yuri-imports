@@ -19477,7 +19477,7 @@ function ProductsPanel({
   };
 
   const openCreate = () => {
-    setProductForm({ unit: "unidade", isActive: true, isSoldOut: false, isLaunch: false, showStockQuantity: false, sortOrder: 0, costPrice: 0, bulkDiscountEnabled: false, bulkDiscountTiers: [], variantGroups: [] } as any);
+    setProductForm({ unit: "unidade", isActive: true, isSoldOut: false, isLaunch: false, showStockQuantity: false, showPageStock: false, sortOrder: 0, costPrice: 0, bulkDiscountEnabled: false, bulkDiscountTiers: [], variantGroups: [] } as any);
     setNewCategoryInput("");
     setNewBrandInput("");
     setProductFormOpen(true);
@@ -19985,6 +19985,22 @@ function ProductsPanel({
                     )}
                   </div>
 
+                  <div className="sm:col-span-2 flex items-center justify-between gap-3 rounded-xl border border-border px-4 py-3">
+                    <div>
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Mostrar estoque na página</p>
+                      <p className="text-xs text-muted-foreground mt-1">Ligado, a página mostra quantos estão disponíveis e quantos estão reservados. Pedido ainda sem pagamento reserva a quantidade por 1 hora. Com disponível 0 a promoção sai e o pedido novo paga o preço regular. A compra continua.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setProductForm({ ...productFormRef.current, showPageStock: (productFormRef.current as { showPageStock?: boolean }).showPageStock !== true } as typeof productForm)}
+                      className="text-muted-foreground hover:text-primary transition-colors shrink-0"
+                    >
+                      {(productForm as { showPageStock?: boolean }).showPageStock === true
+                        ? <IconLucide name="ToggleRight" className="w-7 h-7 text-primary" />
+                        : <ToggleLeft className="w-7 h-7" />}
+                    </button>
+                  </div>
+
                   <div className="sm:col-span-2 rounded-2xl border border-border bg-muted/20 p-4 space-y-3">
                     <div>
                       <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block">Desconto Progressivo por Quantidade</label>
@@ -20399,6 +20415,7 @@ function ProductsPanel({
                       {p.isSoldOut && <span className="text-xs px-2 py-0.5 rounded-full bg-red-600 text-white">Esgotado</span>}
                       {p.isLaunch && <span className="text-xs px-2 py-0.5 rounded-full bg-blue-600 text-white">Lançamento</span>}
                       {(p as { showStockQuantity?: boolean }).showStockQuantity === true && <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">Estoque visível</span>}
+                      {(p as { showPageStock?: boolean }).showPageStock === true && <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Estoque na página</span>}
                     </div>
                     {p.description && <p className="text-xs text-muted-foreground truncate">{p.description}</p>}
                     <div className="flex items-center gap-3 mt-1">
