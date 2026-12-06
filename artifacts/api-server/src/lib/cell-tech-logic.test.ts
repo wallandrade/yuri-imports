@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
+import { GestaoClickError, gestaoDreQuery, loadCashMonthReports, loadGestaoDre, loadGestaoSituations, setGestaoRequestTimeout, type CellTechCredentials } from "./cell-tech-client";
 import {
   buildDailyReport,
   buildMonthlyReport,
@@ -11,10 +12,19 @@ import {
   buildCashCloseMessage,
   buildMonthCloseMessage,
   buildWeekCloseMessage,
+  CellTechDreIncompleteError,
+  cellTechAutomaticCloses,
+  deliverMonthClose,
+  dreMonthClose,
   isLastDayOfMonth,
   isSaturday,
+  monthCloseDue,
+  monthClosePeriodKey,
+  monthCloseShouldSend,
   monthCloseMoney,
   weekBounds,
+  weekCloseFromReports,
+  weekCloseMoney,
   buildCreatedMessage,
   buildDeadlineMissedMessage,
   buildFinishedMessage,
@@ -431,10 +441,25 @@ test("caixa fechado manda os quatro números do dia", () => {
   assert.equal(month.sales, 30000);
   assert.equal(month.cost, 12000);
   assert.equal(month.profit, 18000);
-  const monthMessage = buildMonthCloseMessage("2026-11-30", month, { sales: 20000, cost: 10000, profit: 10000 });
+  const monthMessage = buildMonthCloseMessage("2026-11", {
+    receita: 30000,
+    comissoes: -100,
+    custo: -12000,
+    despesas: -50,
+    taxas: -10,
+    lucro: 18000,
+  }, {
+    receita: 20000,
+    comissoes: null,
+    custo: null,
+    despesas: null,
+    taxas: null,
+    lucro: 10000,
+  });
   assert.match(monthMessage, /Mês fechado/);
   assert.match(monthMessage, /novembro de 2026/);
-  assert.match(monthMessage, /Venda bruta: R\$\s*30\.000,00/);
+  assert.match(monthMessage, /Receita bruta: R\$\s*30\.000,00/);
+  assert.match(monthMessage, /Comissões: R\$\s*100,00/);
   assert.match(monthMessage, /Custo: R\$\s*12\.000,00/);
   assert.match(monthMessage, /Lucro líquido: R\$\s*18\.000,00/);
   assert.match(monthMessage, /Fechamos R\$\s*8\.000,00 positivo em relação ao mês anterior/);
@@ -448,6 +473,8 @@ test("caixa fechado manda os quatro números do dia", () => {
   );
   assert.match(weekMessage, /Semana fechada/);
   assert.match(weekMessage, /02\/11\/2026 a 07\/11\/2026/);
+  assert.match(weekMessage, /Lucro bruto \(venda − custo\): R\$\s*6\.000,00/);
+  assert.doesNotMatch(weekMessage, /Lucro líquido/);
   assert.match(weekMessage, /Fechamos R\$\s*1\.500,00 negativo em relação à semana anterior/);
   const better = buildWeekCloseMessage(
     "2026-11-07",
@@ -858,4 +885,551 @@ test("Finalizado fecha mesmo com outras situações marcadas e não gera rajada"
     sinceByOs: new Map([[finalizado.id, "2026-08-01"], [aberta.id, "2026-11-01"]]),
     sentByOs: new Map(),
   }).map((item) => item.order.code), ["1502"]);
+});
+
+function dreLine(
+  id: string,
+  nome: string,
+  tipo: string,
+  pai: string,
+  nivel: number,
+  months: Record<string, number | string>,
+) {
+  return { id, nome, tipo, pai, nivel, movimentacoes: months };
+}
+
+/** Números reais de out/2026 e nov/2026, sem loja, token ou nome de cliente. */
+const DRE_OUT_NOV = {
+  code: 200,
+  status: "success",
+  data: {
+    totais: {
+      resultado: { "2026-10": 8889.17, "2026-11": 5253.87 },
+      resultado_linha: "Lucro/prejuízo",
+    },
+    itens: [
+      dreLine("203004", "Receita bruta", "+", "", 1, { "2026-10": 54823.29, "2026-11": "72765.57" }),
+      dreLine("9001", "Receitas de vendas", "+", "203004", 2, { "2026-10": 40000, "2026-11": 50000 }),
+      dreLine("203006", "Deduções", "-", "", 1, { "2026-10": -55, "2026-11": -2477 }),
+      dreLine("203008", "Comissões sobre vendas", "-", "203006", 2, { "2026-10": -55, "2026-11": -2477 }),
+      dreLine("203011", "Custos operacionais", "-", "", 1, { "2026-10": -39596.41, "2026-11": -55610.85 }),
+      dreLine("203012", "Custo dos produtos vendidos", "-", "203011", 2, { "2026-10": -39596.41, "2026-11": -55610.85 }),
+      dreLine("203013", "Despesas operacionais", "-", "", 1, { "2026-10": -5475, "2026-11": -8075 }),
+      dreLine("203014", "Despesas administrativas", "-", "203013", 2, { "2026-10": -5475, "2026-11": -8075 }),
+      dreLine("203022", "Despesas financeiras", "-", "", 1, { "2026-10": -807.71, "2026-11": -1348.85 }),
+      dreLine("203026", "Taxas/tarifas bancárias", "-", "203022", 2, { "2026-10": -807.71, "2026-11": -1348.85 }),
+      dreLine("203031", "Lucro/prejuízo", "=", "", 1, { "2026-10": 8889.17, "2026-11": 5253.87 }),
+    ],
+  },
+};
+
+const DRE_NULL = {
+  receita: null,
+  comissoes: null,
+  custo: null,
+  despesas: null,
+  taxas: null,
+  lucro: null,
+};
+
+test("o DRE gerencial fecha novembro e outubro com os mesmos números da tela", () => {
+  const nov = dreMonthClose(DRE_OUT_NOV, "2026-11");
+  const out = dreMonthClose(DRE_OUT_NOV, "2026-10");
+  assert.deepEqual(nov, {
+    receita: 72765.57,
+    comissoes: -2477,
+    custo: -55610.85,
+    despesas: -8075,
+    taxas: -1348.85,
+    lucro: 5253.87,
+  });
+  assert.deepEqual(out, {
+    receita: 54823.29,
+    comissoes: -55,
+    custo: -39596.41,
+    despesas: -5475,
+    taxas: -807.71,
+    lucro: 8889.17,
+  });
+  assert.equal(nov.lucro, 5253.87);
+  assert.equal(out.lucro, 8889.17);
+
+  const semTaxas = {
+    data: {
+      ...DRE_OUT_NOV.data,
+      itens: DRE_OUT_NOV.data.itens.filter((item) => item.nome !== "Taxas/tarifas bancárias"),
+    },
+  };
+  const faltou = dreMonthClose(semTaxas, "2026-11");
+  assert.equal(faltou.taxas, null);
+  assert.equal(faltou.receita, 72765.57);
+  assert.equal(faltou.lucro, 5253.87);
+
+  const peloNome = {
+    data: {
+      itens: [
+        dreLine("203004", "Outra linha", "+", "", 1, { "2026-11": 1 }),
+        dreLine("abc", "Receita Bruta", "+", "", 1, { "2026-11": 72765.57 }),
+        dreLine("zzz", "Comissões sobre vendas", "-", "pai", 2, { "2026-11": -2477 }),
+      ],
+    },
+  };
+  const nome = dreMonthClose(peloNome, "2026-11");
+  assert.equal(nome.receita, 72765.57);
+  assert.equal(nome.comissoes, -2477);
+
+  const peloId = dreMonthClose({
+    data: { itens: [dreLine("203012", "CMV", "-", "", 2, { "2026-11": -55610.85 })] },
+  }, "2026-11");
+  assert.equal(peloId.custo, -55610.85);
+
+  const nivel1 = dreMonthClose({
+    data: {
+      itens: [
+        dreLine("sub", "Despesas administrativas", "-", "203014", 2, { "2026-11": -100 }),
+        dreLine("203014", "Despesas administrativas", "-", "", 1, { "2026-11": -8075 }),
+      ],
+    },
+  }, "2026-11");
+  assert.equal(nivel1.despesas, -8075);
+
+  const paiMaior = dreMonthClose({
+    data: {
+      itens: [
+        dreLine("203013", "Despesas operacionais", "-", "", 1, { "2026-11": -9000 }),
+        dreLine("203014", "Despesas administrativas", "-", "203013", 2, { "2026-11": -8075 }),
+      ],
+    },
+  }, "2026-11");
+  assert.equal(paiMaior.despesas, -8075);
+
+  const soTotal = dreMonthClose({
+    data: { totais: { resultado: { "2026-10": 8889.17, "2026-11": 5253.87 } }, itens: [] },
+  }, "2026-11");
+  assert.equal(soTotal.lucro, 5253.87);
+  assert.equal(soTotal.receita, null);
+  const linhaGanha = dreMonthClose({
+    data: {
+      totais: { resultado: { "2026-11": 1 } },
+      itens: [dreLine("203031", "Lucro/prejuízo", "=", "", 1, { "2026-11": 5253.87 })],
+    },
+  }, "2026-11");
+  assert.equal(linhaGanha.lucro, 5253.87);
+
+  assert.deepEqual(dreMonthClose(null, "2026-11"), DRE_NULL);
+  assert.deepEqual(dreMonthClose({ data: { itens: "nao" } }, "2026-11"), { ...DRE_NULL, lucro: null });
+  assert.deepEqual(dreMonthClose({ data: { itens: [null, 4, { nome: "" }] } }, "2026-11"), DRE_NULL);
+  assert.equal(dreMonthClose(DRE_OUT_NOV, "mes").receita, null);
+
+  const brl = (digits: string) => `R$\u00a0${digits}`;
+  const message = buildMonthCloseMessage("2026-11", nov, out);
+  assert.equal(message, [
+    "📊 *Mês fechado*",
+    "📅 novembro de 2026",
+    "",
+    `Receita bruta: ${brl("72.765,57")}`,
+    `Comissões: ${brl("2.477,00")}`,
+    `Custo: ${brl("55.610,85")}`,
+    `Despesas: ${brl("8.075,00")}`,
+    `Taxas bancárias: ${brl("1.348,85")}`,
+    `Lucro líquido: ${brl("5.253,87")}`,
+    "",
+    `Fechamos ${brl("3.635,30")} negativo em relação ao mês anterior.`,
+  ].join("\n"));
+  const positive = buildMonthCloseMessage("2026-10", out, nov);
+  assert.match(positive, /Fechamos R\$\s*3\.635,30 positivo em relação ao mês anterior/);
+
+  const week = weekCloseMoney(
+    { totais: { valor_total: "1000.00", custo_total: "400.00" } },
+    null,
+    { totais: { valor_total: "200.00", custo: "50.00" } },
+  );
+  assert.equal(week.sales, 1200);
+  assert.equal(week.cost, 450);
+  assert.equal(week.profit, 750);
+  const withoutOs = weekCloseMoney(
+    { totais: { valor_total: "1000.00", custo_total: "400.00" } },
+    null,
+    null,
+  );
+  assert.equal(withoutOs.sales, 1000);
+  assert.equal(withoutOs.cost, 400);
+  assert.equal(withoutOs.profit, 600);
+  const osWithoutCost = weekCloseMoney(
+    { totais: { valor_total: "1000.00", custo_total: "400.00" } },
+    null,
+    { totais: { valor_total: "200.00", lucro_liquido: "150.00" } },
+  );
+  assert.equal(osWithoutCost.sales, 1200);
+  assert.equal(osWithoutCost.cost, 450);
+  assert.equal(osWithoutCost.profit, 750);
+  const once = weekCloseMoney(
+    { totais: { valor_total: "1000.00", custo_total: "400.00" } },
+    null,
+    {
+      totais: { valor_total: "200.00", custo_total: "50.00", lucro_liquido: "150.00" },
+      data: { totais: { valor_total: "200.00", custo_total: "50.00", lucro_liquido: "150.00" } },
+    },
+  );
+  assert.equal(once.sales, 1200);
+  assert.equal(once.cost, 450);
+  assert.equal(once.profit, 750);
+  assert.equal(once.profit, Math.round(((once.sales ?? 0) - (once.cost ?? 0)) * 100) / 100);
+  const vendas = { totais: { valor_total: "1000.00", custo_total: "400.00" } };
+  const osOk = { totais: { valor_total: "200.00", custo_total: "50.00", lucro_liquido: "150.00" } };
+  const ready = { vendas, produtos: null, os: osOk, osFailed: false };
+  const broken = { vendas, produtos: null, os: null, osFailed: true };
+  for (const [current, previous] of [[ready, broken], [broken, ready]] as const) {
+    const pair = weekCloseFromReports(current, previous);
+    assert.equal(pair.osLeftOut, true);
+    assert.equal(pair.current.sales, 1000);
+    assert.equal(pair.current.cost, 400);
+    assert.equal(pair.current.profit, 600);
+    assert.equal(pair.previous.sales, 1000);
+    assert.equal(pair.previous.cost, 400);
+    assert.equal(pair.previous.profit, 600);
+    const message = buildWeekCloseMessage("2026-11-07", pair.current, pair.previous, pair.osLeftOut);
+    assert.match(message, /As OS ficaram de fora\./);
+    assert.match(message, /Fechamos igual à semana anterior/);
+  }
+});
+
+test("o mês fechado sai no dia 1 dentro da janela, mesmo sem caixa, e não repete", () => {
+  const at = (iso: string) => saoPauloClock(new Date(iso));
+  const early = at("2026-12-01T10:59:00.000Z");
+  const open = at("2026-12-01T11:00:00.000Z");
+  const shut = at("2026-12-01T22:00:00.000Z");
+  const lastDay = at("2026-11-30T13:00:00.000Z");
+  const day2 = at("2026-12-02T11:00:00.000Z");
+  const day3 = at("2026-12-03T21:59:00.000Z");
+  const day3Shut = at("2026-12-03T22:00:00.000Z");
+  const day4 = at("2026-12-04T11:00:00.000Z");
+
+  assert.equal(early.dayKey, "2026-12-01");
+  assert.equal(early.minutes, 7 * 60 + 59);
+  assert.equal(open.minutes, 8 * 60);
+  assert.equal(shut.minutes, 19 * 60);
+  assert.equal(lastDay.dayKey, "2026-11-30");
+  assert.equal(isLastDayOfMonth(lastDay.dayKey), true);
+  assert.equal(isSaturday(open.dayKey), false);
+
+  assert.equal(monthCloseDue(early), false);
+  assert.equal(monthCloseDue(open), true);
+  assert.equal(monthCloseDue(shut), false);
+  assert.equal(monthCloseDue(lastDay), false);
+  assert.equal(monthCloseDue(day2), true);
+  assert.equal(monthCloseDue(day3), true);
+  assert.equal(monthCloseDue(day3Shut), false);
+  assert.equal(monthCloseDue(day4), false);
+
+  assert.equal(monthCloseShouldSend(open, false), true);
+  assert.equal(monthCloseShouldSend(open, true), false);
+  assert.equal(monthCloseShouldSend(day2, false), true);
+  assert.equal(monthCloseShouldSend(day2, true), false);
+  assert.equal(monthClosePeriodKey("2026-12-01"), "2026-11:mes");
+  assert.equal(monthClosePeriodKey("2026-12-02"), "2026-11:mes");
+  assert.equal(monthClosePeriodKey("2026-12-03"), "2026-11:mes");
+
+  assert.deepEqual(cellTechAutomaticCloses({ clock: early, monthSent: false, weekSent: false }), { week: false, month: false });
+  assert.deepEqual(cellTechAutomaticCloses({ clock: open, monthSent: false, weekSent: false }), { week: false, month: true });
+  assert.deepEqual(cellTechAutomaticCloses({ clock: shut, monthSent: false, weekSent: false }), { week: false, month: false });
+  assert.deepEqual(cellTechAutomaticCloses({ clock: lastDay, monthSent: false, weekSent: false }), { week: false, month: false });
+  assert.deepEqual(cellTechAutomaticCloses({ clock: open, monthSent: true, weekSent: false }), { week: false, month: false });
+  assert.deepEqual(cellTechAutomaticCloses({ clock: day2, monthSent: false, weekSent: false }), { week: false, month: true });
+});
+
+test("a consulta do DRE não manda baixado e aceita no máximo 12 meses", async () => {
+  assert.deepEqual(gestaoDreQuery("2026-10", "2026-11"), {
+    data_inicio: "2026-10-01",
+    data_fim: "2026-11-30",
+    tipo_data: "DM",
+  });
+  assert.equal(Object.hasOwn(gestaoDreQuery("2026-10", "2026-11"), "baixado"), false);
+  assert.equal(gestaoDreQuery("2024-02", "2024-02").data_fim, "2024-02-29");
+  assert.equal(gestaoDreQuery("2026-01", "2026-12").data_fim, "2026-12-31");
+  assert.throws(() => gestaoDreQuery("2025-11", "2026-11"), GestaoClickError);
+
+  const creds: CellTechCredentials = {
+    accessToken: "token-teste",
+    secretAccessToken: "secret-teste",
+    usuarioId: "7",
+    lojaId: "3",
+  };
+  let called = 0;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    called += 1;
+    const url = new URL(String(input));
+    assert.equal(`${url.origin}${url.pathname}`, "https://api.gestaoclick.com/api/relatorios/dre");
+    assert.equal(url.searchParams.get("data_inicio"), "2026-10-01");
+    assert.equal(url.searchParams.get("data_fim"), "2026-11-30");
+    assert.equal(url.searchParams.get("tipo_data"), "DM");
+    assert.equal(url.searchParams.get("loja_id"), "3");
+    assert.equal(url.searchParams.get("usuario_id"), "7");
+    assert.equal(url.searchParams.has("baixado"), false);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("access-token"), "token-teste");
+    assert.equal(headers.get("secret-access-token"), "secret-teste");
+    return new Response(JSON.stringify({ data: { itens: [], totais: { resultado: 0 } } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const body = await loadGestaoDre(creds, "2026-10", "2026-11", fetchImpl);
+  assert.equal(called, 1);
+  assert.equal(dreMonthClose(body, "2026-11").lucro, 0);
+  let blocked = 0;
+  const failFetch: typeof fetch = async () => {
+    blocked += 1;
+    return new Response("nao", { status: 500 });
+  };
+  await assert.rejects(() => loadGestaoDre(creds, "2025-11", "2026-11", failFetch), GestaoClickError);
+  assert.equal(blocked, 0);
+});
+
+function omitMonth(months: Record<string, number | string>, month: string): Record<string, number | string> {
+  return Object.fromEntries(Object.entries(months).filter(([key]) => key !== month));
+}
+
+function withoutNovemberColumn(source: typeof DRE_OUT_NOV) {
+  const body = structuredClone(source);
+  for (const item of body.data.itens) item.movimentacoes = omitMonth(item.movimentacoes, "2026-11");
+  body.data.totais.resultado = omitMonth(body.data.totais.resultado, "2026-11") as typeof body.data.totais.resultado;
+  return body;
+}
+
+test("DRE incompleto não envia, não grava a chave e o tick seguinte envia", async () => {
+  const clock = saoPauloClock(new Date("2026-12-01T11:00:00.000Z"));
+  const keys = new Map<string, string>();
+  const sent: string[] = [];
+  let seq = 0;
+
+  async function tick(body: unknown) {
+    return deliverMonthClose({
+      clock,
+      alreadySent: keys.has(monthClosePeriodKey(clock.dayKey)),
+      load: async () => body,
+      windowOpen: () => true,
+      prepareTransport: async () => {},
+      claim: async (periodKey) => {
+        if (keys.has(periodKey)) return null;
+        const id = `marca-${seq += 1}`;
+        keys.set(periodKey, id);
+        return id;
+      },
+      release: async (id) => {
+        for (const [periodKey, claimId] of keys) {
+          if (claimId === id) keys.delete(periodKey);
+        }
+      },
+      send: async (message) => {
+        sent.push(message);
+      },
+    });
+  }
+
+  const semReceita = structuredClone(DRE_OUT_NOV);
+  const receita = semReceita.data.itens.find((item) => item.nome === "Receita bruta");
+  assert.ok(receita);
+  receita.movimentacoes = omitMonth(receita.movimentacoes, "2026-11");
+  const semLucro = structuredClone(DRE_OUT_NOV);
+  const lucro = semLucro.data.itens.find((item) => item.nome === "Lucro/prejuízo");
+  assert.ok(lucro);
+  lucro.movimentacoes = omitMonth(lucro.movimentacoes, "2026-11");
+  semLucro.data.totais.resultado = omitMonth(semLucro.data.totais.resultado, "2026-11") as typeof semLucro.data.totais.resultado;
+  const badBodies = ["", "<html><body>erro</body></html>", {}, { data: { itens: [] } }, withoutNovemberColumn(DRE_OUT_NOV), semReceita, semLucro];
+  for (const body of badBodies) {
+    await assert.rejects(() => tick(body), CellTechDreIncompleteError);
+    assert.equal(sent.length, 0);
+    assert.equal(keys.size, 0);
+  }
+
+  const posted = await tick(DRE_OUT_NOV);
+  assert.equal(posted, "sent");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /novembro de 2026/);
+  assert.match(sent[0], /Lucro líquido: R\$\s*5\.253,87/);
+  assert.deepEqual([...keys.keys()], ["2026-11:mes"]);
+
+  const again = await tick(DRE_OUT_NOV);
+  assert.equal(again, "idle");
+  assert.equal(sent.length, 1);
+  assert.equal(keys.size, 1);
+
+  await assert.rejects(() => deliverMonthClose({
+    clock,
+    alreadySent: false,
+    load: async () => {
+      throw new Error("gestao fora");
+    },
+    windowOpen: () => true,
+    prepareTransport: async () => {},
+    claim: async () => {
+      keys.set("erro", "x");
+      return "x";
+    },
+    release: async () => {},
+    send: async () => {
+      sent.push("erro");
+    },
+  }), (error: unknown) => error instanceof Error && error.message === "gestao fora");
+  assert.equal(sent.length, 1);
+  assert.equal(keys.has("erro"), false);
+
+  const dec5 = saoPauloClock(new Date("2026-12-05T15:00:00.000Z"));
+  assert.equal(dec5.dayKey, "2026-12-05");
+  assert.equal(monthCloseDue(dec5), false);
+  let lateClaim = 0;
+  const late = await deliverMonthClose({
+    clock: dec5,
+    alreadySent: false,
+    load: async () => DRE_OUT_NOV,
+    windowOpen: () => true,
+    prepareTransport: async () => {},
+    claim: async () => {
+      lateClaim += 1;
+      return "nao";
+    },
+    release: async () => {},
+    send: async () => {
+      sent.push("tarde");
+    },
+  });
+  assert.equal(late, "closed");
+  assert.equal(lateClaim, 0);
+  assert.equal(sent.length, 1);
+});
+
+test("o corpo que não termina estoura em 30 segundos e o mês não grava a chave", async () => {
+  setGestaoRequestTimeout(20);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const creds: CellTechCredentials = {
+      accessToken: "token-teste",
+      secretAccessToken: "secret-teste",
+      usuarioId: "",
+      lojaId: "3",
+    };
+    let cancelled = 0;
+    const hangingResponse = () => new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled += 1;
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+    const fetchImpl: typeof fetch = async (_input, _init) => hangingResponse();
+    const lateFetch: typeof fetch = async (_input, init) => {
+      await new Promise<void>((resolve) => {
+        if (init?.signal?.aborted) resolve();
+        else init?.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return hangingResponse();
+    };
+    const clock = saoPauloClock(new Date("2026-12-01T11:00:00.000Z"));
+    const keys = new Map<string, string>();
+    const sent: string[] = [];
+    const caught = <T>(promise: Promise<T>) => promise.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    const pending = caught(deliverMonthClose({
+      clock,
+      alreadySent: false,
+      load: () => loadGestaoDre(creds, "2026-10", "2026-11", fetchImpl),
+      windowOpen: () => true,
+      prepareTransport: async () => {},
+      claim: async (periodKey) => {
+        keys.set(periodKey, "marca");
+        return "marca";
+      },
+      release: async () => {},
+      send: async (message) => {
+        sent.push(message);
+      },
+    }));
+    const closed = await pending;
+    assert.equal(closed.ok, false);
+    assert.ok(!closed.ok && closed.error instanceof GestaoClickError && closed.error.message === "O Gestão Click não respondeu a tempo.");
+    assert.equal(keys.size, 0);
+    assert.equal(sent.length, 0);
+
+    const situations = caught(loadGestaoSituations(creds, fetchImpl));
+    const listed = await situations;
+    assert.equal(listed.ok, false);
+    const beforeLate = cancelled;
+    const lateBody = caught(loadGestaoDre(creds, "2026-11", "2026-11", lateFetch));
+    const late = await lateBody;
+    assert.equal(late.ok, false);
+    assert.ok(cancelled > beforeLate);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+    assert.ok(cancelled >= 3);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    setGestaoRequestTimeout(30_000);
+  }
+});
+
+test("uma chamada pendurada do Gestão Click estoura em 30 segundos", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const creds: CellTechCredentials = {
+      accessToken: "token-teste",
+      secretAccessToken: "secret-teste",
+      usuarioId: "",
+      lojaId: "3",
+    };
+    const fetchImpl: typeof fetch = (_input, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("The operation was aborted", "AbortError"));
+      });
+    });
+    const pending = loadGestaoDre(creds, "2026-11", "2026-11", fetchImpl);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(30_000);
+    await assert.rejects(pending, (error: unknown) => error instanceof GestaoClickError && error.message === "O Gestão Click não respondeu a tempo.");
+  } finally {
+    mock.timers.reset();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+});
+
+test("falha do relatório de OS avisa e a semana diz que ficou de fora", async () => {
+  const creds: CellTechCredentials = {
+    accessToken: "token-teste",
+    secretAccessToken: "secret-teste",
+    usuarioId: "",
+    lojaId: "3",
+  };
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("ordens_servicos") || url.includes("ordens_de_servico")) throw new Error("os indisponivel");
+    return new Response(JSON.stringify({ totais: { valor_total: "10.00", custo_total: "4.00" } }), { status: 200 });
+  };
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const reports = await loadCashMonthReports(creds, "2026-11-02", "2026-11-07", fetchImpl);
+    assert.equal(reports.osFailed, true);
+    assert.equal(reports.os, null);
+    assert.equal(reports.vendas != null, true);
+  } finally {
+    console.warn = original;
+  }
+  assert.match(warnings.join("\n"), /relatório de OS da semana ficou de fora/);
+  const money = { sales: 10, cost: 4, profit: 6 };
+  const message = buildWeekCloseMessage("2026-11-07", money, { sales: 8, cost: 3, profit: 5 }, true);
+  assert.match(message, /Lucro bruto \(venda − custo\): R\$\s*6,00/);
+  assert.match(message, /As OS ficaram de fora\./);
+  assert.doesNotMatch(buildWeekCloseMessage("2026-11-07", money, { sales: 8, cost: 3, profit: 5 }), /ficaram de fora/);
 });

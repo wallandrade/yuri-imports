@@ -3,6 +3,7 @@ import { cellTechGestaoFailureCounts, recordCellTechGestao } from "./cell-tech-s
 import {
   addDays,
   closedCashBoxes,
+  monthBounds,
   parseCellTechOrder,
   saoPauloClock,
   unwrapRows,
@@ -14,6 +15,13 @@ import {
 
 const BASE = "https://api.gestaoclick.com/api";
 const CACHE_MS = 60_000;
+const GESTAO_TIMEOUT_MS = 30_000;
+let gestaoTimeoutMs = GESTAO_TIMEOUT_MS;
+
+/** Só para teste. A produção usa 30 s. */
+export function setGestaoRequestTimeout(ms: number): void {
+  gestaoTimeoutMs = ms;
+}
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 8;
 
@@ -82,33 +90,97 @@ async function gestaoGet(
   }
   if (creds.usuarioId) url.searchParams.set("usuario_id", creds.usuarioId);
   if (creds.lojaId) url.searchParams.set("loja_id", creds.lojaId);
-  let response: Response;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), gestaoTimeoutMs);
+  let response: Response | undefined;
   try {
     response = await fetchImpl(url, {
+      signal: controller.signal,
       headers: {
         Accept: "application/json",
         "access-token": creds.accessToken,
         "secret-access-token": creds.secretAccessToken,
       },
     });
+    const text = await readGestaoBody(response, controller.signal);
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    if (!response.ok) {
+      const error = new GestaoClickError(messageFrom(body, response.status), response.status);
+      if (cellTechGestaoFailureCounts(response.status)) recordCellTechGestao(false, error.message);
+      throw error;
+    }
+    recordCellTechGestao(true, "");
+    return body;
   } catch (error) {
-    recordCellTechGestao(false, error instanceof Error ? error.message : "");
+    if (response) cancelGestaoBody(response);
+    if (error instanceof GestaoClickError) throw error;
+    const aborted = controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
+    const message = aborted ? "O Gestão Click não respondeu a tempo." : (error instanceof Error ? error.message : "");
+    recordCellTechGestao(false, message);
+    if (aborted) throw new GestaoClickError(message, 408);
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await response.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = null;
+}
+
+/** Solta o socket. A promessa do cancel não pode ficar sem catch. */
+function cancelGestaoBody(response: Response): void {
+  const body = response.body;
+  if (!body) return;
+  void body.cancel().catch(() => {});
+}
+
+/** O prazo do GET vale até o corpo acabar. No abort, o stream é cancelado. */
+function readGestaoBody(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    cancelGestaoBody(response);
+    return Promise.reject(new DOMException("The operation was aborted", "AbortError"));
   }
-  if (!response.ok) {
-    const error = new GestaoClickError(messageFrom(body, response.status), response.status);
-    if (cellTechGestaoFailureCounts(response.status)) recordCellTechGestao(false, error.message);
-    throw error;
-  }
-  recordCellTechGestao(true, "");
-  return body;
+  const body = response.body;
+  if (!body) return response.text();
+  const reader = body.getReader();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const chunks: Uint8Array[] = [];
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      reject(error);
+    };
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+      fail(new DOMException("The operation was aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    const pump = (): void => {
+      reader.read().then(
+        ({ done, value }) => {
+          if (settled) return;
+          if (done) {
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            resolve(Buffer.concat(chunks).toString("utf8"));
+            return;
+          }
+          if (value) chunks.push(value);
+          pump();
+        },
+        (error) => fail(error),
+      );
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    pump();
+  });
 }
 
 async function listPages(
@@ -362,8 +434,53 @@ export async function loadCashMonthReports(
   from: string,
   to: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ vendas: unknown; produtos: unknown }> {
+): Promise<{ vendas: unknown; produtos: unknown; os: unknown; osFailed: boolean }> {
   const vendas = await reportOrEmpty(creds, SALES_REPORTS, from, to, fetchImpl);
   const produtos = await reportOrEmpty(creds, PRODUCT_REPORTS, from, to, fetchImpl);
-  return { vendas, produtos };
+  let os: unknown = null;
+  let osFailed = false;
+  try {
+    os = await firstReport(creds, OS_REPORTS, from, to, fetchImpl);
+  } catch (error) {
+    osFailed = true;
+    console.warn("[Cell Tech] relatório de OS da semana ficou de fora:", error instanceof Error ? error.message : error);
+  }
+  return { vendas, produtos, os, osFailed };
+}
+
+const DRE_MAX_MONTHS = 12;
+
+function parseMonthKey(value: string): { year: number; month: number } | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return null;
+  return { year, month };
+}
+
+/** Período do DRE gerencial. Sem `baixado`: com `baixado=pg` o resultado sai errado. */
+export function gestaoDreQuery(fromMonth: string, toMonth: string): { data_inicio: string; data_fim: string; tipo_data: "DM" } {
+  const from = parseMonthKey(fromMonth);
+  const to = parseMonthKey(toMonth);
+  if (!from || !to) throw new GestaoClickError("O período do DRE precisa ser AAAA-MM.", 400);
+  const span = (to.year - from.year) * 12 + (to.month - from.month) + 1;
+  if (span < 1 || span > DRE_MAX_MONTHS) {
+    throw new GestaoClickError("O DRE aceita no máximo 12 meses.", 400);
+  }
+  return {
+    data_inicio: `${fromMonth.trim()}-01`,
+    data_fim: monthBounds(`${toMonth.trim()}-01`).to,
+    tipo_data: "DM",
+  };
+}
+
+/** Até 12 meses. `loja_id` entra como nas outras chamadas. A resposta bruta segue para o parser. */
+export async function loadGestaoDre(
+  creds: CellTechCredentials,
+  fromMonth: string,
+  toMonth: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<unknown> {
+  return gestaoGet(creds, "relatorios/dre", gestaoDreQuery(fromMonth, toMonth), fetchImpl);
 }
