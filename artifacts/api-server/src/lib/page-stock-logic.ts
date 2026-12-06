@@ -265,6 +265,7 @@ export function cappedUnpaidReservation(input: {
   free: number;
   unpaidReserved: number;
   reservedThisOrder: number;
+  reservedThisProduct: number;
   identityOk: boolean;
   cpfActiveOrders: number;
   ipActiveOrders: number;
@@ -274,9 +275,9 @@ export function cappedUnpaidReservation(input: {
   if (input.ipActiveOrders >= MAX_ACTIVE_RESERVATIONS_PER_IP) return 0;
   const requested = Math.max(0, Math.trunc(Number(input.requested)) || 0);
   const available = Math.max(0, Math.trunc(Number(input.available)) || 0);
-  const already = Math.max(0, Math.trunc(Number(input.unpaidReserved)) || 0)
-    + Math.max(0, Math.trunc(Number(input.reservedThisOrder)) || 0);
-  const globalLeft = Math.max(0, unpaidHoldCeiling(input.free) - already);
+  const productAlready = Math.max(0, Math.trunc(Number(input.unpaidReserved)) || 0)
+    + Math.max(0, Math.trunc(Number(input.reservedThisProduct)) || 0);
+  const globalLeft = Math.max(0, unpaidHoldCeiling(input.free) - productAlready);
   const orderLeft = Math.max(0, MAX_UNPAID_RESERVED_PER_ORDER - Math.max(0, Math.trunc(Number(input.reservedThisOrder)) || 0));
   return Math.min(requested, available, globalLeft, orderLeft);
 }
@@ -474,9 +475,12 @@ export function applyInventoryRestoreToHold<T extends PageStockReservationView>(
 export function restoreItemForReservation<T extends { productId: string; quantity: number; sourceProductId?: string | null }>(
   item: T,
   rows: Array<{ productId: string; settledQuantity?: number | null; releaseReason?: string | null }>,
+  orderProductIds: string[] = [],
 ): T {
   const key = String(item.sourceProductId || item.productId || "").trim().toLowerCase();
   if (rows.some((row) => String(row.productId || "").trim().toLowerCase() === key)) return item;
+  const knownLine = orderProductIds.some((id) => String(id || "").trim().toLowerCase() === String(item.productId || "").trim().toLowerCase());
+  if (knownLine || orderProductIds.length === 0) return item;
   const settled = rows.filter((row) => {
     const qty = Math.trunc(Number(row.settledQuantity) || 0);
     return qty > 0 || row.releaseReason === "debited";

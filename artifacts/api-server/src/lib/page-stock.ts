@@ -273,6 +273,22 @@ function pageStockKey(productId: string): string {
   return String(productId || "").trim().toLowerCase();
 }
 
+async function orderLineProductIds(
+  orderId: string,
+  exec: { select: typeof db.select },
+): Promise<string[]> {
+  const rows = await exec
+    .select({ products: ordersTable.products })
+    .from(ordersTable)
+    .where(eq(ordersTable.id, orderId))
+    .limit(1);
+  const raw = rows[0]?.products;
+  const list = Array.isArray(raw) ? raw : [];
+  return list
+    .map((item) => String((item as { id?: string } | null)?.id || "").trim())
+    .filter(Boolean);
+}
+
 /**
  * Abaixa ou devolve só a conta da vitrine, na mesma quantidade do movimento do depósito.
  * Sem linha de reserva, não faz nada.
@@ -293,8 +309,9 @@ export async function settlePageStockForInventoryMove(
       .where(eq(productStockReservationsTable.orderId, id));
     if (rows.length === 0) return;
 
+    const orderIds = direction === "restore" ? await orderLineProductIds(id, exec) : [];
     const linked = direction === "restore"
-      ? items.map((item) => restoreItemForReservation(item, rows))
+      ? items.map((item) => restoreItemForReservation(item, rows, orderIds))
       : items;
     const qtyByProduct = debitQuantitiesForReservations(rows, linked);
 
@@ -414,6 +431,7 @@ export async function reservePageStockInTransaction(
 
   const mismatches: Array<{ id: string; name: string; sentPrice: number; currentPrice: number }> = [];
   const holds: Array<{ productId: string; quantity: number }> = [];
+  const reservedByProduct = new Map<string, number>();
   let reservedThisOrder = 0;
   for (const line of lines) {
     const product = byId.get(line.productId);
@@ -434,17 +452,20 @@ export async function reservePageStockInTransaction(
     }, 0);
     const physicalQty = customerStockQtyForProduct(physical, line.productId);
     const free = pageStockFree(physicalQty, paidReserved);
+    const reservedThisProduct = reservedByProduct.get(key) ?? 0;
     const reserved = cappedUnpaidReservation({
       requested: line.quantity,
       available,
       free,
       unpaidReserved,
       reservedThisOrder,
+      reservedThisProduct,
       identityOk,
       cpfActiveOrders: cpfOrders,
       ipActiveOrders: ipOrders,
     });
     reservedThisOrder += reserved;
+    reservedByProduct.set(key, reservedThisProduct + reserved);
     if (!line.skipPriceCheck) {
       const expected = unitPriceForOrderLine(product, line.quantity, available, now);
       const mixed = product.showPageStock === true && available > 0 && line.quantity > available

@@ -175,6 +175,7 @@ test("segunda linha segue o disponível consumido mesmo quando a reserva é zero
     free: 10,
     unpaidReserved: 0,
     reservedThisOrder: 0,
+    reservedThisProduct: 0,
     identityOk: false,
     cpfActiveOrders: 3,
     ipActiveOrders: 3,
@@ -210,17 +211,26 @@ test("segunda linha sem promo não segura o disponível inteiro de novo", () => 
 });
 
 test("desfazer baixa no id órfão devolve a única reserva liquidada", () => {
+  const rows = [{ productId: "catalog-1", settledQuantity: 2, releaseReason: "debited" }];
   const item = restoreItemForReservation(
     { productId: "orphan-9", quantity: 2, sourceProductId: undefined as string | undefined },
-    [{ productId: "catalog-1", settledQuantity: 2, releaseReason: "debited" }],
+    rows,
+    ["catalog-1"],
   );
   assert.equal(item.sourceProductId, "catalog-1");
+  const otherLine = restoreItemForReservation(
+    { productId: "catalog-2", quantity: 1, sourceProductId: undefined as string | undefined },
+    rows,
+    ["catalog-1", "catalog-2"],
+  );
+  assert.equal(otherLine.sourceProductId, undefined);
   const ambiguous = restoreItemForReservation(
     { productId: "orphan-9", quantity: 2, sourceProductId: undefined as string | undefined },
     [
       { productId: "catalog-1", settledQuantity: 2, releaseReason: "debited" },
       { productId: "catalog-2", settledQuantity: 1, releaseReason: "debited" },
     ],
+    ["catalog-1", "catalog-2"],
   );
   assert.equal(ambiguous.sourceProductId, undefined);
   const assigned = debitQuantitiesForReservations(
@@ -228,6 +238,33 @@ test("desfazer baixa no id órfão devolve a única reserva liquidada", () => {
     [item],
   );
   assert.equal(assigned.get("catalog-1"), 2);
+});
+
+test("o teto de um produto não come a reserva do seguinte", () => {
+  const first = cappedUnpaidReservation({
+    requested: 10,
+    available: 8,
+    free: 8,
+    unpaidReserved: 0,
+    reservedThisOrder: 0,
+    reservedThisProduct: 0,
+    identityOk: true,
+    cpfActiveOrders: 0,
+    ipActiveOrders: 0,
+  });
+  assert.equal(first, 4);
+  const second = cappedUnpaidReservation({
+    requested: 10,
+    available: 10,
+    free: 10,
+    unpaidReserved: 0,
+    reservedThisOrder: first,
+    reservedThisProduct: 0,
+    identityOk: true,
+    cpfActiveOrders: 0,
+    ipActiveOrders: 0,
+  });
+  assert.equal(second, 1);
 });
 
 test("livre 1 não reserva não pago e a promo continua", () => {
@@ -241,6 +278,7 @@ test("livre 1 não reserva não pago e a promo continua", () => {
     free: 1,
     unpaidReserved: 0,
     reservedThisOrder: 0,
+    reservedThisProduct: 0,
     identityOk: true,
     cpfActiveOrders: 0,
     ipActiveOrders: 0,
@@ -268,6 +306,7 @@ test("físico 10 com 5 pagos sem baixa deixa a promo para o comprador real", () 
       free: pageStockFree(10, 5),
       unpaidReserved: unpaid,
       reservedThisOrder: 0,
+    reservedThisProduct: 0,
       identityOk: true,
       cpfActiveOrders: 0,
       ipActiveOrders: 0,
@@ -306,6 +345,7 @@ test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () =>
       free: 10,
       unpaidReserved: 0,
       reservedThisOrder: 0,
+    reservedThisProduct: 0,
       identityOk: true,
       cpfActiveOrders: 0,
       ipActiveOrders: ipOrders,
@@ -321,6 +361,7 @@ test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () =>
     free: 10,
     unpaidReserved: 0,
     reservedThisOrder: 0,
+    reservedThisProduct: 0,
     identityOk: true,
     cpfActiveOrders: 0,
     ipActiveOrders: 0,
@@ -331,6 +372,7 @@ test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () =>
     free: 10,
     unpaidReserved: 0,
     reservedThisOrder: 0,
+    reservedThisProduct: 0,
     identityOk: false,
     cpfActiveOrders: 0,
     ipActiveOrders: 0,
