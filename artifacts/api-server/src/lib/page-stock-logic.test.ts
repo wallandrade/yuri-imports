@@ -12,18 +12,21 @@ import {
   customerMayReserve,
   isPageStockReservationActive,
   markHoldUntilDebit,
-  maxLineQuantityFromEnv,
+  cappedUnpaidReservation,
+  isPlausibleEmail,
+  isPlausiblePhone,
+  mainOrderLineQuantity,
   orderLinePrices,
   pageStockAllowsPurchase,
   pageStockPromoApplies,
   pageStockTotals,
-  parseOrderLineQuantity,
+  showPageStockLineQuantity,
+  unpaidHoldCeiling,
   paymentAfterReservationExpiry,
   publicPageStockPayload,
   quantitiesToReserve,
   releaseDoesNotDebitInventory,
   reservationExpiresAt,
-  reservationUnits,
   sentPriceMatchesLine,
   unitPriceForOrderLine,
 } from "./page-stock-logic";
@@ -134,8 +137,6 @@ test("pedido pago continua reservado depois de 1 hora até a baixa, sem desconta
 });
 
 test("reserva só o disponível e o excedente sai no preço regular", () => {
-  assert.equal(reservationUnits(100, 1), 1);
-  assert.equal(reservationUnits(1000000, 0), 0);
   assert.equal(pageStockAllowsPurchase(0), true);
   const mixed = orderLinePrices({
     quantity: 100,
@@ -159,14 +160,62 @@ test("reserva só o disponível e o excedente sai no preço regular", () => {
   assert.equal(sentPriceMatchesLine(80, mixed.compareUnit, true), false);
 });
 
-test("quantidade fora de 1 até o teto não entra, e o padrão é 50", () => {
-  assert.equal(maxLineQuantityFromEnv(undefined), 50);
-  assert.equal(maxLineQuantityFromEnv("abc"), 50);
-  assert.equal(maxLineQuantityFromEnv("20"), 20);
-  assert.equal(parseOrderLineQuantity(3, 50).ok, true);
-  assert.equal(parseOrderLineQuantity(1000000, 50).ok, false);
-  assert.equal(parseOrderLineQuantity(1.5, 50).ok, false);
-  assert.equal(parseOrderLineQuantity(0, 50).ok, false);
+test("chave desligada usa a quantidade da main, e 200 com a chave ligada passa", () => {
+  // Oracle da main em POST /api/orders: Number(item.quantity) || 0, e <= 0 sai da linha.
+  const samples = [200, 1.5, 10000, 1000000, 0, "abc", "200"];
+  for (const sample of samples) {
+    const mainQty = Number(sample) || 0;
+    const mainResult = mainQty <= 0 ? null : mainQty;
+    assert.equal(mainOrderLineQuantity(sample), mainResult);
+  }
+  assert.equal(mainOrderLineQuantity(10000), 10000);
+  assert.equal(showPageStockLineQuantity(200).ok, true);
+  assert.equal(showPageStockLineQuantity(10000).ok, false);
+  assert.equal(showPageStockLineQuantity(1.5).ok, false);
+});
+
+test("cinco CPFs diferentes no mesmo IP: só os três primeiros reservam", () => {
+  let ipOrders = 0;
+  const reserved: number[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    const qty = cappedUnpaidReservation({
+      requested: 2,
+      available: 10,
+      physical: 10,
+      unpaidReserved: 0,
+      reservedThisOrder: 0,
+      identityOk: true,
+      cpfActiveOrders: 0,
+      ipActiveOrders: ipOrders,
+    });
+    reserved.push(qty);
+    if (qty > 0) ipOrders += 1;
+  }
+  assert.deepEqual(reserved, [2, 2, 2, 0, 0]);
+  assert.equal(unpaidHoldCeiling(10), 5);
+  assert.equal(cappedUnpaidReservation({
+    requested: 50,
+    available: 10,
+    physical: 10,
+    unpaidReserved: 0,
+    reservedThisOrder: 0,
+    identityOk: true,
+    cpfActiveOrders: 0,
+    ipActiveOrders: 0,
+  }), 5);
+  assert.equal(cappedUnpaidReservation({
+    requested: 50,
+    available: 10,
+    physical: 10,
+    unpaidReserved: 0,
+    reservedThisOrder: 0,
+    identityOk: false,
+    cpfActiveOrders: 0,
+    ipActiveOrders: 0,
+  }), 0);
+  assert.equal(isPlausiblePhone("11988887777"), true);
+  assert.equal(isPlausibleEmail("a@loja.test"), true);
+  assert.equal(isPlausibleEmail("sem-arroba"), false);
 });
 
 test("acima de 3 reservas do mesmo cliente o pedido segue sem reserva", () => {
@@ -175,7 +224,6 @@ test("acima de 3 reservas do mesmo cliente o pedido segue sem reserva", () => {
   assert.equal(activeReservationOrderCount(rows, keys), 3);
   assert.equal(customerMayReserve(3), false);
   assert.equal(customerMayReserve(2), true);
-  assert.equal(reservationUnits(2, 5), 2);
   assert.equal(customerIdentityKeys({ document: "", phone: "", email: "" }).length, 0);
   assert.equal(activeReservationOrderCount(rows, customerIdentityKeys({ email: "outro@loja.test" })), 0);
 });
@@ -196,7 +244,7 @@ test("chave desligada não reserva e não muda o preço", () => {
   assert.equal("clientName" in payload, false);
 });
 
-test("desfazer baixa não vira reserva sem prazo e id órfão ainda cobre a linha", () => {
+test("desfazer baixa não vira reserva sem prazo e id órfão não solta outra linha", () => {
   const expiresAt = reservationExpiresAt(created);
   const now = new Date(created.getTime() + 1000);
   const unpaid = applyInventoryDebitToHold({
@@ -226,7 +274,7 @@ test("desfazer baixa não vira reserva sem prazo e id órfão ainda cobre a linh
     [{ productId: "catalog-1" }],
     [{ productId: "orphan-9", quantity: 2 }],
   );
-  assert.equal(assigned.get("catalog-1"), 2);
+  assert.equal(assigned.get("catalog-1"), undefined);
 
   const shrunk = resizeReservationToQuantity({
     quantity: 4,

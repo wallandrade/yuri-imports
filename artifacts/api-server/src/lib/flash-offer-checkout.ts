@@ -72,7 +72,7 @@ export async function loadFlashLinePlan(input: {
 export async function insertOrderConsumingFlash(
   values: typeof ordersTable.$inferInsert,
   reservationId: string | null,
-  pageStock?: { lines: PageStockCommitLine[] } | null,
+  pageStock?: { lines: PageStockCommitLine[]; clientIp?: string | null } | null,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     if (pageStock?.lines?.length) {
@@ -80,6 +80,7 @@ export async function insertOrderConsumingFlash(
         document: values.clientDocument == null ? null : String(values.clientDocument),
         phone: values.clientPhone == null ? null : String(values.clientPhone),
         email: values.clientEmail == null ? null : String(values.clientEmail),
+        clientIp: pageStock.clientIp ?? null,
       });
     }
     if (reservationId) {

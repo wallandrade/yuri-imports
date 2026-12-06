@@ -10,15 +10,12 @@ test("pedido sem Origin e sem Referer entra no limite", () => {
   assert.equal(ordersPostSkipsRateLimit({ origin: "  ", refererOrigin: "", isAllowed: allow }), false);
 });
 
-test("loja com origem permitida continua fora do limite", () => {
+test("origem permitida e origem forjada entram no limite", () => {
   assert.equal(ordersPostSkipsRateLimit({
     origin: "https://loja.test",
-    refererOrigin: null,
+    refererOrigin: "https://loja.test",
     isAllowed: allow,
-  }), true);
-});
-
-test("origem estranha não fura o limite", () => {
+  }), false);
   assert.equal(ordersPostSkipsRateLimit({
     origin: "https://outro.test",
     refererOrigin: null,

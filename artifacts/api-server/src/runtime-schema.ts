@@ -479,6 +479,7 @@ async function ensureProductStockReservationsTable(databaseName: string): Promis
         expires_at DATETIME NOT NULL,
         released_at DATETIME NULL,
         release_reason VARCHAR(32) NULL,
+        client_ip VARCHAR(64) NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE KEY product_stock_reservations_order_product_uq (order_id, product_id),
         KEY product_stock_reservations_product_idx (product_id, released_at, expires_at)
@@ -492,6 +493,9 @@ async function ensureProductStockReservationsTable(databaseName: string): Promis
   }
   if (!(await columnExists("product_stock_reservations", "held_until_debit", databaseName))) {
     await pool.query("ALTER TABLE product_stock_reservations ADD COLUMN held_until_debit TINYINT(1) NOT NULL DEFAULT 0");
+  }
+  if (!(await columnExists("product_stock_reservations", "client_ip", databaseName))) {
+    await pool.query("ALTER TABLE product_stock_reservations ADD COLUMN client_ip VARCHAR(64) NULL");
   }
 }
 

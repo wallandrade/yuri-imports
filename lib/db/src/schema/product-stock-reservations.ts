@@ -18,6 +18,8 @@ export const productStockReservationsTable = mysqlTable(
     expiresAt: datetime("expires_at", { mode: "date" }).notNull(),
     releasedAt: datetime("released_at", { mode: "date" }),
     releaseReason: varchar("release_reason", { length: 32 }),
+    /** IP de req.ip na criação. Limite de reservas. Não é dado público. */
+    clientIp: varchar("client_ip", { length: 64 }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => ({

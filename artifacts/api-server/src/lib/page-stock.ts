@@ -10,17 +10,18 @@ import {
 } from "@workspace/db";
 import crypto from "crypto";
 import { customerStockQtyForProduct, customerStockTotals } from "./customer-visible-stock";
+import { isValidCpf } from "./freight-data-error";
 import {
   applyInventoryDebitToHold,
   applyInventoryRestoreToHold,
   debitQuantitiesForReservations,
   resizeReservationToQuantity,
-  activeReservationOrderCount,
-  customerIdentityKeys,
-  customerMayReserve,
   pageStockTotals,
+  cappedUnpaidReservation,
+  isPlausibleEmail,
+  isPlausiblePhone,
+  normalizedCpf,
   reservationExpiresAt,
-  reservationUnits,
   sentPriceMatchesLine,
   unitPriceForOrderLine,
   type PageStockCommitLine,
@@ -299,7 +300,7 @@ export async function reservePageStockInTransaction(
   orderId: string,
   lines: PageStockCommitLine[],
   now = new Date(),
-  customer?: { document?: string | null; phone?: string | null; email?: string | null } | null,
+  customer?: { document?: string | null; phone?: string | null; email?: string | null; clientIp?: string | null } | null,
 ): Promise<void> {
   const ids = [...new Set(lines.map((line) => String(line.productId || "").trim()).filter(Boolean))].sort();
   if (ids.length === 0) return;
@@ -320,6 +321,7 @@ export async function reservePageStockInTransaction(
       quantity: productStockReservationsTable.quantity,
       settledQuantity: productStockReservationsTable.settledQuantity,
       heldUntilDebit: productStockReservationsTable.heldUntilDebit,
+      clientIp: productStockReservationsTable.clientIp,
       expiresAt: productStockReservationsTable.expiresAt,
       releasedAt: productStockReservationsTable.releasedAt,
     })
@@ -360,44 +362,46 @@ export async function reservePageStockInTransaction(
     return stockLeft.get(key) ?? 0;
   };
 
-  const buyerKeys = customerIdentityKeys(customer ?? {});
-  const ordersByProduct = new Map<string, Array<{ orderId: string; keys: string[] }>>();
-  if (buyerKeys.length > 0) {
-    const orderIds = [...new Set(openRows.map((row) => String(row.orderId || "").trim()).filter(Boolean))];
-    const customers = orderIds.length === 0 ? [] : await tx
-      .select({
-        id: ordersTable.id,
-        clientDocument: ordersTable.clientDocument,
-        clientPhone: ordersTable.clientPhone,
-        clientEmail: ordersTable.clientEmail,
-      })
-      .from(ordersTable)
-      .where(inArray(ordersTable.id, orderIds));
-    const keysByOrder = new Map(customers.map((row) => [row.id, customerIdentityKeys({
-      document: row.clientDocument,
-      phone: row.clientPhone,
-      email: row.clientEmail,
-    })]));
-    for (const row of openRows) {
-      const key = String(row.productId || "").trim().toLowerCase();
-      const list = ordersByProduct.get(key) ?? [];
-      list.push({
-        orderId: String(row.orderId || ""),
-        keys: keysByOrder.get(String(row.orderId || "")) ?? [],
-      });
-      ordersByProduct.set(key, list);
-    }
-  }
+  const buyerCpf = normalizedCpf(customer?.document);
+  const buyerIp = String(customer?.clientIp || "").trim();
+  const identityOk = isValidCpf(buyerCpf) && isPlausiblePhone(customer?.phone) && isPlausibleEmail(customer?.email) && buyerIp.length > 0;
+  const orderIds = [...new Set(openRows.map((row) => String(row.orderId || "").trim()).filter(Boolean))];
+  const customers = !identityOk || orderIds.length === 0 ? [] : await tx
+    .select({
+      id: ordersTable.id,
+      clientDocument: ordersTable.clientDocument,
+    })
+    .from(ordersTable)
+    .where(inArray(ordersTable.id, orderIds));
+  const cpfByOrder = new Map(customers.map((row) => [row.id, normalizedCpf(row.clientDocument)]));
 
   const mismatches: Array<{ id: string; name: string; sentPrice: number; currentPrice: number }> = [];
   const holds: Array<{ productId: string; quantity: number }> = [];
+  let reservedThisOrder = 0;
   for (const line of lines) {
     const product = byId.get(line.productId);
     if (!product || product.showPageStock !== true) continue;
     const available = availableOf(line.productId);
-    const activeOrders = activeReservationOrderCount(ordersByProduct.get(line.productId.toLowerCase()) ?? [], buyerKeys);
-    const mayReserve = buyerKeys.length === 0 || customerMayReserve(activeOrders);
-    const reserved = mayReserve ? reservationUnits(line.quantity, available) : 0;
+    const key = line.productId.toLowerCase();
+    const productRows = openRows.filter((row) => String(row.productId || "").trim().toLowerCase() === key);
+    const unpaidReserved = productRows.reduce((sum, row) => {
+      if (row.heldUntilDebit) return sum;
+      return sum + Math.max(0, Math.trunc(Number(row.quantity)) - Math.trunc(Number(row.settledQuantity) || 0));
+    }, 0);
+    const cpfOrders = new Set(productRows.filter((row) => cpfByOrder.get(String(row.orderId || "")) === buyerCpf).map((row) => String(row.orderId || ""))).size;
+    const ipOrders = new Set(productRows.filter((row) => String(row.clientIp || "").trim() === buyerIp && buyerIp).map((row) => String(row.orderId || ""))).size;
+    const physicalQty = customerStockQtyForProduct(physical, line.productId);
+    const reserved = cappedUnpaidReservation({
+      requested: line.quantity,
+      available,
+      physical: physicalQty,
+      unpaidReserved,
+      reservedThisOrder,
+      identityOk,
+      cpfActiveOrders: cpfOrders,
+      ipActiveOrders: ipOrders,
+    });
+    reservedThisOrder += reserved;
     if (!line.skipPriceCheck) {
       const expected = unitPriceForOrderLine(product, line.quantity, available, now);
       const mixed = product.showPageStock === true && available > 0 && line.quantity > available
@@ -428,6 +432,7 @@ export async function reservePageStockInTransaction(
     productId: hold.productId,
     quantity: hold.quantity,
     expiresAt,
+    clientIp: buyerIp || null,
   })));
 }
 

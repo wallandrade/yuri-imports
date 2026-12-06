@@ -16,7 +16,6 @@ import {
   motoboyCoverageLookupRateRule,
 } from "./lib/motoboy-lookup-rate";
 import { isServerToServerPath } from "./lib/server-to-server-paths";
-import { ordersPostSkipsRateLimit } from "./lib/orders-write-limit";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ka-imports.com",
@@ -561,48 +560,6 @@ app.use(async (req, res, next) => {
     }
     next();
     return;
-  }
-
-  // Loja com Origin/Referer permitido segue sem token e sem limite (bundle antigo).
-  // Sem os dois headers, cai no limite abaixo e não exige token — webhook não chega aqui.
-  if (req.path === "/api/orders") {
-    const origin = req.get("origin");
-    const refererOrigin = getRefererOrigin(req.get("referer"));
-    if (ordersPostSkipsRateLimit({
-      origin,
-      refererOrigin,
-      isAllowed: (value) => isOriginAllowed(value),
-    })) {
-      next();
-      return;
-    }
-    if (!String(origin || "").trim() && !refererOrigin) {
-      const baseRule = resolvePublicWriteRule(req.path);
-      const who = rateClient(req);
-      const rule = baseRule && who.enforce ? limitForSource(baseRule, who.observed.source) : baseRule;
-      if (rule && rule.max > 0 && rule.windowMs > 0) {
-        const now = Date.now();
-        cleanupExpiredRateBuckets(now);
-        const bucketKey = `${req.path}|${who.limitIp}`;
-        const current = rateBuckets.get(bucketKey);
-        if (!current || current.resetAt <= now) {
-          rateBuckets.set(bucketKey, { count: 1, resetAt: now + rule.windowMs });
-        } else if (current.count >= rule.max) {
-          const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
-          res.setHeader("Retry-After", String(retryAfterSec));
-          res.status(429).json({
-            error: "RATE_LIMITED",
-            message: "Muitas tentativas. Tente novamente em instantes.",
-            retryAfterSec,
-          });
-          return;
-        } else {
-          current.count += 1;
-        }
-      }
-      next();
-      return;
-    }
   }
 
   if (!verifyCheckoutTokenOrReject(req, res)) return;

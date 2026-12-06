@@ -143,32 +143,74 @@ export function pageStockAllowsPurchase(_available: number): boolean {
   return true;
 }
 
-/** Teto por linha. Sem valor válido no ambiente, 50. */
-export const DEFAULT_MAX_LINE_QTY = 50;
-
-export function maxLineQuantityFromEnv(raw: string | undefined | null): number {
-  const n = Number(String(raw ?? "").trim());
-  if (!Number.isFinite(n) || n < 1) return DEFAULT_MAX_LINE_QTY;
-  return Math.min(500, Math.trunc(n));
+/**
+ * Quantidade da main: Number, e linha com valor <= 0 sai fora.
+ * Sem teto. A chave desligada usa exatamente isto.
+ */
+export function mainOrderLineQuantity(raw: unknown): number | null {
+  const quantity = Number(raw) || 0;
+  if (quantity <= 0) return null;
+  return quantity;
 }
 
-/** Inteiro de 1 até o teto. Acima disso o pedido nem nasce — não é recusa por estoque. */
-export function parseOrderLineQuantity(
-  raw: unknown,
-  max = DEFAULT_MAX_LINE_QTY,
-): { ok: true; quantity: number } | { ok: false } {
+/** Chave ligada: inteiro de 1 até 9999. 200 passa. Não se aplica com a chave desligada. */
+export const PAGE_STOCK_SANITY_QTY = 9999;
+
+export function showPageStockLineQuantity(raw: unknown): { ok: true; quantity: number } | { ok: false } {
   if (typeof raw === "boolean" || raw == null) return { ok: false };
   if (typeof raw === "string" && raw.trim() === "") return { ok: false };
   const n = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > max) return { ok: false };
+  if (!Number.isInteger(n) || n < 1 || n > PAGE_STOCK_SANITY_QTY) return { ok: false };
   return { ok: true, quantity: n };
 }
 
-/** Reserva no máximo o que ainda está disponível. O resto do pedido segue sem reserva. */
-export function reservationUnits(requested: number, available: number): number {
-  const qty = Math.max(0, Math.trunc(Number(requested)) || 0);
-  const stock = Math.max(0, Math.trunc(Number(available)) || 0);
-  return Math.min(qty, stock);
+export const MAX_UNPAID_RESERVED_PER_ORDER = 5;
+export const MAX_ACTIVE_RESERVATIONS_PER_CPF = 3;
+export const MAX_ACTIVE_RESERVATIONS_PER_IP = 3;
+
+/** Reservas não pagas somadas: no máximo metade do estoque, para baixo. Estoque 1 ainda pode reservar 1. */
+export function unpaidHoldCeiling(physical: number): number {
+  const stock = Math.max(0, Math.trunc(Number(physical)) || 0);
+  if (stock < 1) return 0;
+  return Math.max(1, Math.floor(stock / 2));
+}
+
+export function isPlausibleEmail(raw: string | null | undefined): boolean {
+  const email = String(raw || "").trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 255;
+}
+
+export function isPlausiblePhone(raw: string | null | undefined): boolean {
+  const digits = String(raw || "").replace(/\D/g, "");
+  return digits.length === 10 || digits.length === 11;
+}
+
+export function normalizedCpf(raw: string | null | undefined): string {
+  return String(raw || "").replace(/\D/g, "");
+}
+
+/**
+ * Sem CPF válido, telefone e e-mail, não reserva.
+ * CPF e IP têm teto de 3 pedidos ativos cada. Vazio não vira balde infinito.
+ */
+export function cappedUnpaidReservation(input: {
+  requested: number;
+  available: number;
+  physical: number;
+  unpaidReserved: number;
+  reservedThisOrder: number;
+  identityOk: boolean;
+  cpfActiveOrders: number;
+  ipActiveOrders: number;
+}): number {
+  if (!input.identityOk) return 0;
+  if (input.cpfActiveOrders >= MAX_ACTIVE_RESERVATIONS_PER_CPF) return 0;
+  if (input.ipActiveOrders >= MAX_ACTIVE_RESERVATIONS_PER_IP) return 0;
+  const requested = Math.max(0, Math.trunc(Number(input.requested)) || 0);
+  const available = Math.max(0, Math.trunc(Number(input.available)) || 0);
+  const globalLeft = Math.max(0, unpaidHoldCeiling(input.physical) - Math.max(0, Math.trunc(Number(input.unpaidReserved)) || 0));
+  const orderLeft = Math.max(0, MAX_UNPAID_RESERVED_PER_ORDER - Math.max(0, Math.trunc(Number(input.reservedThisOrder)) || 0));
+  return Math.min(requested, available, globalLeft, orderLeft);
 }
 
 export const MAX_ACTIVE_RESERVATIONS_PER_CUSTOMER = 3;
@@ -246,7 +288,7 @@ export function orderLinePrices(input: {
   const total = slices.reduce((sum, slice) => sum + slice.quantity * slice.unitPrice, 0);
   const compareUnit = slices.length === 1 ? slices[0]!.unitPrice : (qty > 0 ? total / qty : safeRegular);
   const reservedQuantity = input.reserve && input.showPageStock && input.available != null
-    ? reservationUnits(qty, input.available)
+    ? Math.min(qty, Math.max(0, Math.trunc(input.available)), MAX_UNPAID_RESERVED_PER_ORDER)
     : 0;
   return { slices, reservedQuantity, compareUnit };
 }
@@ -352,7 +394,7 @@ export function applyInventoryRestoreToHold<T extends PageStockReservationView>(
   };
 }
 
-/** Id da baixa pode ser o órfão. Se sobrar quantidade e só uma reserva do pedido, ela recebe. */
+/** Só a reserva do mesmo id da baixa. Id órfão de outro item não solta esta linha. */
 export function debitQuantitiesForReservations(
   rows: Array<{ productId: string }>,
   items: Array<{ productId: string; quantity: number }>,
@@ -371,13 +413,6 @@ export function debitQuantitiesForReservations(
     if (!key || qty <= 0) continue;
     assigned.set(key, qty);
     leftover.set(key, 0);
-  }
-  let unused = 0;
-  for (const qty of leftover.values()) unused += qty;
-  const unmatched = rows.filter((row) => (assigned.get(String(row.productId || "").trim().toLowerCase()) ?? 0) === 0);
-  if (unused > 0 && unmatched.length === 1) {
-    const key = String(unmatched[0]?.productId || "").trim().toLowerCase();
-    if (key) assigned.set(key, (assigned.get(key) ?? 0) + unused);
   }
   return assigned;
 }

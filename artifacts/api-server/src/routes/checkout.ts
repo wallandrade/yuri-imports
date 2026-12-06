@@ -30,9 +30,9 @@ import { applyStoreCreditToOrder } from "../lib/store-credits";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
 import { PageStockPriceChangedError, loadPageStockViews, releasePageStockReservations } from "../lib/page-stock";
 import {
-  maxLineQuantityFromEnv,
+  mainOrderLineQuantity,
   orderLinePrices,
-  parseOrderLineQuantity,
+  showPageStockLineQuantity,
   sentPriceMatchesLine,
   unitPriceForOrderLine,
   type PageStockCommitLine,
@@ -236,23 +236,23 @@ router.post("/checkout/pix", async (req, res) => {
       res.status(400).json({ error: "INVALID_INPUT", message: "Carrinho vazio." });
       return;
     }
-    const maxLineQty = maxLineQuantityFromEnv(process.env.PAGE_STOCK_MAX_LINE_QTY);
-    for (const item of productItems) {
-      if (!String(item?.id || "").trim()) continue;
-      if (!parseOrderLineQuantity(item?.quantity, maxLineQty).ok) {
-        res.status(400).json({
-          error: "INVALID_QUANTITY",
-          message: `Informe uma quantidade inteira de 1 até ${maxLineQty} por produto.`,
-        });
-        return;
-      }
-    }
-
     const productIds = Array.from(new Set(productItems.map((p) => String(p?.id || "")).filter(Boolean)));
     let productRows = new Map<string, typeof productsTable.$inferSelect>();
     if (productIds.length > 0) {
       const rows = await db.select().from(productsTable).where(inArray(productsTable.id, productIds));
       productRows = new Map(rows.map((row) => [row.id, row]));
+    }
+    for (const item of productItems) {
+      const productId = String(item?.id || "").trim();
+      const product = productRows.get(productId);
+      if (!product?.showPageStock) continue;
+      if (!showPageStockLineQuantity(item?.quantity).ok) {
+        res.status(400).json({
+          error: "INVALID_QUANTITY",
+          message: "Informe uma quantidade inteira de 1 até 9999 neste produto.",
+        });
+        return;
+      }
     }
 
     const flashReservationId = String(req.body?.flashReservationId || "").trim();
@@ -305,8 +305,8 @@ router.post("/checkout/pix", async (req, res) => {
     const orderProducts = productItems
       .map((item) => {
         const productId = String(item.id || "").trim();
-        const quantity = Number(item.quantity) || 0;
-        if (!productId || quantity <= 0) return null;
+        const quantity = mainOrderLineQuantity(item.quantity);
+        if (!productId || quantity == null) return null;
 
         const current = productRows.get(productId);
         if (!current || isOrderProductBlocked(current)) {
@@ -561,7 +561,7 @@ router.post("/checkout/pix", async (req, res) => {
       sellerCommissionRateSnapshot: String(sellerCommissionRateSnapshot),
       couponCode:          normalizedCouponCode,
       discountAmount:      computedDiscountAmount > 0 ? String(computedDiscountAmount) : null,
-    }, flashPlan?.reservationId ?? null, { lines: pageStockLines });
+    }, flashPlan?.reservationId ?? null, { lines: pageStockLines, clientIp: req.ip || null });
     } catch (err) {
       if (err instanceof FlashOfferExpiredError) {
         res.status(409).json({ error: "FLASH_EXPIRED", message: "Essa oferta expirou." });
