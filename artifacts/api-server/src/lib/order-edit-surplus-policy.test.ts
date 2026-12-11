@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   computeOrderEditSurplus,
   effectivePrepaidAmount,
+  listPaymentProofs,
   nextStatusAfterOrderEdit,
+  paymentProofsDropped,
+  planSellerOrderItemEdit,
   shouldFillMissingPaidAmount,
 } from "./order-edit-surplus-policy";
 
@@ -103,4 +106,107 @@ test("pedido pago sem paidAmount grava o total atual como pago", () => {
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: null, isPaidStatus: true }), true);
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: 440, isPaidStatus: true }), false);
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: null, isPaidStatus: false }), false);
+});
+
+const TWO_PROOFS = [
+  "data:image/jpeg;base64,comprovante-um",
+  "data:image/png;base64,comprovante-dois",
+];
+
+test("vendedor limitado remove produto e mantém os comprovantes e o concluído", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "completed",
+    previousTotal: 200,
+    newTotal: 140,
+    paidAmount: 200,
+    proofUrl: TWO_PROOFS[1],
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.allowed, true);
+  assert.equal(plan.status, "completed");
+  assert.deepEqual(plan.proofUrls, TWO_PROOFS);
+  assert.equal(plan.proofUrl, TWO_PROOFS[1]);
+  assert.equal(plan.mustResubmitProofs, false);
+});
+
+test("vendedor limitado adiciona produto, guarda os comprovantes e não pede reenvio", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "completed",
+    previousTotal: 200,
+    newTotal: 260,
+    paidAmount: 200,
+    proofUrl: TWO_PROOFS[1],
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.allowed, true);
+  assert.equal(plan.status, "completed");
+  assert.deepEqual(plan.proofUrls, TWO_PROOFS);
+  assert.equal(plan.mustResubmitProofs, false);
+  assert.equal(listPaymentProofs(plan.proofUrl, plan.proofUrls).length, 2);
+});
+
+test("sem comprovante, total acima do pago ainda pede a diferença", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 200,
+    newTotal: 260,
+    paidAmount: 200,
+    proofUrls: [],
+  });
+  assert.equal(plan.status, "awaiting_payment");
+  assert.deepEqual(plan.proofUrls, []);
+  assert.equal(plan.mustResubmitProofs, false);
+});
+
+test("PIX já pago não perde a confirmação quando o item sai e o total ainda cabe", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 200,
+    newTotal: 150,
+    paidAmount: 200,
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.status, "paid");
+  assert.equal(plan.mustResubmitProofs, false);
+  assert.deepEqual(plan.proofUrls, TWO_PROOFS);
+});
+
+test("vendedora continua sem editar o pedido", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "vendedora", isPrimary: false },
+    currentStatus: "pending",
+    previousTotal: 80,
+    newTotal: 40,
+    paidAmount: null,
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.allowed, false);
+  assert.equal(plan.status, "pending");
+  assert.deepEqual(plan.proofUrls, TWO_PROOFS);
+  assert.equal(plan.mustResubmitProofs, false);
+});
+
+test("comprovante some na leitura depois da edição e a lista anterior cobre a falta", () => {
+  assert.equal(paymentProofsDropped(
+    { proofUrl: TWO_PROOFS[1], proofUrls: JSON.stringify(TWO_PROOFS) },
+    { proofUrl: null, proofUrls: null },
+  ), true);
+  assert.equal(paymentProofsDropped(
+    { proofUrl: TWO_PROOFS[1], proofUrls: JSON.stringify(TWO_PROOFS) },
+    { proofUrl: TWO_PROOFS[1], proofUrls: JSON.stringify(TWO_PROOFS) },
+  ), false);
+});
+
+test("concluído com total ainda coberto não volta para pago", () => {
+  assert.equal(nextStatusAfterOrderEdit({
+    currentStatus: "completed",
+    newTotal: 140,
+    paidAmount: 200,
+    isPaidStatus: true,
+    previousTotal: 200,
+  }), "completed");
 });

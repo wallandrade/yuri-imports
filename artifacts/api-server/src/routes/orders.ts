@@ -125,7 +125,9 @@ import {
   qtyByProductId,
 } from "../lib/reshipment-profit";
 import {
+  listPaymentProofs,
   nextStatusAfterOrderEdit,
+  paymentProofsDropped,
   roundOrderMoney,
   shouldFillMissingPaidAmount,
 } from "../lib/order-edit-surplus-policy";
@@ -2567,6 +2569,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     const currentTotal   = Number(current[0].total);
     const currentStatus  = current[0].status;
     const paidAmount     = current[0].paidAmount ? Number(current[0].paidAmount) : null;
+    const proofSnapshot = {
+      proofUrl: current[0].proofUrl,
+      proofUrls: current[0].proofUrls,
+    };
     const storeCreditFromEdit = roundOrderMoney(current[0].storeCreditFromEdit);
     const storeCreditWithheldFromEdit = roundOrderMoney(current[0].storeCreditWithheldFromEdit);
     const isPaid         = currentStatus === "paid" || currentStatus === "completed";
@@ -2717,6 +2723,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       storeCreditWithheldFromEdit,
       isPaidStatus: isPaid,
       previousTotal: currentTotal,
+      hasPaymentProofs: listPaymentProofs(proofSnapshot.proofUrl, proofSnapshot.proofUrls).length > 0,
     });
 
     const nextAddressCep = address?.cep !== undefined ? String(address.cep || "").trim() || null : undefined;
@@ -2839,8 +2846,20 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
     }
 
-    const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
+    let updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!updated[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+
+    if (paymentProofsDropped(proofSnapshot, updated[0])) {
+      await db.update(ordersTable)
+        .set({
+          proofUrl: proofSnapshot.proofUrl,
+          proofUrls: proofSnapshot.proofUrls,
+          updatedAt: new Date(),
+        })
+        .where(buildAdminOrderWhere(id, adminScope));
+      updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
+      if (!updated[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+    }
 
     broadcastNotification({ type: "order_updated", data: { id } });
     const walletNote = walletCredit.credited > 0
