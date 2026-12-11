@@ -1044,6 +1044,7 @@ import { AdminOrdersChargesSearchShell } from "@/components/AdminOrdersChargesSe
 import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
+import { mergeOrderPaymentProofs } from "@/lib/order-edit-proofs";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 
@@ -4416,7 +4417,11 @@ export default function Admin() {
         order: AdminOrder;
         walletCredit?: { credited?: number; skipped?: string | null };
       };
-      setOrders((prev) => prev.map((o) => o.id === editOrderModal.id ? { ...data.order, proofUrls: o.proofUrls } : o));
+      setOrders((prev) => prev.map((o) => {
+        if (o.id !== editOrderModal.id) return o;
+        const proofs = mergeOrderPaymentProofs(o, data.order);
+        return { ...data.order, proofUrl: proofs.proofUrl, proofUrls: proofs.proofUrls };
+      }));
       const creditedWallet = Number(data.walletCredit?.credited || 0);
       if (creditedWallet > 0.01) {
         toast.success(`Pedido editado. ${formatCurrency(creditedWallet)} creditado na carteira do cliente.`);
