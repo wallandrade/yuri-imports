@@ -1037,7 +1037,7 @@ import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
 import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs, previewOrderEditSettlement } from "@/lib/order-edit-proofs";
-import { remainingOrderPayable } from "../../../api-server/src/lib/order-store-credit-policy.ts";
+import { remainingOrderPayable } from "@/lib/order-store-credit-money";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 

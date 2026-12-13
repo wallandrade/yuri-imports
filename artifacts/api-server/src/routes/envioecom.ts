@@ -1418,6 +1418,10 @@ router.post("/admin/envioecom/orders/:id/labels", requireAdminAuth, forbidSeller
     }
 
     const { order } = loaded;
+    if (openEditBalance(order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+      return;
+    }
     const { packages: shipmentPackages, pkg: targetPackage } = await requirePackageForSplit(order, req.body);
     const cancelStatus = targetPackage?.envioecomStatus || order.envioecomStatus;
     if (isEnvioEcomCancelStatus(cancelStatus)) {
@@ -1761,6 +1765,10 @@ router.post("/admin/envioecom/orders/:id/sync", requireAdminAuth, forbidSellerSt
     }
 
     const { order } = loaded;
+    if (openEditBalance(order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+      return;
+    }
     const { packages: shipmentPackages, pkg: targetPackage } = await requirePackageForSplit(order, req.body);
     let bodyShipmentId = String(req.body?.shipment_id || req.body?.shipping_id || "").trim();
     let bodyBarcode = String(req.body?.barcode || "").trim();

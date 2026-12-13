@@ -132,6 +132,9 @@ import {
   pendingNetEditSettlement,
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
+  proofConfirmedPaidAmount,
+  recomputeLockedOrderEdit,
+  reconcileManualPaidAmount,
   roundOrderMoney,
   orderEditWillCreditWallet,
   saveOrderEditWithSurplus,
@@ -1960,28 +1963,43 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
     const wasAlreadyPaid = order.status === "paid" || order.status === "completed" || Number(order.paidAmount || 0) > 0;
     const settled = await db.transaction(async (tx) => {
       await lockOrderForWallet(tx, id);
+      const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
+      if (!locked) return { applied: 0, balance: 0, alreadyCovered: false as const };
+      const freshRemaining = remainingOrderPayable({
+        status: locked.status,
+        total: Number(locked.total),
+        paidAmount: locked.paidAmount != null ? Number(locked.paidAmount) : null,
+        storeCreditFromEdit: locked.storeCreditFromEdit != null ? Number(locked.storeCreditFromEdit) : null,
+        storeCreditWithheldFromEdit: locked.storeCreditWithheldFromEdit != null ? Number(locked.storeCreditWithheldFromEdit) : null,
+        storeCreditUsed: locked.storeCreditUsed != null ? Number(locked.storeCreditUsed) : null,
+        subtotal: locked.subtotal != null ? Number(locked.subtotal) : null,
+        shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
+        insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
+        discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
+      });
+      if (freshRemaining <= 0) return { applied: 0, balance: 0, alreadyCovered: true as const };
       const debit = await debitStoreCreditForOrder({
         userId,
         orderId: id,
-        requestedAmount: remaining,
+        requestedAmount: freshRemaining,
         tx,
       });
-      if (debit.applied <= 0) return debit;
+      if (debit.applied <= 0) return { ...debit, alreadyCovered: false as const };
       const next = nextTotalsAfterStoreCreditApply({
-        remaining,
+        remaining: freshRemaining,
         availableBalance: debit.applied,
-        currentTotal: Number(order.total),
-        currentStoreCreditUsed: Number(order.storeCreditUsed || 0),
-        affiliateCreditUsed: Number(order.affiliateCreditUsed || 0),
-        currentPaymentMethod: order.paymentMethod,
-        currentStatus: order.status,
-        paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
-        storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
-        storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
-        subtotal: order.subtotal != null ? Number(order.subtotal) : null,
-        shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
-        insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
-        discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
+        currentTotal: Number(locked.total),
+        currentStoreCreditUsed: Number(locked.storeCreditUsed || 0),
+        affiliateCreditUsed: Number(locked.affiliateCreditUsed || 0),
+        currentPaymentMethod: locked.paymentMethod,
+        currentStatus: locked.status,
+        paidAmount: locked.paidAmount != null ? Number(locked.paidAmount) : null,
+        storeCreditFromEdit: locked.storeCreditFromEdit != null ? Number(locked.storeCreditFromEdit) : null,
+        storeCreditWithheldFromEdit: locked.storeCreditWithheldFromEdit != null ? Number(locked.storeCreditWithheldFromEdit) : null,
+        subtotal: locked.subtotal != null ? Number(locked.subtotal) : null,
+        shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
+        insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
+        discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
       });
       const updates: Record<string, unknown> = {
         total: next.nextTotal.toFixed(2),
@@ -1994,6 +2012,13 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
       return { ...debit, next };
     });
+    if ("alreadyCovered" in settled && settled.alreadyCovered) {
+      res.status(400).json({
+        error: "NOTHING_TO_APPLY",
+        message: "Este pedido já está pago, cancelado ou não tem valor pendente para abater.",
+      });
+      return;
+    }
     if (settled.applied <= 0) {
       res.status(400).json({
         error: "NO_BALANCE",
@@ -2126,6 +2151,13 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         couponCode: ordersTable.couponCode,
         total: ordersTable.total,
         paidAmount: ordersTable.paidAmount,
+        storeCreditUsed: ordersTable.storeCreditUsed,
+        storeCreditFromEdit: ordersTable.storeCreditFromEdit,
+        storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+        subtotal: ordersTable.subtotal,
+        shippingCost: ordersTable.shippingCost,
+        insuranceAmount: ordersTable.insuranceAmount,
+        discountAmount: ordersTable.discountAmount,
         clientName: ordersTable.clientName,
         shippingType: ordersTable.shippingType,
       })
@@ -2162,16 +2194,47 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     }
 
     let couponCodeToIncrement: string | null = null;
+    let primaryMarkedOpenBalance = false;
     if (isBeingPaid) {
       if (!wasAlreadyPaid && existing[0]?.couponCode) {
         couponCodeToIncrement = existing[0].couponCode;
       }
-      // Manual paid/completed confirmation should reflect at least the current order total.
-      const currentTotal = Number(existing[0]?.total ?? 0);
-      const currentPaidAmount = Number(existing[0]?.paidAmount ?? 0);
-      const reconciledPaidAmount = Math.max(currentPaidAmount, currentTotal);
-      if (reconciledPaidAmount > 0) {
-        updates.paidAmount = String(reconciledPaidAmount);
+      const money = existing[0];
+      const reconciled = reconcileManualPaidAmount({
+        isPrimary: Boolean(getAdminScope(req)?.isPrimary),
+        order: {
+          status: money.status,
+          total: Number(money.total ?? 0),
+          paidAmount: money.paidAmount != null ? Number(money.paidAmount) : null,
+          storeCreditUsed: money.storeCreditUsed != null ? Number(money.storeCreditUsed) : null,
+          storeCreditFromEdit: money.storeCreditFromEdit != null ? Number(money.storeCreditFromEdit) : null,
+          storeCreditWithheldFromEdit: money.storeCreditWithheldFromEdit != null ? Number(money.storeCreditWithheldFromEdit) : null,
+          subtotal: money.subtotal != null ? Number(money.subtotal) : null,
+          shippingCost: money.shippingCost != null ? Number(money.shippingCost) : null,
+          insuranceAmount: money.insuranceAmount != null ? Number(money.insuranceAmount) : null,
+          discountAmount: money.discountAmount != null ? Number(money.discountAmount) : null,
+        },
+      });
+      if (reconciled.blocked) {
+        res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+        return;
+      }
+      if (openEditBalance({
+        status: money.status,
+        total: Number(money.total ?? 0),
+        paidAmount: money.paidAmount != null ? Number(money.paidAmount) : null,
+        storeCreditUsed: money.storeCreditUsed != null ? Number(money.storeCreditUsed) : null,
+        storeCreditFromEdit: money.storeCreditFromEdit != null ? Number(money.storeCreditFromEdit) : null,
+        storeCreditWithheldFromEdit: money.storeCreditWithheldFromEdit != null ? Number(money.storeCreditWithheldFromEdit) : null,
+        subtotal: money.subtotal != null ? Number(money.subtotal) : null,
+        shippingCost: money.shippingCost != null ? Number(money.shippingCost) : null,
+        insuranceAmount: money.insuranceAmount != null ? Number(money.insuranceAmount) : null,
+        discountAmount: money.discountAmount != null ? Number(money.discountAmount) : null,
+      }) > 0.01) {
+        primaryMarkedOpenBalance = true;
+      }
+      if (reconciled.paidAmount != null) {
+        updates.paidAmount = String(reconciled.paidAmount);
       }
     }
 
@@ -2232,7 +2295,11 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       awaiting_payment: "Marcou aguardando pagamento",
     };
     if (currentStatus !== nextStatus) {
-      recordAdminActivity(req, id, "status", statusLabels[nextStatus] || `Status: ${nextStatus}`, `De ${currentStatus} para ${nextStatus}`);
+      const who = String((req as { adminSession?: { username?: string } }).adminSession?.username || "").trim();
+      const detail = primaryMarkedOpenBalance
+        ? `De ${currentStatus} para ${nextStatus} com diferença em aberto${who ? ` por ${who}` : ""}`
+        : `De ${currentStatus} para ${nextStatus}`;
+      recordAdminActivity(req, id, "status", statusLabels[nextStatus] || `Status: ${nextStatus}`, detail);
     }
     res.json({ ok: true, id, status });
   } catch (err) {
@@ -2509,6 +2576,13 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
         total: ordersTable.total,
         paidAmount: ordersTable.paidAmount,
         status: ordersTable.status,
+        storeCreditUsed: ordersTable.storeCreditUsed,
+        storeCreditFromEdit: ordersTable.storeCreditFromEdit,
+        storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+        subtotal: ordersTable.subtotal,
+        shippingCost: ordersTable.shippingCost,
+        insuranceAmount: ordersTable.insuranceAmount,
+        discountAmount: ordersTable.discountAmount,
         clientName: ordersTable.clientName,
       })
       .from(ordersTable)
@@ -2528,13 +2602,28 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
     }
     if (!urls.includes(proofData)) urls.push(proofData);
 
-    // Proof upload means payment was confirmed; reconcile paidAmount with at least the current total.
-    const proofCurrentTotal = Number(existing[0]?.total ?? 0);
-    const proofCurrentPaid = Number(existing[0]?.paidAmount ?? 0);
-    const proofPaidAmount = Math.max(proofCurrentPaid, proofCurrentTotal);
+    const proofRow = existing[0];
+    const confirmedPaid = proofConfirmedPaidAmount({
+      status: proofRow.status,
+      total: Number(proofRow.total ?? 0),
+      paidAmount: proofRow.paidAmount != null ? Number(proofRow.paidAmount) : null,
+      storeCreditUsed: proofRow.storeCreditUsed != null ? Number(proofRow.storeCreditUsed) : null,
+      storeCreditFromEdit: proofRow.storeCreditFromEdit != null ? Number(proofRow.storeCreditFromEdit) : null,
+      storeCreditWithheldFromEdit: proofRow.storeCreditWithheldFromEdit != null ? Number(proofRow.storeCreditWithheldFromEdit) : null,
+      subtotal: proofRow.subtotal != null ? Number(proofRow.subtotal) : null,
+      shippingCost: proofRow.shippingCost != null ? Number(proofRow.shippingCost) : null,
+      insuranceAmount: proofRow.insuranceAmount != null ? Number(proofRow.insuranceAmount) : null,
+      discountAmount: proofRow.discountAmount != null ? Number(proofRow.discountAmount) : null,
+    });
 
     await db.update(ordersTable)
-      .set({ proofUrl: proofData, proofUrls: JSON.stringify(urls), status: "completed", paidAmount: String(proofPaidAmount), updatedAt: new Date() })
+      .set({
+        proofUrl: proofData,
+        proofUrls: JSON.stringify(urls),
+        status: "completed",
+        ...(confirmedPaid != null ? { paidAmount: String(confirmedPaid) } : {}),
+        updatedAt: new Date(),
+      })
       .where(buildAdminOrderWhere(id, adminScope));
 
     await ensureOrderCommission(id);
@@ -2908,13 +2997,42 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       balance: null,
       userId: null,
     };
+    let lockedPlan: ReturnType<typeof recomputeLockedOrderEdit> | null = null;
     try {
       walletCredit = await saveOrderEditWithSurplus<StoreCreditTx>({
         transaction: (fn) => db.transaction(fn),
-        expectedCredit: willCredit ? surplusPlan.walletCredit : 0,
+        expectedCredit: () => (lockedPlan?.willCredit ? lockedPlan.surplus.walletCredit : 0),
         writeOrder: async (tx) => {
           await lockOrderForWallet(tx, id);
-          await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
+          const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
+          if (!locked) throw new Error("ORDER_NOT_FOUND");
+          lockedPlan = recomputeLockedOrderEdit({
+            merchandiseTotal: total,
+            skipWallet: skipWalletCredit === true,
+            actor: {
+              role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
+              isPrimary: Boolean(editorScope?.isPrimary),
+            },
+            row: {
+              status: locked.status,
+              total: Number(locked.total),
+              paidAmount: locked.paidAmount != null ? Number(locked.paidAmount) : null,
+              storeCreditUsed: locked.storeCreditUsed != null ? Number(locked.storeCreditUsed) : null,
+              storeCreditFromEdit: locked.storeCreditFromEdit != null ? Number(locked.storeCreditFromEdit) : null,
+              storeCreditWithheldFromEdit: locked.storeCreditWithheldFromEdit != null ? Number(locked.storeCreditWithheldFromEdit) : null,
+              subtotal: locked.subtotal != null ? Number(locked.subtotal) : null,
+              shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
+              insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
+              discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
+              proofUrl: locked.proofUrl,
+              proofUrls: locked.proofUrls,
+            },
+          });
+          await tx.update(ordersTable).set({
+            ...updates,
+            total: String(lockedPlan.storedTotal),
+            status: lockedPlan.status,
+          }).where(buildAdminOrderWhere(id, adminScope));
         },
         creditSurplus: (tx) => creditOrderEditSurplus({
           id,
@@ -2922,12 +3040,12 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           clientEmail: creditEmail,
           clientDocument: creditDocument,
           total,
-          paidAmount: recordedPaidAmount,
-          storeCreditFromEdit,
-          storeCreditWithheldFromEdit,
-          storeCreditUsed: current[0].storeCreditUsed,
+          paidAmount: lockedPlan?.paidAmount,
+          storeCreditFromEdit: lockedPlan?.storeCreditFromEdit,
+          storeCreditWithheldFromEdit: lockedPlan?.storeCreditWithheldFromEdit,
+          storeCreditUsed: lockedPlan?.storeCreditUsed,
           skipWallet: skipWalletCredit === true,
-          status: newStatus,
+          status: lockedPlan?.status,
           tx,
         }),
       });
@@ -2944,7 +3062,8 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
 
     await syncPageStockReservationsToLines(id, resolvedProducts);
 
-    if (!isPaid && (newStatus === "paid" || newStatus === "completed")) {
+    const settledStatus = lockedPlan?.status || newStatus;
+    if (!isPaid && (settledStatus === "paid" || settledStatus === "completed")) {
       await scheduleFilmagemPaidNotice(id);
     }
 
@@ -2958,7 +3077,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       await db.update(motoboyBookingsTable)
         .set({ isReleased: true, orderId: null })
         .where(eq(motoboyBookingsTable.orderId, id));
-      if (newStatus === "paid" || newStatus === "completed") {
+      if (settledStatus === "paid" || settledStatus === "completed") {
         void allocateShippingSlot(id);
       }
     }
@@ -3963,6 +4082,10 @@ router.put("/admin/orders/:id/shipments", requireAdminAuth, forbidSellerStaff, a
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
+    if (openEditBalance(order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+      return;
+    }
     const packagesInput = Array.isArray(req.body?.packages) ? req.body.packages : [];
     const saved = await saveOrderShipmentAllocation(order, packagesInput);
     recordAdminActivity(
@@ -4485,6 +4608,10 @@ router.patch("/admin/orders/:id/manual-tracking", requireAdminAuth, forbidSeller
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
+    if (openEditBalance(order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+      return;
+    }
     const pkg = await getOrderShipment(id, packageId);
     if (!pkg) {
       res.status(404).json({ error: "NOT_FOUND", message: "Pacote de envio não encontrado." });
@@ -4559,6 +4686,10 @@ router.patch("/admin/orders/:id/tracking-code", requireAdminAuth, forbidSellerSt
     const current = existing[0];
     if (!current) {
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
+      return;
+    }
+    if (openEditBalance(current) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
 

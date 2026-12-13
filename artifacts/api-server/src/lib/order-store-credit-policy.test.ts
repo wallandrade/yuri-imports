@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applySerializedAbatements,
   isOrderOpenForStoreCredit,
   nextTotalsAfterStoreCreditApply,
   remainingOrderPayable,
@@ -239,4 +240,45 @@ test("abate da diferença de crédito cobra no máximo 50 e não reduz o total",
 test("pedido ja pago nao abre para abater", () => {
   assert.equal(isOrderOpenForStoreCredit("paid"), false);
   assert.equal(isOrderOpenForStoreCredit("pending"), true);
+});
+
+test("dois abates paralelos da diferença debitam 50 uma vez", async () => {
+  const row = {
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditUsed: 0,
+    subtotal: 150,
+  };
+  const serial = applySerializedAbatements({ times: 2, wallet: 200, row });
+  assert.equal(serial.debited, 50);
+  assert.equal(serial.storeCreditUsed, 50);
+  assert.equal(serial.wallet, 150);
+
+  let current = { ...row };
+  let wallet = 200;
+  let locked = false;
+  const waiters: Array<() => void> = [];
+  async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+    while (locked) await new Promise<void>((resolve) => { waiters.push(resolve); });
+    locked = true;
+    try {
+      return await fn();
+    } finally {
+      locked = false;
+      waiters.shift()?.();
+    }
+  }
+  async function abate() {
+    return withLock(async () => {
+      await Promise.resolve();
+      const before = applySerializedAbatements({ times: 1, wallet, row: current });
+      current = { ...current, storeCreditUsed: before.storeCreditUsed, status: before.storeCreditUsed >= 50 ? "paid" : current.status };
+      wallet = before.wallet;
+      return before.debited;
+    });
+  }
+  const [first, second] = await Promise.all([abate(), abate()]);
+  assert.equal(first + second, 50);
+  assert.equal(current.storeCreditUsed, 50);
 });

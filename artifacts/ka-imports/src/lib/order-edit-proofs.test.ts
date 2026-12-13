@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs, previewOrderEditSettlement } from "./order-edit-proofs";
+import { remainingOrderPayable } from "./order-store-credit-money";
 import { isOnSendCard } from "./send-card-list";
 
 const PROOFS = [
@@ -27,7 +28,7 @@ test("pedido de 100 que vai a 150 sai da fila e a diferença reabre sem novo com
     { proofUrl: proofs[1], proofUrls: proofs },
     { proofUrl: proofs[1], proofUrls: proofs },
   );
-  assert.equal(openOrderEditBalance({ total: 150, paidAmount: 100 }), 50);
+  assert.equal(openOrderEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100 }), 50);
   assert.equal(isOnSendCard({ id: "p", status: "awaiting_payment", total: 150, paidAmount: 100, enviado: false }), false);
   assert.equal(isOnSendCard({ id: "c", status: "completed", total: 150, paidAmount: 100, enviado: false }), false);
   assert.equal(orderEditRequiresResubmittedProofs({
@@ -37,7 +38,7 @@ test("pedido de 100 que vai a 150 sai da fila e a diferença reabre sem novo com
 });
 
 test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo", () => {
-  const due = openOrderEditBalance({ total: 150, paidAmount: 100, storeCreditFromEdit: 20 });
+  const due = openOrderEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100, storeCreditFromEdit: 20 });
   assert.equal(due, 70);
   assert.equal(isOnSendCard({
     id: "r",
@@ -49,6 +50,11 @@ test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo"
     reshipment: { id: "rs", status: "reenvio_pronto_para_envio" },
   }), false);
   assert.equal(openOrderEditBalance({ total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
+});
+
+test("cartão e PIX parcial não abrem diferença de edição", () => {
+  assert.equal(openOrderEditBalance({ status: "paid", total: 200, paidAmount: 50 }), 0);
+  assert.equal(remainingOrderPayable({ status: "awaiting_payment", total: 150, paidAmount: 100, subtotal: 150 }), 50);
 });
 
 test("PIX pendente com saldo não vira cobrança de diferença", () => {

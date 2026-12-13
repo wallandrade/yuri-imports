@@ -14,12 +14,18 @@ import {
   paidAmountForConfirmedPix,
   pendingNetEditSettlement,
   walletRefundBlocksEdit,
+  applySerializedEdits,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
+  proofConfirmedPaidAmount,
   recognizedOrderReceipt,
+  recomputeLockedOrderEdit,
+  reconcileManualPaidAmount,
+  roundOrderMoney,
   shouldFillMissingPaidAmount,
+  statusAfterDifferencePix,
 } from "./order-edit-surplus-policy";
 import { buildDre } from "./financial-dre";
 
@@ -273,7 +279,7 @@ test("vendedor limitado adiciona produto, guarda os comprovantes e segura a dife
   assert.deepEqual(plan.proofUrls, TWO_PROOFS);
   assert.equal(plan.mustResubmitProofs, false);
   assert.equal(listPaymentProofs(plan.proofUrl, plan.proofUrls).length, 2);
-  assert.equal(openEditBalance({ total: 150, paidAmount: 100 }), 50);
+  assert.equal(openEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100 }), 50);
   assert.equal(recognizedOrderReceipt({ total: 150, paidAmount: 100 }), 100);
   assert.equal(isOpenShippingListOrder({
     status: plan.status,
@@ -507,4 +513,132 @@ test("concluído com total ainda coberto não volta para pago", () => {
     isPaidStatus: true,
     previousTotal: 200,
   }), "completed");
+});
+
+test("PIX parcial e cartão não travam o envio", () => {
+  assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
+  assert.equal(openEditBalance({ status: "pending", total: 200, paidAmount: 50, subtotal: 200 }), 0);
+  assert.equal(openEditBalance({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 50);
+  assert.equal(recognizedOrderReceipt({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 100);
+});
+
+test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 200,
+    newTotal: 1000,
+    paidAmount: 200,
+  });
+  assert.equal(plan.status, "awaiting_payment");
+  const order = { status: plan.status, total: 1000, paidAmount: 200, subtotal: 1000 };
+  assert.equal(reconcileManualPaidAmount({ isPrimary: false, order }).blocked, true);
+  assert.equal(proofConfirmedPaidAmount(order), null);
+  const primary = reconcileManualPaidAmount({ isPrimary: true, order });
+  assert.equal(primary.blocked, false);
+  assert.equal(primary.paidAmount, null);
+  assert.equal(reconcileManualPaidAmount({
+    isPrimary: false,
+    order: { status: "pending", total: 200, paidAmount: null },
+  }).paidAmount, 200);
+});
+
+test("PIX da diferença usa a cobertura e não deixa a trava presa", () => {
+  const coveredByWallet = statusAfterDifferencePix({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditUsed: 50,
+    subtotal: 150,
+  }, 0);
+  assert.equal(coveredByWallet.status, "paid");
+  assert.equal(coveredByWallet.paidAmount, 100);
+  const returned = statusAfterDifferencePix({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditFromEdit: 40,
+    subtotal: 150,
+  }, 50);
+  assert.equal(returned.paidAmount, 150);
+  assert.equal(returned.status, "awaiting_payment");
+});
+
+test("duas edições 440 para 350 creditam 90 uma vez", async () => {
+  const twice = applySerializedEdits({
+    start: { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440 },
+    merchandiseTotal: 350,
+    times: 2,
+  });
+  assert.equal(twice.credited, 90);
+  assert.equal(twice.storeCreditFromEdit, 90);
+  assert.equal(twice.total, 350);
+
+  let row = { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440 };
+  let locked = false;
+  const waiters: Array<() => void> = [];
+  async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+    while (locked) await new Promise<void>((resolve) => { waiters.push(resolve); });
+    locked = true;
+    try {
+      return await fn();
+    } finally {
+      locked = false;
+      const next = waiters.shift();
+      next?.();
+    }
+  }
+  async function edit() {
+    return withLock(async () => {
+      await Promise.resolve();
+      const fresh = recomputeLockedOrderEdit({
+        merchandiseTotal: 350,
+        skipWallet: false,
+        actor: { role: "admin", isPrimary: true },
+        row,
+      });
+      row = {
+        ...row,
+        total: fresh.storedTotal,
+        status: fresh.status,
+        storeCreditFromEdit: roundOrderMoney((row.storeCreditFromEdit || 0) + fresh.surplus.fromEditIncrease),
+        storeCreditUsed: fresh.surplus.nextStoreCreditUsed,
+      };
+      return fresh.surplus.walletCredit;
+    });
+  }
+  const [first, second] = await Promise.all([edit(), edit()]);
+  assert.equal(roundOrderMoney(first + second), 90);
+  assert.equal(row.storeCreditFromEdit, 90);
+});
+
+test("rotas de envio recusam diferença aberta e o webhook da transportadora não", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../routes");
+  const orders = readFileSync(path.join(root, "orders.ts"), "utf8");
+  const envio = readFileSync(path.join(root, "envioecom.ts"), "utf8");
+  const superfrete = readFileSync(path.join(root, "superfrete.ts"), "utf8");
+  const webhooks = readFileSync(path.join(root, "webhooks.ts"), "utf8");
+  function slice(source: string, start: string, end: string) {
+    const from = source.indexOf(start);
+    assert.ok(from >= 0, start);
+    const until = source.indexOf(end, from + start.length);
+    return source.slice(from, until > from ? until : undefined);
+  }
+  for (const start of [
+    'router.put("/admin/orders/:id/shipments"',
+    'router.patch("/admin/orders/:id/manual-tracking"',
+    'router.patch("/admin/orders/:id/tracking-code"',
+  ]) {
+    assert.match(slice(orders, start, "\nrouter."), /openEditBalance/);
+  }
+  assert.match(slice(orders, 'router.patch("/admin/orders/:id/status"', "\nrouter."), /reconcileManualPaidAmount/);
+  assert.match(slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter."), /proofConfirmedPaidAmount/);
+  assert.match(slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines"), /recomputeLockedOrderEdit/);
+  assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
+  assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /openEditBalance/);
+  assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /openEditBalance/);
+  assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/labels"', "\nrouter."), /openEditBalance/);
+  assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/sync"', "\nrouter."), /openEditBalance/);
+  assert.equal(webhooks.includes("OPEN_BALANCE"), false);
+  assert.equal(slice(envio, 'router.post("/webhook/envioecom"', "\nrouter.").includes("openEditBalance"), false);
 });

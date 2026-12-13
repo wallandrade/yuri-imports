@@ -35,7 +35,49 @@ import { markSubscriptionFromWebhook } from "../lib/customer-subscription";
 import { confirmRaffleReservationPayment } from "../lib/raffle-payment";
 import { isOutboundRealEvent } from "../lib/outbound-webhook-url";
 import { requirePrimaryAdmin } from "./admin-auth";
-import { paidAmountForConfirmedPix } from "../lib/order-edit-surplus-policy";
+import { paidAmountForConfirmedPix, statusAfterDifferencePix } from "../lib/order-edit-surplus-policy";
+
+const differenceParentColumns = {
+  id: ordersTable.id,
+  status: ordersTable.status,
+  total: ordersTable.total,
+  paidAmount: ordersTable.paidAmount,
+  clientName: ordersTable.clientName,
+  storeCreditUsed: ordersTable.storeCreditUsed,
+  storeCreditFromEdit: ordersTable.storeCreditFromEdit,
+  storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+  subtotal: ordersTable.subtotal,
+  shippingCost: ordersTable.shippingCost,
+  insuranceAmount: ordersTable.insuranceAmount,
+  discountAmount: ordersTable.discountAmount,
+};
+
+function differencePixSettlement(order: {
+  status: string | null;
+  total: string | number | null;
+  paidAmount: string | number | null;
+  storeCreditUsed: string | number | null;
+  storeCreditFromEdit: string | number | null;
+  storeCreditWithheldFromEdit: string | number | null;
+  subtotal: string | number | null;
+  shippingCost: string | number | null;
+  insuranceAmount: string | number | null;
+  discountAmount: string | number | null;
+}, addedAmount: number) {
+  const asNumber = (value: string | number | null | undefined) => value != null && value !== "" ? Number(value) : null;
+  return statusAfterDifferencePix({
+    status: order.status,
+    total: Number(order.total ?? 0),
+    paidAmount: asNumber(order.paidAmount),
+    storeCreditUsed: asNumber(order.storeCreditUsed),
+    storeCreditFromEdit: asNumber(order.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: asNumber(order.storeCreditWithheldFromEdit),
+    subtotal: asNumber(order.subtotal),
+    shippingCost: asNumber(order.shippingCost),
+    insuranceAmount: asNumber(order.insuranceAmount),
+    discountAmount: asNumber(order.discountAmount),
+  }, addedAmount);
+}
 
 const router: IRouter = Router();
 
@@ -211,24 +253,15 @@ async function handleCallback(body: GatewayCallback) {
 
           if (confirmed && row.orderId) {
             const parentOrder = await db
-              .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount, clientName: ordersTable.clientName })
+              .select(differenceParentColumns)
               .from(ordersTable)
               .where(eq(ordersTable.id, row.orderId))
               .limit(1);
 
             if (parentOrder[0]) {
-              const orderTotal = Number(parentOrder[0].total ?? 0);
-              const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-              const diffPaid = Number(row.amount ?? 0);
-              const totalPaid = alreadyPaid + diffPaid;
-
-              // If cumulative payments cover the order total, mark as paid
-              let newOrderStatus = totalPaid >= orderTotal - 0.01
-                ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-                : "awaiting_payment";
-              if ((parentOrder[0].status === "paid" || parentOrder[0].status === "completed") && newOrderStatus === "awaiting_payment") {
-                newOrderStatus = parentOrder[0].status;
-              }
+              const settled = differencePixSettlement(parentOrder[0], Number(row.amount ?? 0));
+              const totalPaid = settled.paidAmount;
+              const newOrderStatus = settled.status;
               await db
                 .update(ordersTable)
                 .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
@@ -260,7 +293,7 @@ async function handleCallback(body: GatewayCallback) {
                 if (!parentWasPaid) await consumePromoStockForPaidOrder(row.orderId);
               }
 
-              console.log(`[WEBHOOK] Order ${row.orderId} auto-updated to ${newOrderStatus} after diff charge paid (paid=${totalPaid}, total=${orderTotal})`);
+              console.log(`[WEBHOOK] Order ${row.orderId} auto-updated to ${newOrderStatus} after diff charge paid (paid=${totalPaid}, total=${parentOrder[0].total})`);
             }
           }
           }
@@ -640,22 +673,15 @@ router.post("/webhook/pix/charge/:token/:chargeId", async (req, res) => {
         // Propagate to parent order if this is a diff charge
         if (rows[0]!.orderId) {
           const parentOrder = await db
-            .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount, clientName: ordersTable.clientName })
+            .select(differenceParentColumns)
             .from(ordersTable)
             .where(eq(ordersTable.id, rows[0]!.orderId))
             .limit(1);
 
           if (parentOrder[0]) {
-            const orderTotal   = Number(parentOrder[0].total ?? 0);
-            const alreadyPaid  = Number(parentOrder[0].paidAmount ?? 0);
-            const diffPaid     = Number(rows[0]!.amount ?? 0);
-            const totalPaid    = alreadyPaid + diffPaid;
-            let newOrderStatus = totalPaid >= orderTotal - 0.01
-              ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-              : "awaiting_payment";
-            if ((parentOrder[0].status === "paid" || parentOrder[0].status === "completed") && newOrderStatus === "awaiting_payment") {
-              newOrderStatus = parentOrder[0].status;
-            }
+            const settled = differencePixSettlement(parentOrder[0], Number(rows[0]!.amount ?? 0));
+            const totalPaid = settled.paidAmount;
+            const newOrderStatus = settled.status;
 
             await db
               .update(ordersTable)

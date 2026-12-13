@@ -2,7 +2,6 @@ import {
   amountStillToCollect,
   creditAlreadyNettedFromTotal,
   grossOrderPrice,
-  openEditBalance,
   roundOrderMoney,
 } from "./order-edit-surplus-policy";
 
@@ -101,12 +100,17 @@ export function nextTotalsAfterStoreCreditApply(input: {
   if (payingDifference) {
     const nextTotal = currentTotal;
     const nextPaidAmount = paid;
-    const balanceAfter = openEditBalance({
+    const balanceAfter = amountStillToCollect({
+      status: input.currentStatus,
       total: nextTotal,
       paidAmount: nextPaidAmount,
       storeCreditFromEdit: input.storeCreditFromEdit,
       storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
       storeCreditUsed: nextStoreCreditUsed,
+      subtotal: input.subtotal,
+      shippingCost: input.shippingCost,
+      insuranceAmount: input.insuranceAmount,
+      discountAmount: input.discountAmount,
     });
     const fullyCovered = toApply > 0 && balanceAfter <= 0;
     let nextStatus = input.currentStatus;
@@ -141,4 +145,52 @@ export function nextTotalsAfterStoreCreditApply(input: {
     fullyCovered,
     remainingAfter: fullyCovered ? 0 : nextTotal,
   };
+}
+
+/** Cada abate relê o que ainda falta. Duas chamadas não debitam a mesma diferença. */
+export function applySerializedAbatements(input: {
+  times: number;
+  wallet: number;
+  row: {
+    status?: string | null;
+    total?: number | null;
+    paidAmount?: number | null;
+    storeCreditFromEdit?: number | null;
+    storeCreditWithheldFromEdit?: number | null;
+    storeCreditUsed?: number | null;
+    subtotal?: number | null;
+    shippingCost?: number | null;
+    insuranceAmount?: number | null;
+    discountAmount?: number | null;
+  };
+}): { debited: number; storeCreditUsed: number; wallet: number } {
+  let row = { ...input.row };
+  let wallet = roundOrderMoney(input.wallet);
+  let debited = 0;
+  for (let i = 0; i < input.times; i += 1) {
+    const remaining = remainingOrderPayable(row);
+    const next = nextTotalsAfterStoreCreditApply({
+      remaining,
+      availableBalance: wallet,
+      currentTotal: roundOrderMoney(row.total),
+      currentStoreCreditUsed: roundOrderMoney(row.storeCreditUsed),
+      currentStatus: String(row.status || ""),
+      paidAmount: row.paidAmount,
+      storeCreditFromEdit: row.storeCreditFromEdit,
+      storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
+      subtotal: row.subtotal,
+      shippingCost: row.shippingCost,
+      insuranceAmount: row.insuranceAmount,
+      discountAmount: row.discountAmount,
+    });
+    wallet = roundOrderMoney(wallet - next.toApply);
+    debited = roundOrderMoney(debited + next.toApply);
+    row = {
+      ...row,
+      total: next.nextTotal,
+      storeCreditUsed: next.nextStoreCreditUsed,
+      status: next.nextStatus,
+    };
+  }
+  return { debited, storeCreditUsed: roundOrderMoney(row.storeCreditUsed), wallet };
 }

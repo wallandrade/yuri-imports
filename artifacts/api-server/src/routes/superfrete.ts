@@ -634,6 +634,10 @@ router.post("/admin/superfrete/orders/:id/labels", requireAdminAuth, forbidSelle
       res.status(loaded.error === "NOT_FOUND" ? 404 : 403).json({ error: loaded.error, message: "Pedido não encontrado." });
       return;
     }
+    if (openEditBalance(loaded.order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+      return;
+    }
     const { pkg } = await requirePackageForSplit(loaded.order, req.body);
     const target = pkg || loaded.order;
     const sfId = String(target.superfreteOrderId || "").trim();
@@ -675,6 +679,10 @@ router.post("/admin/superfrete/orders/:id/sync", requireAdminAuth, forbidSellerS
     const loaded = await loadOrderForAdmin(req, String(req.params.id || ""));
     if ("error" in loaded) {
       res.status(loaded.error === "NOT_FOUND" ? 404 : 403).json({ error: loaded.error, message: "Pedido não encontrado." });
+      return;
+    }
+    if (openEditBalance(loaded.order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
     const { pkg } = await requirePackageForSplit(loaded.order, req.body);

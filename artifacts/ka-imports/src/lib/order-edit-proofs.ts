@@ -4,7 +4,7 @@ import {
   creditAlreadyNettedFromTotal,
   openEditBalance,
   pendingNetEditSettlement,
-} from "../../../api-server/src/lib/order-edit-surplus-policy.ts";
+} from "./order-money";
 
 export type OrderProofSnapshot = {
   proofUrl?: string | null;

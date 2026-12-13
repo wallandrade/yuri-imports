@@ -142,13 +142,16 @@ export async function saveOrderEditWithSurplus<TTx>(input: {
   transaction: <T>(fn: (tx: TTx) => Promise<T>) => Promise<T>;
   writeOrder: (tx: TTx) => Promise<void>;
   creditSurplus: (tx: TTx) => Promise<WalletCreditOutcome>;
-  expectedCredit: number;
+  expectedCredit: number | (() => number);
 }): Promise<WalletCreditOutcome> {
   return input.transaction(async (tx) => {
     await input.writeOrder(tx);
     const wallet = await input.creditSurplus(tx);
+    const expectedCredit = typeof input.expectedCredit === "function"
+      ? input.expectedCredit()
+      : input.expectedCredit;
     if (walletRefundBlocksEdit({
-      expectedCredit: input.expectedCredit,
+      expectedCredit,
       skipped: wallet.skipped,
       credited: wallet.credited,
     })) {
@@ -283,10 +286,150 @@ export function nextStatusAfterOrderEdit(input: {
 export function openEditBalance(input: OrderCoverInput): number {
   const due = amountStillToCollect(input);
   if (due <= 0.01) return 0;
-  if (roundOrderMoney(input.paidAmount) > 0) return due;
   const status = String(input.status || "").trim().toLowerCase();
-  if (status === "awaiting_payment" || status === "paid" || status === "completed") return due;
+  // Só a edição que deixou o preço acima do coberto. PIX parcial e cartão não travam.
+  if (status === "awaiting_payment" || status === "completed") return due;
   return 0;
+}
+
+/** Marcar pago no admin. Sem diferença, o paidAmount sobe até o total, como na main. */
+export function reconcileManualPaidAmount(input: {
+  isPrimary: boolean;
+  order: OrderCoverInput;
+}): { blocked: boolean; paidAmount: number | null } {
+  const due = openEditBalance(input.order);
+  if (due > 0.01 && !input.isPrimary) return { blocked: true, paidAmount: null };
+  if (due > 0.01) return { blocked: false, paidAmount: null };
+  const paid = roundOrderMoney(input.order.paidAmount);
+  const total = roundOrderMoney(input.order.total);
+  const next = roundOrderMoney(Math.max(paid, total));
+  return { blocked: false, paidAmount: next > 0.01 ? next : null };
+}
+
+/** Comprovante não iguala paidAmount ao total enquanto a diferença da edição está aberta. */
+export function proofConfirmedPaidAmount(order: OrderCoverInput): number | null {
+  if (openEditBalance(order) > 0.01) return null;
+  const next = roundOrderMoney(Math.max(roundOrderMoney(order.paidAmount), roundOrderMoney(order.total)));
+  return next > 0.01 ? next : null;
+}
+
+/**
+ * PIX da diferença entra na cobertura (PIX + crédito − devolvido).
+ * A trava sai quando o coberto alcança o preço, e fica se o PIX não cobre o que voltou à carteira.
+ */
+export function statusAfterDifferencePix(order: OrderCoverInput, addedAmount: number): {
+  paidAmount: number;
+  status: string;
+} {
+  const nextPaid = roundOrderMoney(roundOrderMoney(order.paidAmount) + roundOrderMoney(addedAmount));
+  const due = amountStillToCollect({ ...order, paidAmount: nextPaid });
+  const current = String(order.status || "").trim().toLowerCase();
+  let status = due <= 0.01
+    ? (current === "completed" ? "completed" : "paid")
+    : "awaiting_payment";
+  if ((current === "paid" || current === "completed") && status === "awaiting_payment") {
+    status = current;
+  }
+  return { paidAmount: nextPaid, status };
+}
+
+export type LockedEditRow = OrderCoverInput & {
+  proofUrl?: string | null;
+  proofUrls?: string[] | string | null;
+};
+
+/** Plano de dinheiro a partir da linha já travada. Duas edições seguidas não creditam a mesma sobra. */
+export function recomputeLockedOrderEdit(input: {
+  merchandiseTotal: number;
+  skipWallet: boolean;
+  actor: { role: "admin" | "vendedora"; isPrimary: boolean };
+  row: LockedEditRow;
+}) {
+  const row = input.row;
+  const paidAmount = row.paidAmount != null ? roundOrderMoney(row.paidAmount) : null;
+  const editPlan = planSellerOrderItemEdit({
+    actor: input.actor,
+    currentStatus: String(row.status || ""),
+    previousTotal: roundOrderMoney(row.total),
+    newTotal: input.merchandiseTotal,
+    paidAmount: paidAmount && paidAmount > 0 ? paidAmount : null,
+    storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
+    storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
+    proofUrl: row.proofUrl,
+    proofUrls: row.proofUrls,
+  });
+  const netEdit = pendingNetEditSettlement({
+    merchandiseTotal: input.merchandiseTotal,
+    status: row.status,
+    paidAmount,
+    storeCreditUsed: row.storeCreditUsed,
+    storeCreditFromEdit: row.storeCreditFromEdit,
+    storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
+    total: row.total,
+    subtotal: row.subtotal,
+    shippingCost: row.shippingCost,
+    insuranceAmount: row.insuranceAmount,
+    discountAmount: row.discountAmount,
+    skipWallet: input.skipWallet,
+  });
+  const surplus = planOrderEditSurplusDisposition({
+    newTotal: input.merchandiseTotal,
+    paidAmount,
+    storeCreditUsed: row.storeCreditUsed,
+    storeCreditFromEdit: row.storeCreditFromEdit,
+    storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
+    total: row.total,
+    subtotal: row.subtotal,
+    shippingCost: row.shippingCost,
+    insuranceAmount: row.insuranceAmount,
+    discountAmount: row.discountAmount,
+    status: row.status,
+    skipWallet: input.skipWallet,
+  });
+  const status = netEdit?.status || editPlan.status;
+  return {
+    status,
+    storedTotal: netEdit ? netEdit.storedTotal : input.merchandiseTotal,
+    surplus,
+    paidAmount,
+    storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
+    storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
+    willCredit: orderEditWillCreditWallet(status, surplus.walletCredit, input.skipWallet),
+  };
+}
+
+/** Duas edições da mesma sobra, uma depois da outra, creditam o delta uma vez. */
+export function applySerializedEdits(input: {
+  start: LockedEditRow;
+  merchandiseTotal: number;
+  times: number;
+}): { credited: number; storeCreditFromEdit: number; total: number } {
+  let row = { ...input.start };
+  let credited = 0;
+  for (let i = 0; i < input.times; i += 1) {
+    const fresh = recomputeLockedOrderEdit({
+      merchandiseTotal: input.merchandiseTotal,
+      skipWallet: false,
+      actor: { role: "admin", isPrimary: true },
+      row,
+    });
+    credited = roundOrderMoney(credited + fresh.surplus.walletCredit);
+    row = {
+      ...row,
+      total: fresh.storedTotal,
+      status: fresh.status,
+      paidAmount: fresh.paidAmount,
+      storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit) + fresh.surplus.fromEditIncrease,
+      storeCreditUsed: fresh.surplus.nextStoreCreditUsed,
+    };
+  }
+  return {
+    credited,
+    storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
+    total: roundOrderMoney(row.total),
+  };
 }
 
 /** Receita já recebida, no máximo o preço bruto. Sem cobertura, vale o preço bruto. */
