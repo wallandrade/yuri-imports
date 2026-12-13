@@ -23,7 +23,7 @@ export async function resolveCustomerUserIdForOrder(order: {
   userId?: string | null;
   clientEmail?: string | null;
   clientDocument?: string | null;
-}): Promise<string | null> {
+}, tx?: StoreCreditTx): Promise<string | null> {
   const existing = String(order.userId || "").trim();
   if (existing) return existing;
 
@@ -37,7 +37,8 @@ export async function resolveCustomerUserIdForOrder(order: {
   if (document) matchers.push(sql`${documentDigitsSql(customerUsersTable.document)} = ${document}`);
   if (matchers.length === 0) return null;
 
-  const rows = await db
+  const reader = tx ?? db;
+  const rows = await reader
     .select({ id: customerUsersTable.id, email: customerUsersTable.email })
     .from(customerUsersTable)
     .where(or(...matchers))
@@ -85,7 +86,9 @@ export async function creditOrderEditSurplus(order: {
     return { credited: 0, skipped: "no_surplus", balance: null, userId: String(order.userId || "").trim() || null };
   }
 
-  const userId = plan.walletCredit > 0.01 ? await resolveCustomerUserIdForOrder(order) : String(order.userId || "").trim() || null;
+  const userId = plan.walletCredit > 0.01
+    ? await resolveCustomerUserIdForOrder(order, order.tx)
+    : String(order.userId || "").trim() || null;
   if (plan.walletCredit > 0.01 && !userId) {
     return { credited: 0, skipped: "no_account", balance: null, userId: null };
   }

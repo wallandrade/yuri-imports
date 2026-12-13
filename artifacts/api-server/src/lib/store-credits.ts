@@ -22,9 +22,13 @@ function roundMoney(value: number): number {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
-export async function getStoreCreditBalance(userId: string): Promise<number> {
+export async function getStoreCreditBalance(userId: string, tx?: StoreCreditTx): Promise<number> {
   if (!userId) return 0;
-  const rows = await db
+  const reader = tx ?? db;
+  if (tx) {
+    await tx.execute(sql`SELECT user_id FROM customer_store_credits WHERE user_id = ${userId} FOR UPDATE`);
+  }
+  const rows = await reader
     .select({ balance: customerStoreCreditsTable.balance })
     .from(customerStoreCreditsTable)
     .where(eq(customerStoreCreditsTable.userId, userId))
@@ -32,6 +36,13 @@ export async function getStoreCreditBalance(userId: string): Promise<number> {
   const n = Number(rows[0]?.balance || 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return roundMoney(n);
+}
+
+/** Trava o pedido antes da carteira. As duas rotas usam esta ordem. */
+export async function lockOrderForWallet(tx: StoreCreditTx, orderId: string): Promise<void> {
+  const id = String(orderId || "").trim();
+  if (!id) return;
+  await tx.execute(sql`SELECT id FROM orders WHERE id = ${id} FOR UPDATE`);
 }
 
 export async function getStoreCreditBalancesByUserIds(userIds: string[]): Promise<Map<string, number>> {
@@ -95,7 +106,7 @@ export async function applyStoreCredit(
   const userId = String(input.userId || "").trim();
   const amount = roundMoney(input.amount);
   if (!userId || !Number.isFinite(amount) || amount === 0) {
-    return { applied: 0, balance: await getStoreCreditBalance(userId), duplicate: false };
+    return { applied: 0, balance: await getStoreCreditBalance(userId, tx), duplicate: false };
   }
   if (tx) return applyStoreCreditOn(tx, userId, amount, input);
   return db.transaction((inner) => applyStoreCreditOn(inner, userId, amount, input));

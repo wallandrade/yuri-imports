@@ -117,7 +117,7 @@ import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-lo
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
 import { creditOrderEditSurplus } from "../lib/order-edit-surplus";
-import type { StoreCreditTx } from "../lib/store-credits";
+import { lockOrderForWallet, type StoreCreditTx } from "../lib/store-credits";
 import {
   extraQuantityForItem,
   extraQuantityVsParent,
@@ -1958,6 +1958,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
 
     const wasAlreadyPaid = order.status === "paid" || order.status === "completed" || Number(order.paidAmount || 0) > 0;
     const settled = await db.transaction(async (tx) => {
+      await lockOrderForWallet(tx, id);
       const debit = await debitStoreCreditForOrder({
         userId,
         orderId: id,
@@ -2893,6 +2894,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         transaction: (fn) => db.transaction(fn),
         expectedCredit: surplusPlan.walletCredit,
         writeOrder: async (tx) => {
+          await lockOrderForWallet(tx, id);
           await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
         },
         creditSurplus: (tx) => creditOrderEditSurplus({

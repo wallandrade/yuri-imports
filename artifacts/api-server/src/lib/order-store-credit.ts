@@ -139,7 +139,7 @@ export async function debitStoreCreditForOrder(input: {
   requestedAmount: number;
   tx?: StoreCreditTx;
 }): Promise<{ applied: number; balance: number }> {
-  const available = await getStoreCreditBalance(input.userId);
+  const available = await getStoreCreditBalance(input.userId, input.tx);
   const requested = Number(input.requestedAmount);
   const toApply = Math.round((Math.min(Math.max(0, available), Math.max(0, requested)) + Number.EPSILON) * 100) / 100;
   if (!input.userId || !input.orderId || toApply <= 0) {
