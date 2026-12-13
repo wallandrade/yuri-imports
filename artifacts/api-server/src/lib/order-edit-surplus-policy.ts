@@ -14,25 +14,68 @@ export function effectivePrepaidAmount(
   return roundOrderMoney(Math.max(0, paid - alreadySettled));
 }
 
+export type OrderCoverInput = {
+  paidAmount?: number | string | null;
+  storeCreditUsed?: number | string | null;
+  storeCreditFromEdit?: number | string | null;
+  storeCreditWithheldFromEdit?: number | string | null;
+};
+
 /**
- * Quanto ainda dá para mandar à carteira: já pago efetivo − novo total.
- * Já creditado e já retido na loja (admin marcou para não enviar) saem dessa conta.
- * Só quando há paidAmount (ou equivalente persistido) e o novo total ficou menor.
+ * Um só valor coberto: o que já entrou (PIX/comprovante), menos o que já saiu para a
+ * carteira ou ficou retido, mais o crédito da carteira já aplicado na diferença.
  */
-export function computeOrderEditSurplus(input: {
-  newTotal: number;
-  paidAmount: number | null | undefined;
-  storeCreditFromEdit?: number | null;
-  storeCreditWithheldFromEdit?: number | null;
-}): number {
+export function coveredOrderAmount(input: OrderCoverInput): number {
   const paid = roundOrderMoney(input.paidAmount);
-  if (paid <= 0) return 0;
+  const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
+  if (paid <= 0 && applied <= 0) return 0;
   const prepaid = effectivePrepaidAmount(
     input.paidAmount,
     input.storeCreditFromEdit,
     input.storeCreditWithheldFromEdit,
   );
-  const surplus = roundOrderMoney(prepaid - roundOrderMoney(input.newTotal));
+  return roundOrderMoney(Math.max(0, prepaid + applied));
+}
+
+export type OrderEditCoverage = {
+  covered: number;
+  /** Crédito já aplicado que volta para a carteira. */
+  creditReturned: number;
+  nextStoreCreditUsed: number;
+  /** Sobra do PIX, no caminho antigo da carteira. */
+  paidSurplus: number;
+};
+
+/**
+ * Quanto ainda dá para devolver: valor coberto − novo total.
+ * O crédito aplicado volta primeiro. O que sobrar do PIX segue storeCreditFromEdit.
+ */
+export function orderEditCoverageAdjustment(input: OrderCoverInput & { newTotal: number }): OrderEditCoverage {
+  const covered = coveredOrderAmount(input);
+  const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
+  const excess = roundOrderMoney(covered - roundOrderMoney(input.newTotal));
+  if (excess <= 0.01) {
+    return { covered, creditReturned: 0, nextStoreCreditUsed: applied, paidSurplus: 0 };
+  }
+  const creditReturned = roundOrderMoney(Math.min(applied, excess));
+  const paidSurplus = roundOrderMoney(Math.max(0, excess - creditReturned));
+  return {
+    covered,
+    creditReturned,
+    nextStoreCreditUsed: roundOrderMoney(applied - creditReturned),
+    paidSurplus: paidSurplus > 0.01 ? paidSurplus : 0,
+  };
+}
+
+/**
+ * Quanto ainda dá para mandar à carteira: valor coberto − novo total.
+ * Já creditado e já retido na loja saem dessa conta. O crédito aplicado entra.
+ */
+export function computeOrderEditSurplus(input: OrderCoverInput & { newTotal: number }): number {
+  const paid = roundOrderMoney(input.paidAmount);
+  if (paid <= 0 && roundOrderMoney(input.storeCreditUsed) <= 0) return 0;
+  const adjustment = orderEditCoverageAdjustment(input);
+  const surplus = roundOrderMoney(adjustment.creditReturned + adjustment.paidSurplus);
   return surplus > 0.01 ? surplus : 0;
 }
 
@@ -44,20 +87,16 @@ export function nextStatusAfterOrderEdit(input: {
   storeCreditWithheldFromEdit?: number | null;
   isPaidStatus: boolean;
   previousTotal: number;
+  storeCreditUsed?: number | null;
 }): string {
   const status = String(input.currentStatus || "").trim().toLowerCase();
   if (status === "cancelled" || status === "canceled" || status === "cancelado") {
     return input.currentStatus;
   }
 
-  const paid = roundOrderMoney(input.paidAmount);
-  if (paid > 0) {
-    const prepaid = effectivePrepaidAmount(
-      input.paidAmount,
-      input.storeCreditFromEdit,
-      input.storeCreditWithheldFromEdit,
-    );
-    if (roundOrderMoney(input.newTotal) > prepaid + 0.01) {
+  const covered = coveredOrderAmount(input);
+  if (covered > 0) {
+    if (roundOrderMoney(input.newTotal) > covered + 0.01) {
       // Concluído não volta para a fila. Pago fica segurado até a diferença.
       if (status === "completed") return input.currentStatus;
       return "awaiting_payment";
@@ -83,15 +122,8 @@ export function openEditBalance(input: {
   /** Crédito da carteira usado para pagar a diferença. Não reduz o total. */
   storeCreditUsed?: number | string | null;
 }): number {
-  const paid = roundOrderMoney(input.paidAmount);
-  if (paid <= 0) return 0;
-  const prepaid = effectivePrepaidAmount(
-    input.paidAmount,
-    input.storeCreditFromEdit,
-    input.storeCreditWithheldFromEdit,
-  );
-  const covered = roundOrderMoney(prepaid + Math.max(0, roundOrderMoney(input.storeCreditUsed)));
-  const due = roundOrderMoney(roundOrderMoney(input.total) - covered);
+  if (roundOrderMoney(input.paidAmount) <= 0) return 0;
+  const due = roundOrderMoney(roundOrderMoney(input.total) - coveredOrderAmount(input));
   return due > 0.01 ? due : 0;
 }
 
@@ -105,13 +137,7 @@ export function recognizedOrderReceipt(input: {
 }): number {
   const total = roundOrderMoney(input.total);
   if (roundOrderMoney(input.paidAmount) <= 0) return total;
-  const prepaid = effectivePrepaidAmount(
-    input.paidAmount,
-    input.storeCreditFromEdit,
-    input.storeCreditWithheldFromEdit,
-  );
-  const covered = roundOrderMoney(prepaid + Math.max(0, roundOrderMoney(input.storeCreditUsed)));
-  return roundOrderMoney(Math.min(total, Math.max(0, covered)));
+  return roundOrderMoney(Math.min(total, Math.max(0, coveredOrderAmount(input))));
 }
 
 export const OPEN_BALANCE_HOLD_MESSAGE = "Este pedido tem diferença em aberto. Quite a diferença antes de enviar ou emitir etiqueta.";
@@ -183,6 +209,7 @@ export function planSellerOrderItemEdit(input: {
   paidAmount: number | null | undefined;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  storeCreditUsed?: number | null;
   proofUrl?: string | null;
   proofUrls?: string[] | string | null;
 }): SellerItemEditPlan {
@@ -209,6 +236,7 @@ export function planSellerOrderItemEdit(input: {
     paidAmount,
     storeCreditFromEdit: input.storeCreditFromEdit,
     storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
+    storeCreditUsed: input.storeCreditUsed,
     isPaidStatus,
     previousTotal: input.previousTotal,
   });

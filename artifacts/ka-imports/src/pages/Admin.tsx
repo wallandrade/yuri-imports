@@ -60,12 +60,13 @@ function orderEditCreditParts(order: object | null | undefined): { wallet: numbe
   };
 }
 
-/** Já pago menos o que já foi para a carteira ou ficou na loja. Sem pago, usa o total do pedido. */
-function editPrepaidReference(order: { paidAmount?: number | null; total?: number | null }): number {
+/** Valor coberto: PIX menos o que já saiu da carteira, mais o crédito já aplicado. Sem pago, usa o total. */
+function editPrepaidReference(order: { paidAmount?: number | null; total?: number | null; storeCreditUsed?: number | null }): number {
   const paid = Number(order.paidAmount || 0);
   if (!(paid > 0)) return Number(order.total || 0);
   const { wallet, withheld } = orderEditCreditParts(order);
-  return Math.max(0, paid - wallet - withheld);
+  const applied = Math.max(0, Number(order.storeCreditUsed || 0));
+  return Math.max(0, paid - wallet - withheld + applied);
 }
 
 function daysSince(date: string | Date | undefined | null): number {

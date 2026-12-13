@@ -115,6 +115,52 @@ test("awaiting_payment com crédito já na carteira mostra a diferença efetiva"
   }), 30);
 });
 
+test("dois abates parciais quitam 50 e o terceiro não debita", () => {
+  const firstDue = remainingOrderPayable({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditUsed: 0,
+  });
+  assert.equal(firstDue, 50);
+  const first = nextTotalsAfterStoreCreditApply({
+    remaining: firstDue,
+    availableBalance: 20,
+    currentTotal: 150,
+    currentStoreCreditUsed: 0,
+    currentStatus: "awaiting_payment",
+    paidAmount: 100,
+  });
+  assert.equal(first.toApply, 20);
+  assert.equal(first.nextTotal, 150);
+  assert.equal(first.remainingAfter, 30);
+  const secondDue = remainingOrderPayable({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditUsed: first.nextStoreCreditUsed,
+  });
+  assert.equal(secondDue, 30);
+  const second = nextTotalsAfterStoreCreditApply({
+    remaining: secondDue,
+    availableBalance: 80,
+    currentTotal: 150,
+    currentStoreCreditUsed: first.nextStoreCreditUsed,
+    currentStatus: "awaiting_payment",
+    paidAmount: 100,
+  });
+  assert.equal(second.toApply, 30);
+  assert.equal(second.nextStoreCreditUsed, 50);
+  assert.equal(second.nextTotal, 150);
+  assert.equal(second.fullyCovered, true);
+  assert.equal(remainingOrderPayable({
+    status: second.nextStatus,
+    total: 150,
+    paidAmount: 100,
+    storeCreditUsed: second.nextStoreCreditUsed,
+  }), 0);
+});
+
 test("pedido ja pago nao abre para abater", () => {
   assert.equal(isOrderOpenForStoreCredit("paid"), false);
   assert.equal(isOrderOpenForStoreCredit("pending"), true);

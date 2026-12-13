@@ -5,7 +5,7 @@ import {
   isUsableCustomerDocument,
   normalizeCustomerEmail,
 } from "./claim-guest-orders-policy";
-import { computeOrderEditSurplus, roundOrderMoney } from "./order-edit-surplus-policy";
+import { orderEditCoverageAdjustment, roundOrderMoney } from "./order-edit-surplus-policy";
 import { applyStoreCredit } from "./store-credits";
 
 export type OrderEditWalletCreditResult = {
@@ -60,6 +60,7 @@ export async function creditOrderEditSurplus(order: {
   paidAmount?: string | number | null;
   storeCreditFromEdit?: string | number | null;
   storeCreditWithheldFromEdit?: string | number | null;
+  storeCreditUsed?: string | number | null;
   skipWallet?: boolean;
   status?: string | null;
 }): Promise<OrderEditWalletCreditResult> {
@@ -68,57 +69,71 @@ export async function creditOrderEditSurplus(order: {
     return { credited: 0, skipped: "cancelled", balance: null, userId: null };
   }
 
-  const surplus = computeOrderEditSurplus({
+  const adjustment = orderEditCoverageAdjustment({
     newTotal: roundOrderMoney(order.total),
     paidAmount: roundOrderMoney(order.paidAmount),
+    storeCreditUsed: roundOrderMoney(order.storeCreditUsed),
     storeCreditFromEdit: roundOrderMoney(order.storeCreditFromEdit),
     storeCreditWithheldFromEdit: roundOrderMoney(order.storeCreditWithheldFromEdit),
   });
-  if (surplus <= 0) {
+  if (adjustment.creditReturned <= 0 && adjustment.paidSurplus <= 0) {
     return { credited: 0, skipped: "no_surplus", balance: null, userId: String(order.userId || "").trim() || null };
   }
 
-  if (order.skipWallet) {
-    const nextWithheld = roundOrderMoney(roundOrderMoney(order.storeCreditWithheldFromEdit) + surplus);
-    await db.update(ordersTable).set({
-      storeCreditWithheldFromEdit: nextWithheld.toFixed(2),
-      updatedAt: new Date(),
-    }).where(eq(ordersTable.id, order.id));
-    return {
-      credited: 0,
-      skipped: "admin_skipped",
-      balance: null,
-      userId: String(order.userId || "").trim() || null,
-    };
-  }
-
   const userId = await resolveCustomerUserIdForOrder(order);
-  if (!userId) {
+  const walletAmount = roundOrderMoney(
+    adjustment.creditReturned + (order.skipWallet ? 0 : adjustment.paidSurplus),
+  );
+  if (walletAmount > 0.01 && !userId) {
     return { credited: 0, skipped: "no_account", balance: null, userId: null };
   }
 
-  const result = await applyStoreCredit({
-    userId,
-    amount: surplus,
-    type: "order_edit_surplus",
-    orderId: order.id,
-    note: `Sobra da edicao do pedido ${order.id}`,
-    accumulate: true,
-  });
+  let credited = 0;
+  let balance: number | null = null;
+  if (walletAmount > 0.01 && userId) {
+    const result = await applyStoreCredit({
+      userId,
+      amount: walletAmount,
+      type: "order_edit_surplus",
+      orderId: order.id,
+      note: `Sobra da edicao do pedido ${order.id}`,
+      accumulate: true,
+    });
+    credited = Math.abs(result.applied);
+    balance = result.balance;
+  }
 
-  const nextFromEdit = roundOrderMoney(roundOrderMoney(order.storeCreditFromEdit) + Math.abs(result.applied));
-  const orderPatch: Partial<typeof ordersTable.$inferInsert> = {
-    storeCreditFromEdit: nextFromEdit.toFixed(2),
-    updatedAt: new Date(),
-  };
-  if (!order.userId) orderPatch.userId = userId;
+  const orderPatch: Partial<typeof ordersTable.$inferInsert> = { updatedAt: new Date() };
+  if (adjustment.creditReturned > 0.01 && userId) {
+    orderPatch.storeCreditUsed = adjustment.nextStoreCreditUsed.toFixed(2);
+  }
+  if (adjustment.paidSurplus > 0.01) {
+    if (order.skipWallet) {
+      orderPatch.storeCreditWithheldFromEdit = roundOrderMoney(
+        roundOrderMoney(order.storeCreditWithheldFromEdit) + adjustment.paidSurplus,
+      ).toFixed(2);
+    } else if (credited > 0) {
+      const paidPart = roundOrderMoney(Math.max(0, credited - adjustment.creditReturned));
+      orderPatch.storeCreditFromEdit = roundOrderMoney(
+        roundOrderMoney(order.storeCreditFromEdit) + paidPart,
+      ).toFixed(2);
+    }
+  }
+  if (!order.userId && userId) orderPatch.userId = userId;
+  if (Object.keys(orderPatch).length > 1) {
+    await db.update(ordersTable).set(orderPatch).where(eq(ordersTable.id, order.id));
+  }
 
-  await db.update(ordersTable).set(orderPatch).where(eq(ordersTable.id, order.id));
-
+  if (order.skipWallet && adjustment.creditReturned <= 0) {
+    return { credited: 0, skipped: "admin_skipped", balance: null, userId: userId };
+  }
+  if (!userId && walletAmount <= 0) {
+    return { credited: 0, skipped: "admin_skipped", balance: null, userId: null };
+  }
   return {
-    credited: Math.abs(result.applied),
-    skipped: result.applied === 0 ? "zero_applied" : null,
-    balance: result.balance,
+    credited,
+    skipped: credited === 0 && adjustment.paidSurplus > 0 && order.skipWallet ? "admin_skipped" : credited === 0 ? "zero_applied" : null,
+    balance,
     userId,
   };
 }

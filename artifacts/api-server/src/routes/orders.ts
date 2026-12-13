@@ -1924,6 +1924,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
       storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
       storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
+      storeCreditUsed: order.storeCreditUsed != null ? Number(order.storeCreditUsed) : null,
     });
     if (remaining <= 0) {
       res.status(400).json({
@@ -2743,6 +2744,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       paidAmount: recordedPaidAmount,
       storeCreditFromEdit,
       storeCreditWithheldFromEdit,
+      storeCreditUsed: current[0].storeCreditUsed != null ? Number(current[0].storeCreditUsed) : null,
       proofUrl: proofSnapshot.proofUrl,
       proofUrls: proofSnapshot.proofUrls,
     });
@@ -2864,6 +2866,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         paidAmount: recordedPaidAmount,
         storeCreditFromEdit,
         storeCreditWithheldFromEdit,
+        storeCreditUsed: current[0].storeCreditUsed,
         skipWallet: skipWalletCredit === true,
         status: newStatus,
       });

@@ -10,6 +10,7 @@ import {
   listPaymentProofs,
   nextStatusAfterOrderEdit,
   openEditBalance,
+  orderEditCoverageAdjustment,
   planSellerOrderItemEdit,
   recognizedOrderReceipt,
   shouldFillMissingPaidAmount,
@@ -267,6 +268,41 @@ test("a rota de edição usa o plano e não grava status nem comprovante vindos 
   assert.equal(updates.includes("proofUrl"), false);
   assert.equal(updates.includes("proofUrls"), false);
   assert.equal(updates.includes("paidAmount"), false);
+});
+
+test("edição depois do abate de 50 não reabre o pedido de 150", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 150,
+    newTotal: 150,
+    paidAmount: 100,
+    storeCreditUsed: 50,
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.status, "paid");
+  assert.equal(plan.mustResubmitProofs, false);
+  assert.deepEqual(plan.proofUrls, TWO_PROOFS);
+  assert.equal(openEditBalance({ total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
+});
+
+test("baixar o total para 120 devolve 30 do crédito e o PIX de 100 fica", () => {
+  const adjustment = orderEditCoverageAdjustment({
+    newTotal: 120,
+    paidAmount: 100,
+    storeCreditUsed: 50,
+  });
+  assert.equal(adjustment.creditReturned, 30);
+  assert.equal(adjustment.paidSurplus, 0);
+  assert.equal(adjustment.nextStoreCreditUsed, 20);
+  assert.equal(planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 150,
+    newTotal: 120,
+    paidAmount: 100,
+    storeCreditUsed: 50,
+  }).status, "paid");
 });
 
 test("concluído com total ainda coberto não volta para pago", () => {

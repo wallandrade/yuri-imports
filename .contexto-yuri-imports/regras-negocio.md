@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-13 | Valor coberto junta PIX e crédito já aplicado | Edição, abate, fila e financeiro usam a mesma conta. Diferença já coberta não reabre. Sobra do crédito volta à carteira. O segundo abate só pega o que falta | PIX confirmado não muda. Comprovante, completed e a vendedora iguais |
 | 2026-12-13 | Abater saldo da diferença não mexe no total | O crédito entra como pagamento. O total dos itens fica. Concluído não vira pago. Aguardando usa o mesmo saldo da fila e do Cobrar diferença. Reenvio aberto com diferença sai da fila | PIX já pago não muda de valor. Comprovante antigo, vendedora e a cópia 48h iguais |
 | 2026-12-13 | Diferença da edição segura envio e receita | Pedido pago com comprovante que fica mais caro vai para aguardando a diferença. Concluído não muda de status e sai da fila enquanto houver saldo. O financeiro conta só o que já entrou. O card reabre Cobrar diferença. Abater saldo cobre essa diferença | Comprovante antigo não é reenviado. PIX já pago não perde a confirmação. Vendedora segue sem editar. Cópia 48h, Cell Tech, anabolizante, senha de baixa e n8n iguais |
 | 2026-12-06 | Troca de pool sem estoque no destino devolve a baixa antiga | Motoboy já baixado que não cabe em Minas volta ao Motoboy baixado. A reserva da página continua liquidada. O retry não credita de novo | A senha de baixa e a primeira baixa com CAS iguais |
