@@ -240,6 +240,7 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
     { name: "store_credit_used", sql: "ALTER TABLE orders ADD COLUMN store_credit_used DECIMAL(10,2) NULL" },
     { name: "store_credit_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_from_edit DECIMAL(10,2) NULL" },
     { name: "store_credit_withheld_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_withheld_from_edit DECIMAL(10,2) NULL" },
+    { name: "edit_difference_open", sql: "ALTER TABLE orders ADD COLUMN edit_difference_open TINYINT(1) NOT NULL DEFAULT 0" },
     {
       name: "observation_visible_to_customer",
       sql: "ALTER TABLE orders ADD COLUMN observation_visible_to_customer TINYINT(1) NOT NULL DEFAULT 0",

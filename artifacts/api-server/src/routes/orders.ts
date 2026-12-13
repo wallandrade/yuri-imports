@@ -2008,6 +2008,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
         paymentMethod: next.nextPaymentMethod,
         status: next.nextStatus,
         updatedAt: new Date(),
+        ...(next.fullyCovered || next.remainingAfter <= 0.01 ? { editDifferenceOpen: false } : {}),
       };
       if (!order.userId) updates.userId = userId;
       await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
@@ -3046,6 +3047,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           } else {
             delete orderPatch.paidAmount;
           }
+          orderPatch.editDifferenceOpen = lockedPlan.editDifferenceOpen;
           await tx.update(ordersTable).set(orderPatch).where(buildAdminOrderWhere(id, adminScope));
         },
         creditSurplus: (tx) => {
@@ -3440,6 +3442,7 @@ function mapOrder(o: typeof ordersTable.$inferSelect) {
     storeCreditUsed:     o.storeCreditUsed ? Number(o.storeCreditUsed) : null,
     storeCreditFromEdit: o.storeCreditFromEdit ? Number(o.storeCreditFromEdit) : 0,
     storeCreditWithheldFromEdit: o.storeCreditWithheldFromEdit ? Number(o.storeCreditWithheldFromEdit) : 0,
+    editDifferenceOpen: Boolean(o.editDifferenceOpen),
     total:               Number(o.total),
     status:              o.status,
     paymentMethod:       o.paymentMethod || "pix",

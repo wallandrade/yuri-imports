@@ -46,6 +46,7 @@ const differenceParentColumns = {
   storeCreditUsed: ordersTable.storeCreditUsed,
   storeCreditFromEdit: ordersTable.storeCreditFromEdit,
   storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+  editDifferenceOpen: ordersTable.editDifferenceOpen,
   subtotal: ordersTable.subtotal,
   shippingCost: ordersTable.shippingCost,
   insuranceAmount: ordersTable.insuranceAmount,
@@ -59,6 +60,7 @@ function differencePixSettlement(order: {
   storeCreditUsed: string | number | null;
   storeCreditFromEdit: string | number | null;
   storeCreditWithheldFromEdit: string | number | null;
+  editDifferenceOpen?: boolean | number | null;
   subtotal: string | number | null;
   shippingCost: string | number | null;
   insuranceAmount: string | number | null;
@@ -76,6 +78,7 @@ function differencePixSettlement(order: {
     shippingCost: asNumber(order.shippingCost),
     insuranceAmount: asNumber(order.insuranceAmount),
     discountAmount: asNumber(order.discountAmount),
+    editDifferenceOpen: order.editDifferenceOpen,
   }, addedAmount);
 }
 
@@ -264,7 +267,7 @@ async function handleCallback(body: GatewayCallback) {
               const newOrderStatus = settled.status;
               await db
                 .update(ordersTable)
-                .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
+                .set({ status: newOrderStatus, paidAmount: String(totalPaid), editDifferenceOpen: settled.editDifferenceOpen, updatedAt: new Date() })
                 .where(eq(ordersTable.id, row.orderId));
 
               broadcastNotification({
@@ -685,7 +688,7 @@ router.post("/webhook/pix/charge/:token/:chargeId", async (req, res) => {
 
             await db
               .update(ordersTable)
-              .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
+              .set({ status: newOrderStatus, paidAmount: String(totalPaid), editDifferenceOpen: settled.editDifferenceOpen, updatedAt: new Date() })
               .where(eq(ordersTable.id, rows[0]!.orderId));
 
             broadcastNotification({

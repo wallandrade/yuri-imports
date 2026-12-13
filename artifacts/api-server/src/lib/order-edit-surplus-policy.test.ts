@@ -15,6 +15,7 @@ import {
   pendingNetEditSettlement,
   walletRefundBlocksEdit,
   applySerializedEdits,
+  editRaisesCoveredPrice,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -145,6 +146,7 @@ test("pedido de 100 só com crédito editado para 150 fica em aberto e o finance
     total: 150,
     paidAmount: null,
     storeCreditUsed: 100,
+    editDifferenceOpen: true,
   }), 50);
   assert.equal(recognizedOrderReceipt({
     status: plan.status,
@@ -158,6 +160,7 @@ test("pedido de 100 só com crédito editado para 150 fica em aberto e o finance
     total: 150,
     paidAmount: null,
     storeCreditUsed: 100,
+    editDifferenceOpen: true,
     reshipmentStatus: "reenvio_pronto_para_envio",
   }), false);
 });
@@ -280,7 +283,7 @@ test("vendedor limitado adiciona produto, guarda os comprovantes e segura a dife
   assert.deepEqual(plan.proofUrls, TWO_PROOFS);
   assert.equal(plan.mustResubmitProofs, false);
   assert.equal(listPaymentProofs(plan.proofUrl, plan.proofUrls).length, 2);
-  assert.equal(openEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100 }), 50);
+  assert.equal(openEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100, editDifferenceOpen: true }), 50);
   assert.equal(recognizedOrderReceipt({ total: 150, paidAmount: 100 }), 100);
   assert.equal(isOpenShippingListOrder({
     status: plan.status,
@@ -306,6 +309,7 @@ test("concluído com diferença não volta para a fila de envio", () => {
     enviado: false,
     total: 150,
     paidAmount: 100,
+    editDifferenceOpen: true,
   }), false);
 });
 
@@ -531,9 +535,13 @@ test("pedido pago legado sem paidAmount devolve a sobra uma vez", () => {
 });
 
 test("comprovante com diferença aberta não marca pago e sem diferença segue a main", () => {
-  const open = { status: "awaiting_payment", total: 1000, paidAmount: 200, subtotal: 1000 };
+  const open = { status: "awaiting_payment", total: 1000, paidAmount: 200, subtotal: 1000, editDifferenceOpen: true };
   assert.equal(proofUploadKeepsOpenDifference(open), true);
   assert.equal(proofConfirmedPaidAmount(open), null);
+  const firstProof = { status: "awaiting_payment", total: 180, paidAmount: null, subtotal: 180 };
+  assert.equal(openEditBalance(firstProof), 0);
+  assert.equal(proofUploadKeepsOpenDifference(firstProof), false);
+  assert.equal(proofConfirmedPaidAmount(firstProof), 180);
   const settled = { status: "paid", total: 200, paidAmount: 200, subtotal: 200 };
   assert.equal(proofUploadKeepsOpenDifference(settled), false);
   assert.equal(proofConfirmedPaidAmount(settled), 200);
@@ -542,10 +550,37 @@ test("comprovante com diferença aberta não marca pago e sem diferença segue a
   assert.equal(proofConfirmedPaidAmount(legacy), 200);
 });
 
+test("pedido sem diferença de edição segue o fluxo da main", () => {
+  const waiting = { status: "awaiting_payment", total: 180, paidAmount: null, subtotal: 180 };
+  assert.equal(openEditBalance(waiting), 0);
+  assert.equal(proofUploadKeepsOpenDifference(waiting), false);
+  assert.equal(proofConfirmedPaidAmount(waiting), 180);
+  const marked = reconcileManualPaidAmount({ isPrimary: false, order: waiting });
+  assert.equal(marked.blocked, false);
+  assert.equal(marked.paidAmount, 180);
+  assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
+  assert.equal(paidAmountForConfirmedPix({ gatewayAmount: 180, orderTotal: 180, existingPaidAmount: null }), "180.00");
+  assert.equal(recognizedOrderReceipt({ status: "paid", total: 180, paidAmount: 180, subtotal: 180 }), 180);
+  assert.equal(isOpenShippingListOrder({ status: "paid", enviado: false, total: 180, paidAmount: 180 }), true);
+  assert.equal(editRaisesCoveredPrice({
+    previous: waiting,
+    merchandiseTotal: 200,
+  }), false);
+  const covered = statusAfterDifferencePix({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    editDifferenceOpen: true,
+    subtotal: 150,
+  }, 50);
+  assert.equal(covered.status, "paid");
+  assert.equal(covered.editDifferenceOpen, false);
+});
+
 test("PIX parcial e cartão não travam o envio", () => {
   assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
   assert.equal(openEditBalance({ status: "pending", total: 200, paidAmount: 50, subtotal: 200 }), 0);
-  assert.equal(openEditBalance({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 50);
+  assert.equal(openEditBalance({ status: "completed", total: 150, paidAmount: 100, subtotal: 150, editDifferenceOpen: true }), 50);
   assert.equal(recognizedOrderReceipt({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 100);
 });
 
@@ -558,7 +593,11 @@ test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
     paidAmount: 200,
   });
   assert.equal(plan.status, "awaiting_payment");
-  const order = { status: plan.status, total: 1000, paidAmount: 200, subtotal: 1000 };
+  assert.equal(editRaisesCoveredPrice({
+    previous: { status: "paid", total: 200, paidAmount: 200 },
+    merchandiseTotal: 1000,
+  }), true);
+  const order = { status: plan.status, total: 1000, paidAmount: 200, subtotal: 1000, editDifferenceOpen: true };
   assert.equal(reconcileManualPaidAmount({ isPrimary: false, order }).blocked, true);
   assert.equal(proofConfirmedPaidAmount(order), null);
   const primary = reconcileManualPaidAmount({ isPrimary: true, order });
@@ -667,6 +706,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   const editTx = slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines");
   assert.match(editTx, /recomputeLockedOrderEdit/);
   assert.match(editTx, /plan: ready\.surplus/);
+  assert.match(editTx, /editDifferenceOpen/);
   assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /openEditBalance/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /openEditBalance/);

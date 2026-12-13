@@ -28,6 +28,8 @@ export type OrderCoverInput = {
   discountAmount?: number | string | null;
   /** Na edição, o total de antes. Pedido pago antigo sem paidAmount fica quitado nesse valor. */
   legacyCoveredTotal?: number | string | null;
+  /** Gravado na edição que subiu o preço de um pedido já coberto. */
+  editDifferenceOpen?: boolean | number | string | null;
 };
 
 function isLegacySettledStatus(status: string | null | undefined): boolean {
@@ -280,17 +282,33 @@ export function nextStatusAfterOrderEdit(input: {
   return input.currentStatus;
 }
 
+export function hasEditDifferenceMarker(value: boolean | number | string | null | undefined): boolean {
+  if (value === true || value === 1) return true;
+  const text = String(value ?? "").trim().toLowerCase();
+  return text === "1" || text === "true";
+}
+
 /**
- * Diferença de pedido já pago. No pendente líquido não há diferença:
- * o PIX pendente já é o total.
+ * Diferença só existe quando a edição gravou o marcador e ainda falta cobrar.
+ * Pedido awaiting_payment comum, cartão e PIX parcial ficam em zero.
  */
 export function openEditBalance(input: OrderCoverInput): number {
+  if (!hasEditDifferenceMarker(input.editDifferenceOpen)) return 0;
   const due = amountStillToCollect(input);
-  if (due <= 0.01) return 0;
-  const status = String(input.status || "").trim().toLowerCase();
-  // Só a edição que deixou o preço acima do coberto. PIX parcial e cartão não travam.
-  if (status === "awaiting_payment" || status === "completed") return due;
-  return 0;
+  return due > 0.01 ? due : 0;
+}
+
+/** A edição sobe o preço além da cobertura que o pedido já tinha. Sem cobertura anterior, não marca. */
+export function editRaisesCoveredPrice(input: {
+  previous: OrderCoverInput;
+  merchandiseTotal: number;
+}): boolean {
+  const covered = coveredOrderAmount({
+    ...input.previous,
+    legacyCoveredTotal: input.previous.legacyCoveredTotal ?? input.previous.total,
+  });
+  if (covered <= 0.01) return false;
+  return roundOrderMoney(input.merchandiseTotal) > covered + 0.01;
 }
 
 /** Marcar pago no admin. Sem diferença, o paidAmount sobe até o total, como na main. */
@@ -326,6 +344,7 @@ export function proofUploadKeepsOpenDifference(order: OrderCoverInput): boolean 
 export function statusAfterDifferencePix(order: OrderCoverInput, addedAmount: number): {
   paidAmount: number;
   status: string;
+  editDifferenceOpen: boolean;
 } {
   const nextPaid = roundOrderMoney(roundOrderMoney(order.paidAmount) + roundOrderMoney(addedAmount));
   const due = amountStillToCollect({ ...order, paidAmount: nextPaid });
@@ -336,7 +355,11 @@ export function statusAfterDifferencePix(order: OrderCoverInput, addedAmount: nu
   if ((current === "paid" || current === "completed") && status === "awaiting_payment") {
     status = current;
   }
-  return { paidAmount: nextPaid, status };
+  return {
+    paidAmount: nextPaid,
+    status,
+    editDifferenceOpen: due > 0.01 && hasEditDifferenceMarker(order.editDifferenceOpen),
+  };
 }
 
 export type LockedEditRow = OrderCoverInput & {
@@ -395,6 +418,10 @@ export function recomputeLockedOrderEdit(input: {
     skipWallet: input.skipWallet,
   });
   const status = netEdit?.status || editPlan.status;
+  const editDifferenceOpen = editRaisesCoveredPrice({
+    previous: row,
+    merchandiseTotal: input.merchandiseTotal,
+  });
   const recordPaidAmount = shouldFillMissingPaidAmount({
     paidAmount,
     isPaidStatus: isConfirmedPaidOrderStatus(row.status),
@@ -412,6 +439,7 @@ export function recomputeLockedOrderEdit(input: {
     storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
     storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
     willCredit: orderEditWillCreditWallet(status, surplus.walletCredit, input.skipWallet),
+    editDifferenceOpen,
   };
 }
 

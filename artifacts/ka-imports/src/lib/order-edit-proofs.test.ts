@@ -28,9 +28,11 @@ test("pedido de 100 que vai a 150 sai da fila e a diferença reabre sem novo com
     { proofUrl: proofs[1], proofUrls: proofs },
     { proofUrl: proofs[1], proofUrls: proofs },
   );
-  assert.equal(openOrderEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100 }), 50);
+  assert.equal(openOrderEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100, editDifferenceOpen: true }), 50);
+  assert.equal(openOrderEditBalance({ status: "awaiting_payment", total: 180, paidAmount: null }), 0);
   assert.equal(isOnSendCard({ id: "p", status: "awaiting_payment", total: 150, paidAmount: 100, enviado: false }), false);
-  assert.equal(isOnSendCard({ id: "c", status: "completed", total: 150, paidAmount: 100, enviado: false }), false);
+  assert.equal(isOnSendCard({ id: "c", status: "completed", total: 150, paidAmount: 100, editDifferenceOpen: true, enviado: false }), false);
+  assert.equal(isOnSendCard({ id: "n", status: "paid", total: 180, paidAmount: 180, enviado: false }), true);
   assert.equal(orderEditRequiresResubmittedProofs({
     previousProofCount: proofs.length,
     nextProofCount: merged.proofUrls.length,
@@ -38,7 +40,7 @@ test("pedido de 100 que vai a 150 sai da fila e a diferença reabre sem novo com
 });
 
 test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo", () => {
-  const due = openOrderEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100, storeCreditFromEdit: 20 });
+  const due = openOrderEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100, storeCreditFromEdit: 20, editDifferenceOpen: true });
   assert.equal(due, 70);
   assert.equal(isOnSendCard({
     id: "r",
@@ -46,6 +48,7 @@ test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo"
     total: 150,
     paidAmount: 100,
     storeCreditFromEdit: 20,
+    editDifferenceOpen: true,
     enviado: false,
     reshipment: { id: "rs", status: "reenvio_pronto_para_envio" },
   }), false);
@@ -96,6 +99,7 @@ test("prévia do crédito mede pelo valor coberto, não pelo total antigo", () =
     total: 150,
     paidAmount: null,
     storeCreditUsed: 100,
+    editDifferenceOpen: true,
   }), 50);
   const raised = previewOrderEditSettlement({
     newTotal: 90,

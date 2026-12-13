@@ -95,6 +95,7 @@ test("reenvio aberto com diferença fica fora da fila", () => {
     enviado: false,
     total: 150,
     paidAmount: 100,
+    editDifferenceOpen: true,
     reshipmentStatus: "reenvio_pronto_para_envio",
   }), false);
   assert.equal(isOpenShippingListOrder({
@@ -112,12 +113,20 @@ test("diferença em aberto tira o pedido da fila de envio", () => {
     enviado: false,
     total: 150,
     paidAmount: 100,
+    editDifferenceOpen: true,
   }), false);
   assert.equal(isOpenShippingListOrder({
     status: "completed",
     enviado: false,
     total: 150,
     paidAmount: 100,
+    editDifferenceOpen: true,
+  }), false);
+  assert.equal(isOpenShippingListOrder({
+    status: "awaiting_payment",
+    enviado: false,
+    total: 180,
+    paidAmount: null,
   }), false);
   assert.equal(isOpenShippingListOrder({
     status: "paid",

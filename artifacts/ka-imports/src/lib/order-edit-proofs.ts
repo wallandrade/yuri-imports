@@ -135,6 +135,7 @@ export function openOrderEditBalance(input: {
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
+  editDifferenceOpen?: boolean | number | string | null;
 }): number {
   return openEditBalance(input);
 }
