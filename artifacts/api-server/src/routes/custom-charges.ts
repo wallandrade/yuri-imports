@@ -17,6 +17,8 @@ import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { scheduleFilmagemPaidNotice } from "../lib/order-filmagem-whatsapp";
+import { applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
+import { chargeStatusLeavePaidBlocked, manualChargeMayMarkPaid } from "../lib/order-edit-surplus-policy";
 
 const router: IRouter = Router();
 
@@ -244,7 +246,7 @@ router.get("/custom-charges/status/:transactionId", async (req, res) => {
 router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
   try {
     const { chargeId } = req.params;
-    const body = req.body as { transactionId?: string; status?: string };
+    const body = req.body as { transactionId?: string; status?: string; amount?: number };
     console.log("[CustomCharge] Legacy callback", { chargeId, status: body.status || null });
 
     if (isPaymentConfirmed(body.status || "")) {
@@ -263,45 +265,23 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
         return;
       }
 
-      if (existing[0] && existing[0].status !== "paid") {
-        const updated = await db
-          .update(customChargesTable)
-          .set({ status: "paid", updatedAt: new Date() })
-          .where(and(eq(customChargesTable.id, chargeId), notInArray(customChargesTable.status, ["paid"])));
-        if (!paymentEffectsAllowed(affectedRowsOf(updated))) {
-          res.json({ ok: true, duplicate: true });
+      if (existing[0]) {
+        const applied = await applyConfirmedDifferenceCharge({
+          chargeId,
+          gatewayAmount: body.amount,
+          incomingTransactionId: body.transactionId,
+        });
+        if (applied.duplicate || !applied.applied) {
+          res.json({ ok: true, duplicate: applied.duplicate });
           return;
         }
-
         broadcastNotification({ type: "charge_paid", data: { id: chargeId } });
-
-        // Propagate to parent order if this is a diff charge
-        if (existing[0].orderId) {
-          const parentOrder = await db
-            .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount })
-            .from(ordersTable)
-            .where(eq(ordersTable.id, existing[0].orderId))
-            .limit(1);
-
-          if (parentOrder[0] && parentOrder[0].status === "awaiting_payment") {
-            const orderTotal  = Number(parentOrder[0].total ?? 0);
-            const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-            const diffPaid    = Number(existing[0].amount ?? 0);
-            const totalPaid   = alreadyPaid + diffPaid;
-            const newOrderStatus = totalPaid >= orderTotal - 0.01 ? "paid" : "awaiting_payment";
-
-            await db
-              .update(ordersTable)
-              .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-              .where(eq(ordersTable.id, existing[0].orderId));
-
-            if (newOrderStatus === "paid") {
-              await consumePromoStockForPaidOrder(existing[0].orderId);
-              await scheduleFilmagemPaidNotice(existing[0].orderId);
-            }
-
-            broadcastNotification({ type: "order_paid", data: { id: existing[0].orderId, status: newOrderStatus } });
+        if (applied.orderId && applied.status) {
+          if (applied.status === "paid") {
+            await consumePromoStockForPaidOrder(applied.orderId);
+            await scheduleFilmagemPaidNotice(applied.orderId);
           }
+          broadcastNotification({ type: "order_paid", data: { id: applied.orderId, status: applied.status } });
         }
       }
     }
@@ -482,46 +462,37 @@ router.patch("/admin/custom-charges/:id/status", requireAdminAuth, async (req, r
     if (!scoped) return;
     const existing = scoped.charge;
 
-    await db
-      .update(customChargesTable)
-      .set({ status, updatedAt: new Date() })
-      .where(eq(customChargesTable.id, id));
+    if (chargeStatusLeavePaidBlocked(existing.status, status)) {
+      res.status(409).json({ error: "CHARGE_ALREADY_PAID", message: "Cobrança paga não volta para outro status." });
+      return;
+    }
+    if (status === "paid" && !manualChargeMayMarkPaid(Boolean(getAdminScope(req)?.isPrimary))) {
+      res.status(409).json({ error: "PRIMARY_REQUIRED", message: "Só o admin principal pode marcar esta cobrança como paga." });
+      return;
+    }
+    if (status !== "paid") {
+      await db.update(customChargesTable).set({ status, updatedAt: new Date() }).where(eq(customChargesTable.id, id));
+      res.json({ ok: true, status });
+      return;
+    }
 
-    if (status === "paid") {
+    const applied = await applyConfirmedDifferenceCharge({ chargeId: id, gatewayAmount: null });
+    if (!applied.found) {
+      res.status(404).json({ error: "NOT_FOUND", message: "Cobrança não encontrada." });
+      return;
+    }
+    if (applied.applied) {
       broadcastNotification({ type: "charge_paid", data: { id, status } });
-
-      // Propagate to parent order if this is a diff charge
-      if (existing.orderId && existing.status !== "paid") {
-        const parentOrder = await db
-          .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount })
-          .from(ordersTable)
-          .where(eq(ordersTable.id, existing.orderId))
-          .limit(1);
-
-        if (parentOrder[0]) {
-          const orderTotal  = Number(parentOrder[0].total ?? 0);
-          const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-          const diffPaid    = Number(existing.amount ?? 0);
-          const totalPaid   = alreadyPaid + diffPaid;
-          const newOrderStatus = totalPaid >= orderTotal - 0.01
-            ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-            : "awaiting_payment";
-
-          await db
-            .update(ordersTable)
-            .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-            .where(eq(ordersTable.id, existing.orderId));
-
-          broadcastNotification({
-            type: newOrderStatus === "paid" || newOrderStatus === "completed" ? "order_paid" : "order_status_updated",
-            data: { id: existing.orderId, status: newOrderStatus },
-          });
-          if (newOrderStatus === "paid" || newOrderStatus === "completed") {
-            await queueOrderPaidWhatsapp(
-              existing.orderId,
-              parentOrder[0].status !== "paid" && parentOrder[0].status !== "completed",
-            );
-          }
+      if (applied.orderId && applied.status) {
+        broadcastNotification({
+          type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
+          data: { id: applied.orderId, status: applied.status },
+        });
+        if (applied.status === "paid" || applied.status === "completed") {
+          await queueOrderPaidWhatsapp(
+            applied.orderId,
+            applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed",
+          );
         }
       }
     }
@@ -561,43 +532,33 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
     }
     if (!urls.includes(proofData)) urls.push(proofData);
 
-    await db
-      .update(customChargesTable)
-      .set({ proofUrl: proofData, proofUrls: JSON.stringify(urls), status: "paid", updatedAt: new Date() })
-      .where(eq(customChargesTable.id, id));
-
-    broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
-
-    // If this charge is linked to an order, propagate cumulative paid amount.
-    if (existing.orderId && existing.status !== "paid") {
-      const parentOrder = await db
-        .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount })
-        .from(ordersTable)
-        .where(eq(ordersTable.id, existing.orderId))
-        .limit(1);
-
-      if (parentOrder[0]) {
-        const orderTotal = Number(parentOrder[0].total ?? 0);
-        const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-        const diffPaid = Number(existing.amount ?? 0);
-        const totalPaid = alreadyPaid + diffPaid;
-        const newOrderStatus = totalPaid >= orderTotal - 0.01
-          ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-          : "awaiting_payment";
-
-        await db
-          .update(ordersTable)
-          .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-          .where(eq(ordersTable.id, existing.orderId));
-
+    const isPrimary = manualChargeMayMarkPaid(Boolean(getAdminScope(req)?.isPrimary));
+    if (!isPrimary) {
+      await db.update(customChargesTable).set({
+        proofUrl: proofData,
+        proofUrls: JSON.stringify(urls),
+        updatedAt: new Date(),
+      }).where(eq(customChargesTable.id, id));
+      res.json({ ok: true, proofUrls: urls, propagated: false });
+      return;
+    }
+    const applied = await applyConfirmedDifferenceCharge({
+      chargeId: id,
+      gatewayAmount: null,
+      proofUrl: proofData,
+      proofUrls: JSON.stringify(urls),
+    });
+    if (applied.applied) {
+      broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
+      if (applied.orderId && applied.status) {
         broadcastNotification({
-          type: newOrderStatus === "paid" || newOrderStatus === "completed" ? "order_paid" : "order_status_updated",
-          data: { id: existing.orderId, status: newOrderStatus },
+          type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
+          data: { id: applied.orderId, status: applied.status },
         });
-        if (newOrderStatus === "paid" || newOrderStatus === "completed") {
+        if (applied.status === "paid" || applied.status === "completed") {
           await queueOrderPaidWhatsapp(
-            existing.orderId,
-            parentOrder[0].status !== "paid" && parentOrder[0].status !== "completed",
+            applied.orderId,
+            applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed",
           );
         }
       }

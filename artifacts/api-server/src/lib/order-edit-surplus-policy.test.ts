@@ -16,7 +16,10 @@ import {
   pendingNetEditSettlement,
   walletRefundBlocksEdit,
   applySerializedEdits,
+  chargeStatusLeavePaidBlocked,
   editRaisesCoveredPrice,
+  manualChargeMayMarkPaid,
+  planDifferenceChargeApply,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -601,6 +604,39 @@ test("PIX parcial e cartão não travam o envio", () => {
   assert.equal(recognizedOrderReceipt({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 100);
 });
 
+test("cobrança de diferença soma uma vez e o limitado não marca paga", () => {
+  const order = {
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    subtotal: 150,
+    editDifferenceOpen: true,
+  };
+  assert.equal(manualChargeMayMarkPaid(false), false);
+  assert.equal(manualChargeMayMarkPaid(true), true);
+  assert.equal(chargeStatusLeavePaidBlocked("paid", "pending"), true);
+  assert.equal(chargeStatusLeavePaidBlocked("awaiting_payment", "paid"), false);
+  const first = planDifferenceChargeApply({ alreadyApplied: false, chargeAmount: 50, order });
+  assert.equal(first.applied, true);
+  assert.equal(first.paidAmount, 150);
+  assert.equal(first.editDifferenceOpen, false);
+  const second = planDifferenceChargeApply({
+    alreadyApplied: true,
+    chargeAmount: 50,
+    order: { ...order, paidAmount: first.paidAmount, status: first.status, editDifferenceOpen: false },
+  });
+  assert.equal(second.applied, false);
+  assert.equal(second.paidAmount, 150);
+  const repeatedCallback = planDifferenceChargeApply({
+    alreadyApplied: true,
+    chargeAmount: 50,
+    gatewayAmount: 50,
+    order: { ...order, paidAmount: 150, status: "paid", editDifferenceOpen: false },
+  });
+  assert.equal(repeatedCallback.applied, false);
+  assert.equal(repeatedCallback.addedAmount, 0);
+});
+
 test("admin principal confirma diferença de 50 e a repetição não soma", () => {
   const order = {
     status: "awaiting_payment",
@@ -781,6 +817,17 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(proofRoute, /proofUploadKeepsOpenDifference/);
   assert.match(proofRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
   assert.match(proofRoute, /lockOrderForWallet/);
+  const charges = readFileSync(path.join(root, "custom-charges.ts"), "utf8");
+  const statusCharge = slice(charges, 'router.patch("/admin/custom-charges/:id/status"', "\nrouter.");
+  assert.match(statusCharge, /manualChargeMayMarkPaid/);
+  assert.match(statusCharge, /chargeStatusLeavePaidBlocked/);
+  assert.match(statusCharge, /applyConfirmedDifferenceCharge/);
+  const proofCharge = slice(charges, 'router.patch("/admin/custom-charges/:id/proof"', "\nrouter.");
+  assert.match(proofCharge, /propagated: false/);
+  assert.match(proofCharge, /applyConfirmedDifferenceCharge/);
+  assert.match(webhooks, /applyConfirmedDifferenceCharge/);
+  const shopee = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "shopee-route.ts"), "utf8");
+  assert.match(shopee, /openEditBalance/);
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("consumePromoStockForPaidOrder"));
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("order_paid"));
   const editTx = slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines");

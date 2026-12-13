@@ -1896,6 +1896,14 @@ async function ensurePixSecretBinding(databaseName: string): Promise<void> {
       await pool.query(column.sql);
     }
   }
+  if (
+    await tableExists("custom_charges", databaseName)
+    && !(await columnExists("custom_charges", "order_balance_applied", databaseName))
+  ) {
+    await pool.query(
+      "ALTER TABLE custom_charges ADD COLUMN order_balance_applied TINYINT(1) NOT NULL DEFAULT 0",
+    );
+  }
 }
 
 export async function ensureRuntimeSchema(): Promise<void> {

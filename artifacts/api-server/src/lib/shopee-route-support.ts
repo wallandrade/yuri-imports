@@ -27,7 +27,7 @@ export type ShopeeRouteInboundStore = {
   reload(id: string): Promise<ShopeeRouteInboundOrder | null>;
   assignShopeeOrderId(id: string, shopeeOrderId: string): Promise<void>;
   markReview(id: string, motivo: string): Promise<{ changed: boolean }>;
-  markEnviado(id: string): Promise<{ already: boolean }>;
+  markEnviado(id: string): Promise<{ already: boolean; blocked?: boolean }>;
   addEvent(event: {
     orderId: string;
     action: string;
@@ -147,6 +147,18 @@ export async function executeShopeeRouteInbound(
     });
   }
   const marked = await store.markEnviado(current.id);
+  if (marked.blocked) {
+    const saved = (await store.reload(current.id)) || current;
+    return {
+      ok: true,
+      ja_processado: decision.jaProcessado || alreadySame,
+      order: saved,
+      mensagem_para_cliente: shopeeRouteCustomerReply({
+        pedido: orderLabel(saved),
+        shopeeOrderId: decision.shopeeOrderId,
+      }),
+    };
+  }
   if (!marked.already) {
     await store.addEvent({
       orderId: current.id,

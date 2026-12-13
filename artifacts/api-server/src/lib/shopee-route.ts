@@ -5,6 +5,7 @@ import { recordAdminActivity, recordOrderActivity } from "./order-activity";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { toWhatsappPhone } from "./order-paid-whatsapp";
 import { applyStoreCredit, getStoreCreditBalance } from "./store-credits";
+import { openEditBalance } from "./order-edit-surplus-policy";
 import { sendCustomerWhatsapp } from "./whatsapp-dispatch";
 import { whatsappInstanceForSeller } from "./whatsapp-outbound-policy";
 import { readSiteSetting } from "./whatsapp-outbound-queue";
@@ -220,7 +221,35 @@ export async function phoneHasAwaitingShopeeRoute(telefone: string): Promise<boo
 }
 
 /** Marca enviado sem mexer em inventory_reserved nem no saldo dos depósitos. */
-export async function markOrderEnviadoWithoutInventory(orderId: string): Promise<{ already: boolean }> {
+export async function markOrderEnviadoWithoutInventory(orderId: string): Promise<{ already: boolean; blocked?: boolean }> {
+  const [order] = await db.select({
+    status: ordersTable.status,
+    total: ordersTable.total,
+    paidAmount: ordersTable.paidAmount,
+    storeCreditUsed: ordersTable.storeCreditUsed,
+    storeCreditFromEdit: ordersTable.storeCreditFromEdit,
+    storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+    subtotal: ordersTable.subtotal,
+    shippingCost: ordersTable.shippingCost,
+    insuranceAmount: ordersTable.insuranceAmount,
+    discountAmount: ordersTable.discountAmount,
+    editDifferenceOpen: ordersTable.editDifferenceOpen,
+  }).from(ordersTable).where(eq(ordersTable.id, orderId)).limit(1);
+  if (order && openEditBalance({
+    status: order.status,
+    total: order.total != null ? Number(order.total) : null,
+    paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
+    storeCreditUsed: order.storeCreditUsed != null ? Number(order.storeCreditUsed) : null,
+    storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
+    storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
+    subtotal: order.subtotal != null ? Number(order.subtotal) : null,
+    shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
+    insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
+    discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
+    editDifferenceOpen: order.editDifferenceOpen,
+  }) > 0) {
+    return { already: false, blocked: true };
+  }
   const now = new Date();
   const result = await db
     .update(ordersTable)

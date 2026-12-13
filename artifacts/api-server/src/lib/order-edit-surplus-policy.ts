@@ -367,6 +367,53 @@ export function reconcileManualPaidAmount(input: {
 }
 
 /** Texto da auditoria. Diferença confirmada leva quem e o valor. Sem mudança, não grava. */
+/** Cobrança de diferença entra no pedido uma vez. A segunda chamada não soma. */
+export function planDifferenceChargeApply(input: {
+  alreadyApplied: boolean;
+  chargeAmount: number;
+  gatewayAmount?: number | null;
+  order: OrderCoverInput;
+}): {
+  applied: boolean;
+  addedAmount: number;
+  paidAmount: number;
+  status: string;
+  editDifferenceOpen: boolean;
+} {
+  const currentPaid = roundOrderMoney(input.order.paidAmount);
+  const currentStatus = String(input.order.status || "");
+  const marker = hasEditDifferenceMarker(input.order.editDifferenceOpen);
+  if (input.alreadyApplied) {
+    return {
+      applied: false,
+      addedAmount: 0,
+      paidAmount: currentPaid,
+      status: currentStatus,
+      editDifferenceOpen: marker,
+    };
+  }
+  const gateway = roundOrderMoney(input.gatewayAmount);
+  const addedAmount = gateway > 0.01 ? gateway : roundOrderMoney(input.chargeAmount);
+  const settled = statusAfterDifferencePix(input.order, addedAmount);
+  return {
+    applied: true,
+    addedAmount,
+    paidAmount: settled.paidAmount,
+    status: settled.status,
+    editDifferenceOpen: settled.editDifferenceOpen,
+  };
+}
+
+/** Cobrança paga não volta para outro status. */
+export function chargeStatusLeavePaidBlocked(current: string, next: string): boolean {
+  return String(current || "").trim().toLowerCase() === "paid" && String(next || "").trim().toLowerCase() !== "paid";
+}
+
+/** Só o admin principal marca a cobrança como paga ou propaga o comprovante. */
+export function manualChargeMayMarkPaid(isPrimary: boolean): boolean {
+  return isPrimary === true;
+}
+
 export function manualPaidAuditDetail(input: {
   confirmedDifference: number;
   who: string;
