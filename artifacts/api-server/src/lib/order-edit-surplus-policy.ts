@@ -313,6 +313,11 @@ export function proofConfirmedPaidAmount(order: OrderCoverInput): number | null 
   return next > 0.01 ? next : null;
 }
 
+/** Com diferença aberta o comprovante só anexa o arquivo. Sem diferença, segue como na main. */
+export function proofUploadKeepsOpenDifference(order: OrderCoverInput): boolean {
+  return openEditBalance(order) > 0.01;
+}
+
 /**
  * PIX da diferença entra na cobertura (PIX + crédito − devolvido).
  * A trava sai quando o coberto alcança o preço, e fica se o PIX não cobre o que voltou à carteira.
@@ -385,14 +390,23 @@ export function recomputeLockedOrderEdit(input: {
     insuranceAmount: row.insuranceAmount,
     discountAmount: row.discountAmount,
     status: row.status,
+    legacyCoveredTotal: row.total,
     skipWallet: input.skipWallet,
   });
   const status = netEdit?.status || editPlan.status;
+  const recordPaidAmount = shouldFillMissingPaidAmount({
+    paidAmount,
+    isPaidStatus: isConfirmedPaidOrderStatus(row.status),
+    storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
+  })
+    ? roundOrderMoney(row.total)
+    : null;
   return {
     status,
     storedTotal: netEdit ? netEdit.storedTotal : input.merchandiseTotal,
     surplus,
     paidAmount,
+    recordPaidAmount,
     storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
     storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
     storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
@@ -400,35 +414,90 @@ export function recomputeLockedOrderEdit(input: {
   };
 }
 
+/** O que a carteira grava a partir do plano já fechado. Não recalcula a cobertura. */
+export function surplusOrderPatch(input: {
+  plan: OrderEditSurplusDisposition;
+  credited: number;
+  storeCreditFromEdit: number;
+  storeCreditWithheldFromEdit: number;
+  storeCreditUsed: number;
+  skipWallet: boolean;
+}): {
+  storeCreditUsed: number | null;
+  storeCreditFromEdit: number | null;
+  storeCreditWithheldFromEdit: number | null;
+} {
+  const usedChanged = Math.abs(input.plan.nextStoreCreditUsed - input.storeCreditUsed) > 0.01;
+  let storeCreditUsed: number | null = null;
+  let storeCreditFromEdit: number | null = null;
+  let storeCreditWithheldFromEdit: number | null = null;
+  if (usedChanged && (input.skipWallet || input.credited > 0.01)) {
+    storeCreditUsed = input.plan.nextStoreCreditUsed;
+  }
+  if (input.plan.withheldIncrease > 0.01) {
+    storeCreditWithheldFromEdit = roundOrderMoney(input.storeCreditWithheldFromEdit + input.plan.withheldIncrease);
+  }
+  if (input.plan.fromEditIncrease > 0.01 && input.credited > 0.01) {
+    const paidPart = roundOrderMoney(Math.min(
+      input.plan.fromEditIncrease,
+      Math.max(0, input.credited - (input.plan.walletCredit - input.plan.fromEditIncrease)),
+    ));
+    if (paidPart > 0.01) {
+      storeCreditFromEdit = roundOrderMoney(input.storeCreditFromEdit + paidPart);
+    }
+  }
+  return { storeCreditUsed, storeCreditFromEdit, storeCreditWithheldFromEdit };
+}
+
 /** Duas edições da mesma sobra, uma depois da outra, creditam o delta uma vez. */
 export function applySerializedEdits(input: {
   start: LockedEditRow;
   merchandiseTotal: number;
   times: number;
-}): { credited: number; storeCreditFromEdit: number; total: number } {
+  skipWallet?: boolean;
+}): {
+  credited: number;
+  storeCreditFromEdit: number;
+  storeCreditWithheldFromEdit: number;
+  total: number;
+  paidAmount: number | null;
+} {
   let row = { ...input.start };
   let credited = 0;
+  const skipWallet = input.skipWallet === true;
   for (let i = 0; i < input.times; i += 1) {
     const fresh = recomputeLockedOrderEdit({
       merchandiseTotal: input.merchandiseTotal,
-      skipWallet: false,
+      skipWallet,
       actor: { role: "admin", isPrimary: true },
       row,
     });
-    credited = roundOrderMoney(credited + fresh.surplus.walletCredit);
+    const applied = fresh.surplus.walletCredit;
+    credited = roundOrderMoney(credited + applied);
+    const patch = surplusOrderPatch({
+      plan: fresh.surplus,
+      credited: applied,
+      storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
+      storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
+      storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
+      skipWallet,
+    });
     row = {
       ...row,
       total: fresh.storedTotal,
       status: fresh.status,
-      paidAmount: fresh.paidAmount,
-      storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit) + fresh.surplus.fromEditIncrease,
-      storeCreditUsed: fresh.surplus.nextStoreCreditUsed,
+      paidAmount: fresh.recordPaidAmount ?? fresh.paidAmount,
+      storeCreditFromEdit: patch.storeCreditFromEdit ?? roundOrderMoney(row.storeCreditFromEdit),
+      storeCreditWithheldFromEdit: patch.storeCreditWithheldFromEdit ?? roundOrderMoney(row.storeCreditWithheldFromEdit),
+      storeCreditUsed: patch.storeCreditUsed ?? fresh.surplus.nextStoreCreditUsed,
     };
   }
   return {
     credited,
     storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
     total: roundOrderMoney(row.total),
+    paidAmount: row.paidAmount != null ? roundOrderMoney(row.paidAmount) : null,
   };
 }
 

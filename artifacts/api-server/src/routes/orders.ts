@@ -133,6 +133,7 @@ import {
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   proofConfirmedPaidAmount,
+  proofUploadKeepsOpenDifference,
   recomputeLockedOrderEdit,
   reconcileManualPaidAmount,
   roundOrderMoney,
@@ -2603,7 +2604,7 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
     if (!urls.includes(proofData)) urls.push(proofData);
 
     const proofRow = existing[0];
-    const confirmedPaid = proofConfirmedPaidAmount({
+    const proofCover = {
       status: proofRow.status,
       total: Number(proofRow.total ?? 0),
       paidAmount: proofRow.paidAmount != null ? Number(proofRow.paidAmount) : null,
@@ -2614,33 +2615,38 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       shippingCost: proofRow.shippingCost != null ? Number(proofRow.shippingCost) : null,
       insuranceAmount: proofRow.insuranceAmount != null ? Number(proofRow.insuranceAmount) : null,
       discountAmount: proofRow.discountAmount != null ? Number(proofRow.discountAmount) : null,
-    });
+    };
+    const keepOpenDifference = proofUploadKeepsOpenDifference(proofCover);
+    const confirmedPaid = keepOpenDifference ? null : proofConfirmedPaidAmount(proofCover);
 
     await db.update(ordersTable)
       .set({
         proofUrl: proofData,
         proofUrls: JSON.stringify(urls),
-        status: "completed",
-        ...(confirmedPaid != null ? { paidAmount: String(confirmedPaid) } : {}),
+        ...(keepOpenDifference ? {} : {
+          status: "completed",
+          ...(confirmedPaid != null ? { paidAmount: String(confirmedPaid) } : {}),
+        }),
         updatedAt: new Date(),
       })
       .where(buildAdminOrderWhere(id, adminScope));
 
-    await ensureOrderCommission(id);
-
-    broadcastNotification({ type: "order_status_updated", data: { id, status: "completed" } });
-    const previousStatus = String(existing[0]?.status || "").trim().toLowerCase();
-    const wasAlreadyPaid = previousStatus === "paid" || previousStatus === "completed";
-    if (!wasAlreadyPaid) await consumePromoStockForPaidOrder(id);
-    if (!wasAlreadyPaid) {
-      void sendOutboundWebhook("order_paid", {
-        id,
-        status: "completed",
-        clientName: existing[0]?.clientName,
-        total: existing[0]?.total,
-        source: "admin_proof",
-      });
-      await queueOrderPaidWhatsapp(id, true);
+    if (!keepOpenDifference) {
+      await ensureOrderCommission(id);
+      broadcastNotification({ type: "order_status_updated", data: { id, status: "completed" } });
+      const previousStatus = String(existing[0]?.status || "").trim().toLowerCase();
+      const wasAlreadyPaid = previousStatus === "paid" || previousStatus === "completed";
+      if (!wasAlreadyPaid) await consumePromoStockForPaidOrder(id);
+      if (!wasAlreadyPaid) {
+        void sendOutboundWebhook("order_paid", {
+          id,
+          status: "completed",
+          clientName: existing[0]?.clientName,
+          total: existing[0]?.total,
+          source: "admin_proof",
+        });
+        await queueOrderPaidWhatsapp(id, true);
+      }
     }
     recordAdminActivity(req, id, "proof", "Enviou comprovante");
     queueReportanaOrderSync(id);
@@ -2998,6 +3004,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       userId: null,
     };
     let lockedPlan: ReturnType<typeof recomputeLockedOrderEdit> | null = null;
+    let settledStatus = newStatus;
     try {
       walletCredit = await saveOrderEditWithSurplus<StoreCreditTx>({
         transaction: (fn) => db.transaction(fn),
@@ -3028,26 +3035,36 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
               proofUrls: locked.proofUrls,
             },
           });
-          await tx.update(ordersTable).set({
+          settledStatus = lockedPlan.status;
+          const orderPatch = {
             ...updates,
             total: String(lockedPlan.storedTotal),
             status: lockedPlan.status,
-          }).where(buildAdminOrderWhere(id, adminScope));
+          };
+          if (lockedPlan.recordPaidAmount != null) {
+            orderPatch.paidAmount = lockedPlan.recordPaidAmount.toFixed(2);
+          } else {
+            delete orderPatch.paidAmount;
+          }
+          await tx.update(ordersTable).set(orderPatch).where(buildAdminOrderWhere(id, adminScope));
         },
-        creditSurplus: (tx) => creditOrderEditSurplus({
-          id,
-          userId: creditUserId,
-          clientEmail: creditEmail,
-          clientDocument: creditDocument,
-          total,
-          paidAmount: lockedPlan?.paidAmount,
-          storeCreditFromEdit: lockedPlan?.storeCreditFromEdit,
-          storeCreditWithheldFromEdit: lockedPlan?.storeCreditWithheldFromEdit,
-          storeCreditUsed: lockedPlan?.storeCreditUsed,
-          skipWallet: skipWalletCredit === true,
-          status: lockedPlan?.status,
-          tx,
-        }),
+        creditSurplus: (tx) => {
+          const ready = lockedPlan;
+          if (!ready) throw new Error("ORDER_NOT_FOUND");
+          return creditOrderEditSurplus({
+            id,
+            userId: creditUserId,
+            clientEmail: creditEmail,
+            clientDocument: creditDocument,
+            storeCreditFromEdit: ready.storeCreditFromEdit,
+            storeCreditWithheldFromEdit: ready.storeCreditWithheldFromEdit,
+            storeCreditUsed: ready.storeCreditUsed,
+            skipWallet: skipWalletCredit === true,
+            status: ready.status,
+            plan: ready.surplus,
+            tx,
+          });
+        },
       });
     } catch (err) {
       if (err instanceof WalletCreditFailed) {
@@ -3062,7 +3079,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
 
     await syncPageStockReservationsToLines(id, resolvedProducts);
 
-    const settledStatus = lockedPlan?.status || newStatus;
     if (!isPaid && (settledStatus === "paid" || settledStatus === "completed")) {
       await scheduleFilmagemPaidNotice(id);
     }

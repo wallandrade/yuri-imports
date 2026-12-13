@@ -20,6 +20,7 @@ import {
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   proofConfirmedPaidAmount,
+  proofUploadKeepsOpenDifference,
   recognizedOrderReceipt,
   recomputeLockedOrderEdit,
   reconcileManualPaidAmount,
@@ -515,6 +516,32 @@ test("concluído com total ainda coberto não volta para pago", () => {
   }), "completed");
 });
 
+test("pedido pago legado sem paidAmount devolve a sobra uma vez", () => {
+  const start = { status: "paid", total: 440, paidAmount: null, storeCreditUsed: 0 };
+  const twice = applySerializedEdits({ start, merchandiseTotal: 350, times: 2 });
+  assert.equal(twice.credited, 90);
+  assert.equal(twice.storeCreditFromEdit, 90);
+  assert.equal(twice.paidAmount, 440);
+  assert.equal(twice.storeCreditWithheldFromEdit, 0);
+  const kept = applySerializedEdits({ start, merchandiseTotal: 350, times: 2, skipWallet: true });
+  assert.equal(kept.credited, 0);
+  assert.equal(kept.storeCreditFromEdit, 0);
+  assert.equal(kept.storeCreditWithheldFromEdit, 90);
+  assert.equal(kept.paidAmount, 440);
+});
+
+test("comprovante com diferença aberta não marca pago e sem diferença segue a main", () => {
+  const open = { status: "awaiting_payment", total: 1000, paidAmount: 200, subtotal: 1000 };
+  assert.equal(proofUploadKeepsOpenDifference(open), true);
+  assert.equal(proofConfirmedPaidAmount(open), null);
+  const settled = { status: "paid", total: 200, paidAmount: 200, subtotal: 200 };
+  assert.equal(proofUploadKeepsOpenDifference(settled), false);
+  assert.equal(proofConfirmedPaidAmount(settled), 200);
+  const legacy = { status: "paid", total: 200, paidAmount: null };
+  assert.equal(proofUploadKeepsOpenDifference(legacy), false);
+  assert.equal(proofConfirmedPaidAmount(legacy), 200);
+});
+
 test("PIX parcial e cartão não travam o envio", () => {
   assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
   assert.equal(openEditBalance({ status: "pending", total: 200, paidAmount: 50, subtotal: 200 }), 0);
@@ -632,8 +659,14 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
     assert.match(slice(orders, start, "\nrouter."), /openEditBalance/);
   }
   assert.match(slice(orders, 'router.patch("/admin/orders/:id/status"', "\nrouter."), /reconcileManualPaidAmount/);
-  assert.match(slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter."), /proofConfirmedPaidAmount/);
-  assert.match(slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines"), /recomputeLockedOrderEdit/);
+  const proofRoute = slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter.");
+  assert.match(proofRoute, /proofConfirmedPaidAmount/);
+  assert.match(proofRoute, /proofUploadKeepsOpenDifference/);
+  assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("consumePromoStockForPaidOrder"));
+  assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("order_paid"));
+  const editTx = slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines");
+  assert.match(editTx, /recomputeLockedOrderEdit/);
+  assert.match(editTx, /plan: ready\.surplus/);
   assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /openEditBalance/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /openEditBalance/);

@@ -5,7 +5,12 @@ import {
   isUsableCustomerDocument,
   normalizeCustomerEmail,
 } from "./claim-guest-orders-policy";
-import { planOrderEditSurplusDisposition, roundOrderMoney } from "./order-edit-surplus-policy";
+import {
+  planOrderEditSurplusDisposition,
+  roundOrderMoney,
+  surplusOrderPatch,
+  type OrderEditSurplusDisposition,
+} from "./order-edit-surplus-policy";
 import { applyStoreCredit, type StoreCreditTx } from "./store-credits";
 
 export type OrderEditWalletCreditResult = {
@@ -62,8 +67,14 @@ export async function creditOrderEditSurplus(order: {
   storeCreditFromEdit?: string | number | null;
   storeCreditWithheldFromEdit?: string | number | null;
   storeCreditUsed?: string | number | null;
+  subtotal?: string | number | null;
+  shippingCost?: string | number | null;
+  insuranceAmount?: string | number | null;
+  discountAmount?: string | number | null;
   skipWallet?: boolean;
   status?: string | null;
+  /** Plano já fechado na edição travada. Sem ele, a cobertura usa o pedido gravado (claim). */
+  plan?: OrderEditSurplusDisposition;
   tx?: StoreCreditTx;
 }): Promise<OrderEditWalletCreditResult> {
   const status = String(order.status || "").trim().toLowerCase();
@@ -72,17 +83,30 @@ export async function creditOrderEditSurplus(order: {
   }
 
   const currentUsed = roundOrderMoney(order.storeCreditUsed);
-  const plan = planOrderEditSurplusDisposition({
+  const plan = order.plan ?? planOrderEditSurplusDisposition({
     newTotal: roundOrderMoney(order.total),
-    paidAmount: roundOrderMoney(order.paidAmount),
-    storeCreditUsed: currentUsed,
-    storeCreditFromEdit: roundOrderMoney(order.storeCreditFromEdit),
-    storeCreditWithheldFromEdit: roundOrderMoney(order.storeCreditWithheldFromEdit),
+    paidAmount: order.paidAmount,
+    storeCreditUsed: order.storeCreditUsed,
+    storeCreditFromEdit: order.storeCreditFromEdit,
+    storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit,
+    subtotal: order.subtotal,
+    shippingCost: order.shippingCost,
+    insuranceAmount: order.insuranceAmount,
+    discountAmount: order.discountAmount,
     status: order.status,
+    total: order.total,
+    legacyCoveredTotal: order.total,
     skipWallet: order.skipWallet === true,
   });
-  const usedChanged = Math.abs(plan.nextStoreCreditUsed - currentUsed) > 0.01;
-  if (plan.walletCredit <= 0 && plan.withheldIncrease <= 0 && !usedChanged) {
+  const patchPreview = surplusOrderPatch({
+    plan,
+    credited: plan.walletCredit,
+    storeCreditFromEdit: roundOrderMoney(order.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: roundOrderMoney(order.storeCreditWithheldFromEdit),
+    storeCreditUsed: currentUsed,
+    skipWallet: order.skipWallet === true,
+  });
+  if (plan.walletCredit <= 0 && patchPreview.storeCreditWithheldFromEdit == null && patchPreview.storeCreditUsed == null) {
     return { credited: 0, skipped: "no_surplus", balance: null, userId: String(order.userId || "").trim() || null };
   }
 
@@ -108,23 +132,20 @@ export async function creditOrderEditSurplus(order: {
     balance = result.balance;
   }
 
+  const appliedPatch = surplusOrderPatch({
+    plan,
+    credited,
+    storeCreditFromEdit: roundOrderMoney(order.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: roundOrderMoney(order.storeCreditWithheldFromEdit),
+    storeCreditUsed: currentUsed,
+    skipWallet: order.skipWallet === true,
+  });
   const orderPatch: Partial<typeof ordersTable.$inferInsert> = { updatedAt: new Date() };
-  if (usedChanged && (order.skipWallet || credited > 0)) {
-    orderPatch.storeCreditUsed = plan.nextStoreCreditUsed.toFixed(2);
+  if (appliedPatch.storeCreditUsed != null) orderPatch.storeCreditUsed = appliedPatch.storeCreditUsed.toFixed(2);
+  if (appliedPatch.storeCreditWithheldFromEdit != null) {
+    orderPatch.storeCreditWithheldFromEdit = appliedPatch.storeCreditWithheldFromEdit.toFixed(2);
   }
-  if (plan.withheldIncrease > 0.01) {
-    orderPatch.storeCreditWithheldFromEdit = roundOrderMoney(
-      roundOrderMoney(order.storeCreditWithheldFromEdit) + plan.withheldIncrease,
-    ).toFixed(2);
-  }
-  if (plan.fromEditIncrease > 0.01 && credited > 0) {
-    const paidPart = roundOrderMoney(Math.min(plan.fromEditIncrease, Math.max(0, credited - (plan.walletCredit - plan.fromEditIncrease))));
-    if (paidPart > 0) {
-      orderPatch.storeCreditFromEdit = roundOrderMoney(
-        roundOrderMoney(order.storeCreditFromEdit) + paidPart,
-      ).toFixed(2);
-    }
-  }
+  if (appliedPatch.storeCreditFromEdit != null) orderPatch.storeCreditFromEdit = appliedPatch.storeCreditFromEdit.toFixed(2);
   if (!order.userId && userId) orderPatch.userId = userId;
   if (Object.keys(orderPatch).length > 1) {
     const writer = order.tx ?? db;
