@@ -129,9 +129,11 @@ import {
   OPEN_BALANCE_HOLD_MESSAGE,
   openEditBalance,
   pendingNetEditSettlement,
+  planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   roundOrderMoney,
   shouldFillMissingPaidAmount,
+  walletRefundBlocksEdit,
 } from "../lib/order-edit-surplus-policy";
 import {
   debitStoreCreditForOrder,
@@ -1926,6 +1928,10 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
       storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
       storeCreditUsed: order.storeCreditUsed != null ? Number(order.storeCreditUsed) : null,
+      subtotal: order.subtotal != null ? Number(order.subtotal) : null,
+      shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
+      insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
+      discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
     });
     if (remaining <= 0) {
       res.status(400).json({
@@ -1972,6 +1978,10 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
       storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
       storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
+      subtotal: order.subtotal != null ? Number(order.subtotal) : null,
+      shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
+      insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
+      discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
     });
 
     const wasAlreadyPaid = order.status === "paid" || order.status === "completed" || Number(order.paidAmount || 0) > 0;
@@ -2758,6 +2768,12 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       return;
     }
     const usedNow = current[0].storeCreditUsed != null ? Number(current[0].storeCreditUsed) : 0;
+    const priceParts = {
+      subtotal: current[0].subtotal != null ? Number(current[0].subtotal) : null,
+      shippingCost: current[0].shippingCost != null ? Number(current[0].shippingCost) : null,
+      insuranceAmount: current[0].insuranceAmount != null ? Number(current[0].insuranceAmount) : null,
+      discountAmount: current[0].discountAmount != null ? Number(current[0].discountAmount) : null,
+    };
     const netEdit = pendingNetEditSettlement({
       merchandiseTotal: total,
       status: currentStatus,
@@ -2766,6 +2782,17 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       storeCreditFromEdit,
       storeCreditWithheldFromEdit,
       total: currentTotal,
+      ...priceParts,
+      skipWallet: skipWalletCredit === true,
+    });
+    const surplusPlan = planOrderEditSurplusDisposition({
+      newTotal: total,
+      paidAmount: recordedPaidAmount,
+      storeCreditUsed: usedNow,
+      storeCreditFromEdit,
+      storeCreditWithheldFromEdit,
+      total: currentTotal,
+      ...priceParts,
       skipWallet: skipWalletCredit === true,
     });
     const newStatus = netEdit?.status || editPlan.status;
@@ -2846,26 +2873,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     await db.update(ordersTable)
       .set(updates)
       .where(buildAdminOrderWhere(id, adminScope));
-    await syncPageStockReservationsToLines(id, resolvedProducts);
-
-    if (!isPaid && (newStatus === "paid" || newStatus === "completed")) {
-      await scheduleFilmagemPaidNotice(id);
-    }
-
-    try {
-      await syncOrderShipmentItems(id, resolvedProducts);
-    } catch (err) {
-      console.warn("[edit-order] shipment items sync failed", id, err);
-    }
-
-    if (convertedShippingType) {
-      await db.update(motoboyBookingsTable)
-        .set({ isReleased: true, orderId: null })
-        .where(eq(motoboyBookingsTable.orderId, id));
-      if (newStatus === "paid" || newStatus === "completed") {
-        void allocateShippingSlot(id);
-      }
-    }
 
     let walletCredit: Awaited<ReturnType<typeof creditOrderEditSurplus>> = {
       credited: 0,
@@ -2891,13 +2898,63 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       console.warn("[edit-order] wallet credit failed", id, err);
       walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
     }
-    if (netEdit && (walletCredit.skipped === "no_account" || walletCredit.skipped === "credit_error")) {
-      const keptTotal = roundOrderMoney(Math.max(0, total - usedNow));
+    if (walletRefundBlocksEdit({
+      expectedCredit: surplusPlan.walletCredit,
+      skipped: walletCredit.skipped,
+      credited: walletCredit.credited,
+    })) {
+      const before = current[0];
       await db.update(ordersTable).set({
-        total: String(keptTotal),
-        status: keptTotal <= 0.01 ? "paid" : "pending",
+        products: before.products,
+        subtotal: before.subtotal,
+        shippingCost: before.shippingCost,
+        insuranceAmount: before.insuranceAmount,
+        insuranceKeepAmount: before.insuranceKeepAmount,
+        insuranceCashbackAmount: before.insuranceCashbackAmount,
+        discountAmount: before.discountAmount,
+        total: before.total,
+        status: before.status,
+        storeCreditUsed: before.storeCreditUsed,
+        paidAmount: before.paidAmount,
+        shippingType: before.shippingType,
+        addressCep: before.addressCep,
+        addressStreet: before.addressStreet,
+        addressNumber: before.addressNumber,
+        addressComplement: before.addressComplement,
+        addressNeighborhood: before.addressNeighborhood,
+        addressCity: before.addressCity,
+        addressState: before.addressState,
+        clientPhone: before.clientPhone,
+        clientEmail: before.clientEmail,
+        clientDocument: before.clientDocument,
         updatedAt: new Date(),
       }).where(buildAdminOrderWhere(id, adminScope));
+      res.status(409).json({
+        error: "WALLET_CREDIT_FAILED",
+        message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
+      });
+      return;
+    }
+
+    await syncPageStockReservationsToLines(id, resolvedProducts);
+
+    if (!isPaid && (newStatus === "paid" || newStatus === "completed")) {
+      await scheduleFilmagemPaidNotice(id);
+    }
+
+    try {
+      await syncOrderShipmentItems(id, resolvedProducts);
+    } catch (err) {
+      console.warn("[edit-order] shipment items sync failed", id, err);
+    }
+
+    if (convertedShippingType) {
+      await db.update(motoboyBookingsTable)
+        .set({ isReleased: true, orderId: null })
+        .where(eq(motoboyBookingsTable.orderId, id));
+      if (newStatus === "paid" || newStatus === "completed") {
+        void allocateShippingSlot(id);
+      }
     }
 
     const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);

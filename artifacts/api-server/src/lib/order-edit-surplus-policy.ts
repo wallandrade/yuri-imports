@@ -21,6 +21,10 @@ export type OrderCoverInput = {
   storeCreditWithheldFromEdit?: number | string | null;
   status?: string | null;
   total?: number | string | null;
+  subtotal?: number | string | null;
+  shippingCost?: number | string | null;
+  insuranceAmount?: number | string | null;
+  discountAmount?: number | string | null;
   /** Na edição, o total de antes. Pedido pago antigo sem paidAmount fica quitado nesse valor. */
   legacyCoveredTotal?: number | string | null;
 };
@@ -31,46 +35,75 @@ function isLegacySettledStatus(status: string | null | undefined): boolean {
 }
 
 /**
- * Invariante do dinheiro do pedido:
- * - Pedido pendente sem PIX (`paidAmount` vazio) e com `storeCreditUsed`:
- *   checkout e abate já tiraram o crédito do `total`. `total` é o que ainda falta cobrar.
- *   Não subtrair o crédito de novo.
- * - Pedido pago, concluído ou aguardando diferença: `total` é o preço cheio.
- *   Coberto = PIX real − devolvido + crédito aplicado. A cobrar = total − coberto.
- * - Pedido pago antigo, sem `paidAmount` e sem crédito, continua quitado no total.
+ * Preço bruto: subtotal + frete + seguro − desconto. Não depende do status.
+ * O `total` do pedido pode estar líquido do crédito; estas colunas não.
+ * Sem essas colunas, usa o total gravado (pedido antigo).
+ */
+export function grossOrderPrice(input: OrderCoverInput): number {
+  const parts = roundOrderMoney(input.subtotal)
+    + roundOrderMoney(input.shippingCost)
+    + roundOrderMoney(input.insuranceAmount)
+    - roundOrderMoney(input.discountAmount);
+  if (parts > 0.01) return roundOrderMoney(Math.max(0, parts));
+  return roundOrderMoney(input.total);
+}
+
+/**
+ * O total gravado já é o que falta cobrar: há crédito e o preço bruto é maior.
+ * Não olha o status. Com PIX gravado, a comparação passa a ser com o preço bruto.
  */
 export function creditAlreadyNettedFromTotal(input: OrderCoverInput): boolean {
   if (roundOrderMoney(input.paidAmount) > 0) return false;
   if (roundOrderMoney(input.storeCreditUsed) <= 0) return false;
-  const status = String(input.status || "").trim().toLowerCase();
-  return status === "pending";
+  return grossOrderPrice(input) > roundOrderMoney(input.total) + 0.01;
 }
 
 /**
- * Um só valor coberto: PIX real − o que já saiu + crédito já aplicado.
- * No pendente líquido, o coberto é só o crédito (ele já não está no total).
+ * Cobertura, sempre: PIX real − o que já saiu + crédito aplicado.
+ * Pedido pago antigo, sem PIX gravado e sem crédito, continua quitado no preço bruto.
  */
 export function coveredOrderAmount(input: OrderCoverInput): number {
   const paid = roundOrderMoney(input.paidAmount);
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
   const returned = Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
     + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit));
-  if (creditAlreadyNettedFromTotal(input)) return roundOrderMoney(applied + paid);
   if (paid <= 0 && applied <= 0 && returned <= 0) {
     if (!isLegacySettledStatus(input.status)) return 0;
-    const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : input.total;
+    const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
     return roundOrderMoney(base);
   }
   return roundOrderMoney(Math.max(0, paid - returned + applied));
 }
 
-/** O que ainda falta cobrar, sem contar o crédito duas vezes. */
+/** O que ainda falta cobrar: preço bruto − cobertura. */
 export function amountStillToCollect(input: OrderCoverInput): number {
-  const total = roundOrderMoney(input.total);
-  if (creditAlreadyNettedFromTotal(input)) return total > 0.01 ? total : 0;
-  const covered = coveredOrderAmount(input);
-  const due = roundOrderMoney(total - covered);
+  const due = roundOrderMoney(grossOrderPrice(input) - coveredOrderAmount(input));
   return due > 0.01 ? due : 0;
+}
+
+/** Valor que o webhook grava em paidAmount: o PIX que entrou, não o preço bruto. */
+export function paidAmountForConfirmedPix(input: {
+  gatewayAmount?: number | string | null;
+  orderTotal?: number | string | null;
+  existingPaidAmount?: number | string | null;
+}): string | null {
+  if (roundOrderMoney(input.existingPaidAmount) > 0) return null;
+  const fromGateway = roundOrderMoney(input.gatewayAmount);
+  if (fromGateway > 0.01) return fromGateway.toFixed(2);
+  const fromOrder = roundOrderMoney(input.orderTotal);
+  if (fromOrder > 0.01) return fromOrder.toFixed(2);
+  return null;
+}
+
+/** A devolução não entrou na carteira: a edição não pode ficar pela metade. */
+export function walletRefundBlocksEdit(input: {
+  expectedCredit: number;
+  skipped?: string | null;
+  credited: number;
+}): boolean {
+  if (roundOrderMoney(input.expectedCredit) <= 0.01) return false;
+  if (roundOrderMoney(input.credited) > 0.01) return false;
+  return input.skipped === "no_account" || input.skipped === "credit_error";
 }
 
 export type OrderEditCoverage = {
@@ -196,21 +229,24 @@ export function nextStatusAfterOrderEdit(input: {
  * o PIX pendente já é o total.
  */
 export function openEditBalance(input: OrderCoverInput): number {
-  if (creditAlreadyNettedFromTotal(input)) return 0;
-  const covered = coveredOrderAmount(input);
-  if (covered <= 0) return 0;
-  const due = roundOrderMoney(roundOrderMoney(input.total) - covered);
-  return due > 0.01 ? due : 0;
+  const due = amountStillToCollect(input);
+  if (due <= 0.01) return 0;
+  if (roundOrderMoney(input.paidAmount) > 0) return due;
+  const status = String(input.status || "").trim().toLowerCase();
+  if (status === "awaiting_payment" || status === "paid" || status === "completed") return due;
+  return 0;
 }
 
-/** Receita já recebida. A diferença em aberto não entra. Sem cobertura, vale o total. */
+/** Receita já recebida, no máximo o preço bruto. Sem cobertura, vale o preço bruto. */
 export function recognizedOrderReceipt(input: OrderCoverInput): number {
-  const total = roundOrderMoney(input.total);
+  const gross = grossOrderPrice(input);
+  const stored = roundOrderMoney(input.total);
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
-  if (total <= 0.01 && applied > 0) return applied;
+  if (gross <= 0.01 && stored <= 0.01 && applied > 0) return applied;
   const covered = coveredOrderAmount(input);
-  if (covered <= 0) return total;
-  return roundOrderMoney(Math.min(total, Math.max(0, covered)));
+  if (covered <= 0) return stored > 0.01 ? stored : gross;
+  const price = gross > 0.01 ? gross : stored;
+  return roundOrderMoney(Math.min(price, Math.max(0, covered)));
 }
 
 /**

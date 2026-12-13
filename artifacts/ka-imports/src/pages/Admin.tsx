@@ -4444,6 +4444,10 @@ export default function Admin() {
         storeCreditUsed: editOrderModal.storeCreditUsed,
         storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
         storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+        subtotal: editOrderModal.subtotal,
+        shippingCost: editOrderModal.shippingCost,
+        insuranceAmount: editOrderModal.insuranceAmount,
+        discountAmount: editOrderModal.discountAmount,
       });
       const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
       const neverPaid = editOrderModal.status === "pending" && !hasProof && settlement.covered <= 0.01;
@@ -9226,6 +9230,10 @@ export default function Admin() {
                       storeCreditUsed: editOrderModal.storeCreditUsed,
                       storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
                       storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+                      subtotal: editOrderModal.subtotal,
+                      shippingCost: editOrderModal.shippingCost,
+                      insuranceAmount: editOrderModal.insuranceAmount,
+                      discountAmount: editOrderModal.discountAmount,
                     });
                     const diff = settlement.increase > 0.01
                       ? settlement.increase

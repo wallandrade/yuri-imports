@@ -1,4 +1,10 @@
-import { creditAlreadyNettedFromTotal, openEditBalance, roundOrderMoney } from "./order-edit-surplus-policy";
+import {
+  amountStillToCollect,
+  creditAlreadyNettedFromTotal,
+  grossOrderPrice,
+  openEditBalance,
+  roundOrderMoney,
+} from "./order-edit-surplus-policy";
 
 const PAID_STATUSES = new Set(["paid", "completed"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "cancelado"]);
@@ -17,18 +23,18 @@ export function remainingOrderPayable(input: {
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
+  subtotal?: number | null;
+  shippingCost?: number | null;
+  insuranceAmount?: number | null;
+  discountAmount?: number | null;
 }): number {
   const status = String(input.status || "").trim().toLowerCase();
   if (CANCELLED_STATUSES.has(status)) return 0;
-  if (creditAlreadyNettedFromTotal(input)) {
-    const due = roundOrderMoney(input.total);
-    return due > 0.01 ? due : 0;
-  }
   const hasCoverage = roundOrderMoney(input.paidAmount) > 0
     || roundOrderMoney(input.storeCreditUsed) > 0
     || roundOrderMoney(input.storeCreditFromEdit) > 0
     || roundOrderMoney(input.storeCreditWithheldFromEdit) > 0;
-  if (hasCoverage) return openEditBalance(input);
+  if (creditAlreadyNettedFromTotal(input) || hasCoverage) return amountStillToCollect(input);
   if (PAID_STATUSES.has(status)) return 0;
   if (!isOrderOpenForStoreCredit(status)) return 0;
   const total = roundOrderMoney(input.total);
@@ -56,6 +62,10 @@ export function nextTotalsAfterStoreCreditApply(input: {
   paidAmount?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  subtotal?: number | null;
+  shippingCost?: number | null;
+  insuranceAmount?: number | null;
+  discountAmount?: number | null;
 }): {
   toApply: number;
   nextTotal: number;
@@ -73,11 +83,18 @@ export function nextTotalsAfterStoreCreditApply(input: {
   const affiliate = roundOrderMoney(input.affiliateCreditUsed);
   const currentMethod = String(input.currentPaymentMethod || "pix").trim() || "pix";
   const currentStatus = String(input.currentStatus || "").trim().toLowerCase();
+  const priceParts = {
+    subtotal: input.subtotal,
+    shippingCost: input.shippingCost,
+    insuranceAmount: input.insuranceAmount,
+    discountAmount: input.discountAmount,
+  };
   const netted = creditAlreadyNettedFromTotal({
     status: input.currentStatus,
     paidAmount: input.paidAmount,
     storeCreditUsed: input.currentStoreCreditUsed,
     total: input.currentTotal,
+    ...priceParts,
   });
   const payingDifference = !netted && (paid > 0 || roundOrderMoney(input.currentStoreCreditUsed) > 0);
 
@@ -108,7 +125,7 @@ export function nextTotalsAfterStoreCreditApply(input: {
 
   const reducedTotal = roundOrderMoney(Math.max(0, currentTotal - toApply));
   const fullyCovered = toApply > 0 && reducedTotal <= 0.01;
-  const grossBefore = roundOrderMoney(currentTotal + roundOrderMoney(input.currentStoreCreditUsed));
+  const grossBefore = grossOrderPrice({ total: currentTotal, ...priceParts });
   const nextTotal = fullyCovered ? (netted ? grossBefore : currentTotal) : reducedTotal;
   let nextPaymentMethod = currentMethod;
   if (fullyCovered) {

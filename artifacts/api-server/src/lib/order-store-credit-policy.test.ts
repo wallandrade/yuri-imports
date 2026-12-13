@@ -182,6 +182,7 @@ test("pendente de 100 com abate de 30 fica 70 e o segundo cobra 70", () => {
     total: first.nextTotal,
     paidAmount: null,
     storeCreditUsed: first.nextStoreCreditUsed,
+    subtotal: 100,
   });
   assert.equal(secondDue, 70);
   const partial = nextTotalsAfterStoreCreditApply({
@@ -191,6 +192,7 @@ test("pendente de 100 com abate de 30 fica 70 e o segundo cobra 70", () => {
     currentStoreCreditUsed: first.nextStoreCreditUsed,
     currentStatus: "pending",
     paidAmount: null,
+    subtotal: 100,
   });
   assert.equal(partial.toApply, 40);
   assert.equal(partial.fullyCovered, false);
@@ -202,6 +204,7 @@ test("pendente de 100 com abate de 30 fica 70 e o segundo cobra 70", () => {
     currentStoreCreditUsed: first.nextStoreCreditUsed,
     currentStatus: "pending",
     paidAmount: null,
+    subtotal: 100,
   });
   assert.equal(second.toApply, 70);
   assert.equal(second.nextStoreCreditUsed, 100);

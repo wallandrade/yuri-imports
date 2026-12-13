@@ -35,6 +35,7 @@ import { markSubscriptionFromWebhook } from "../lib/customer-subscription";
 import { confirmRaffleReservationPayment } from "../lib/raffle-payment";
 import { isOutboundRealEvent } from "../lib/outbound-webhook-url";
 import { requirePrimaryAdmin } from "./admin-auth";
+import { paidAmountForConfirmedPix } from "../lib/order-edit-surplus-policy";
 
 const router: IRouter = Router();
 
@@ -119,7 +120,8 @@ async function handleCallback(body: GatewayCallback) {
       if (row.status !== "paid" && row.status !== "completed") {
         const newStatus = confirmed ? "paid" : cancelled ? "cancelled" : row.status;
         if (newStatus !== row.status) {
-          const setPaidAmount = confirmed && !row.paidAmount && row.total ? { paidAmount: row.total } : {};
+          const pixCash = confirmed ? paidAmountForConfirmedPix({ gatewayAmount: body.amount, orderTotal: row.total, existingPaidAmount: row.paidAmount }) : null;
+          const setPaidAmount = pixCash ? { paidAmount: pixCash } : {};
           const updated = await db
             .update(ordersTable)
             .set({ status: newStatus, ...setPaidAmount, updatedAt: new Date() })
@@ -473,7 +475,12 @@ router.post("/webhook", async (req, res) => {
         const newStatus = isConfirmed ? "paid" : isCanceled ? "cancelled" : row.status;
         if (newStatus !== row.status) {
           const setFields: Record<string, unknown> = { status: newStatus, updatedAt: new Date() };
-          if (isConfirmed && !row.paidAmount && row.total) setFields.paidAmount = row.total;
+          const pixCash = isConfirmed ? paidAmountForConfirmedPix({
+            gatewayAmount: typeof body.amount === "number" ? body.amount : null,
+            orderTotal: row.total,
+            existingPaidAmount: row.paidAmount,
+          }) : null;
+          if (pixCash) setFields.paidAmount = pixCash;
           const updated = await db.update(ordersTable).set(setFields).where(and(
             eq(ordersTable.id, rawOrderId),
             notInArray(ordersTable.status, ["paid", "completed"]),
@@ -549,7 +556,12 @@ router.post("/webhook/pix/order/:token/:orderId", async (req, res) => {
         .limit(1);
       const row = rows[0];
       if (row && row.status !== "paid" && row.status !== "completed") {
-        const paidNow = !row.paidAmount && row.total ? { paidAmount: row.total } : {};
+        const pixCash = paidAmountForConfirmedPix({
+          gatewayAmount: typeof raw.amount === "number" ? raw.amount : null,
+          orderTotal: row.total,
+          existingPaidAmount: row.paidAmount,
+        });
+        const paidNow = pixCash ? { paidAmount: pixCash } : {};
         const updated = await db
           .update(ordersTable)
           .set({ status: "paid", ...(incomingTx ? { transactionId: incomingTx } : {}), ...paidNow, updatedAt: new Date() })

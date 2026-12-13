@@ -5,11 +5,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOpenShippingListOrder } from "./order-shipments-logic";
 import {
+  amountStillToCollect,
   computeOrderEditSurplus,
+  coveredOrderAmount,
   effectivePrepaidAmount,
   listPaymentProofs,
   nextStatusAfterOrderEdit,
+  paidAmountForConfirmedPix,
   pendingNetEditSettlement,
+  walletRefundBlocksEdit,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -369,12 +373,48 @@ test("DRE não conta a diferença em aberto como receita recebida", () => {
   assert.notEqual(dre.netRevenue, 150);
 });
 
+test("PIX de 70 sobre crédito de 30 cobre 100 e a edição não devolve o crédito inteiro", () => {
+  assert.equal(paidAmountForConfirmedPix({ orderTotal: 70, existingPaidAmount: null }), "70.00");
+  assert.equal(paidAmountForConfirmedPix({ gatewayAmount: 70, orderTotal: 100, existingPaidAmount: null }), "70.00");
+  assert.equal(paidAmountForConfirmedPix({ orderTotal: 70, existingPaidAmount: 70 }), null);
+  const paid = {
+    paidAmount: 70,
+    storeCreditUsed: 30,
+    subtotal: 100,
+    total: 70,
+    status: "paid",
+  };
+  assert.equal(coveredOrderAmount(paid), 100);
+  assert.equal(amountStillToCollect(paid), 0);
+  assert.equal(recognizedOrderReceipt(paid), 100);
+  assert.equal(computeOrderEditSurplus({ ...paid, newTotal: 100 }), 0);
+  assert.equal(computeOrderEditSurplus({ ...paid, newTotal: 90 }), 10);
+});
+
+test("falha na carteira não deixa total 0 com o crédito antigo", () => {
+  assert.equal(walletRefundBlocksEdit({ expectedCredit: 20, skipped: "no_account", credited: 0 }), true);
+  assert.equal(walletRefundBlocksEdit({ expectedCredit: 20, skipped: "credit_error", credited: 0 }), true);
+  assert.equal(walletRefundBlocksEdit({ expectedCredit: 0, skipped: "no_account", credited: 0 }), false);
+  const blocked = pendingNetEditSettlement({
+    merchandiseTotal: 30,
+    paidAmount: null,
+    storeCreditUsed: 50,
+    subtotal: 100,
+    total: 50,
+    status: "pending",
+  });
+  assert.equal(blocked?.amountToCollect, 0);
+  assert.ok((blocked?.storedTotal ?? 0) !== 0 || (blocked?.storedTotal ?? 0) === 30);
+  assert.notEqual(blocked?.storedTotal, 0);
+});
+
 test("PIX pendente com saldo editado troca o PIX e não soma outra cobrança", () => {
   const same = pendingNetEditSettlement({
     merchandiseTotal: 100,
     status: "pending",
     paidAmount: null,
     storeCreditUsed: 30,
+    subtotal: 100,
     total: 70,
   });
   assert.equal(same?.storedTotal, 70);
@@ -385,6 +425,7 @@ test("PIX pendente com saldo editado troca o PIX e não soma outra cobrança", (
     status: "pending",
     paidAmount: null,
     storeCreditUsed: 30,
+    subtotal: 100,
     total: 70,
   });
   assert.equal(raised?.storedTotal, 90);

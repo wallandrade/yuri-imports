@@ -57,6 +57,7 @@ test("PIX pendente com saldo não vira cobrança de diferença", () => {
     orderTotal: 70,
     paidAmount: null,
     storeCreditUsed: 30,
+    subtotal: 100,
     status: "pending",
     keepInStore: false,
   });
@@ -68,6 +69,7 @@ test("PIX pendente com saldo não vira cobrança de diferença", () => {
     orderTotal: 70,
     paidAmount: null,
     storeCreditUsed: 30,
+    subtotal: 100,
     status: "pending",
     keepInStore: false,
   });

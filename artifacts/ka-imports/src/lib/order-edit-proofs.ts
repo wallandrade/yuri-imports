@@ -60,6 +60,10 @@ export function previewOrderEditSettlement(input: {
   storeCreditUsed?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  subtotal?: number | null;
+  shippingCost?: number | null;
+  insuranceAmount?: number | null;
+  discountAmount?: number | null;
 }): {
   covered: number;
   toWallet: number;
@@ -78,6 +82,10 @@ export function previewOrderEditSettlement(input: {
     storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
     status: input.status,
     total: orderTotal,
+    subtotal: input.subtotal,
+    shippingCost: input.shippingCost,
+    insuranceAmount: input.insuranceAmount,
+    discountAmount: input.discountAmount,
     legacyCoveredTotal: orderTotal,
   };
   const covered = coveredOrderAmount(row);
@@ -98,7 +106,15 @@ export function previewOrderEditSettlement(input: {
       : roundEditMoney(Math.max(0, merchandise - orderTotal));
   const amountToCollect = netEdit
     ? netEdit.amountToCollect
-    : amountStillToCollect({ ...row, total: merchandise, legacyCoveredTotal: orderTotal });
+    : amountStillToCollect({
+      paidAmount: input.paidAmount,
+      storeCreditUsed: input.storeCreditUsed,
+      storeCreditFromEdit: input.storeCreditFromEdit,
+      storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
+      status: input.status,
+      total: merchandise,
+      legacyCoveredTotal: orderTotal,
+    });
   const base = {
     covered,
     increase,
