@@ -69,11 +69,9 @@ export async function listStoreCreditBalances(limit = 200) {
     .limit(Math.min(500, Math.max(1, limit)));
 }
 
-/**
- * Credito (amount > 0) ou debito (amount < 0).
- * type+orderId unico: cashback/estorno/uso no mesmo pedido nao duplica.
- */
-export async function applyStoreCredit(input: {
+export type StoreCreditTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+type ApplyStoreCreditInput = {
   userId: string;
   amount: number;
   type: StoreCreditType;
@@ -83,14 +81,32 @@ export async function applyStoreCredit(input: {
   accumulate?: boolean;
   /** Id estável. A Rota Shopee usa `shopee-route:${orderId}`. */
   id?: string | null;
-}): Promise<{ applied: number; balance: number; duplicate: boolean }> {
+};
+
+/**
+ * Credito (amount > 0) ou debito (amount < 0).
+ * type+orderId unico: cashback/estorno/uso no mesmo pedido nao duplica.
+ * Com tx, entra na transação de quem chamou. Sem tx, abre a própria.
+ */
+export async function applyStoreCredit(
+  input: ApplyStoreCreditInput,
+  tx?: StoreCreditTx,
+): Promise<{ applied: number; balance: number; duplicate: boolean }> {
   const userId = String(input.userId || "").trim();
   const amount = roundMoney(input.amount);
   if (!userId || !Number.isFinite(amount) || amount === 0) {
     return { applied: 0, balance: await getStoreCreditBalance(userId), duplicate: false };
   }
+  if (tx) return applyStoreCreditOn(tx, userId, amount, input);
+  return db.transaction((inner) => applyStoreCreditOn(inner, userId, amount, input));
+}
 
-  return db.transaction(async (tx) => {
+async function applyStoreCreditOn(
+  tx: StoreCreditTx,
+  userId: string,
+  amount: number,
+  input: ApplyStoreCreditInput,
+): Promise<{ applied: number; balance: number; duplicate: boolean }> {
     if (input.orderId) {
       const existing = await tx
         .select({ id: customerStoreCreditLedgerTable.id, amount: customerStoreCreditLedgerTable.amount })
@@ -192,7 +208,6 @@ export async function applyStoreCredit(input: {
     });
 
     return { applied, balance: next, duplicate: false };
-  });
 }
 
 export async function applyStoreCreditToOrder(input: {
@@ -200,6 +215,7 @@ export async function applyStoreCreditToOrder(input: {
   orderId: string;
   requestedAmount: number;
   accumulate?: boolean;
+  tx?: StoreCreditTx;
 }): Promise<number> {
   if (!input.userId || !input.orderId) return 0;
   if (!Number.isFinite(input.requestedAmount) || input.requestedAmount <= 0) return 0;
@@ -213,7 +229,7 @@ export async function applyStoreCreditToOrder(input: {
     orderId: input.orderId,
     note: `Uso no pedido ${input.orderId}`,
     accumulate: input.accumulate === true,
-  });
+  }, input.tx);
   if (result.duplicate) return 0;
   return roundMoney(Math.abs(result.applied));
 }

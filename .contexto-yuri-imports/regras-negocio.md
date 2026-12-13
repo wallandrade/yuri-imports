@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-13 | Crédito e pedido na mesma transação | Edição e abate gravam a carteira junto com o pedido. Falha desfaz os dois. PIX confirmado não mexe na carteira | O lançamento da sobra continua acumulando só quando a edição salva |
 | 2026-12-13 | Cobertura compara com o preço dos itens | PIX confirmado grava o valor do PIX. Coberto = PIX + crédito − devolvido, contra subtotal + frete + seguro − desconto. Falha na carteira desfaz a edição | PIX antigo sem valor gravado continua quitado |
 | 2026-12-13 | Pendente líquido não conta o crédito duas vezes | No pendente, total já é o que falta. O segundo abate cobra esse total. PIX pendente editado é substituído, não somado. O DRE entra pedido só com crédito | No pago, total continua cheio. PIX antigo e comprovante iguais |
 | 2026-12-13 | Diferença de crédito usa o valor coberto | Fila, cobrança, abate, etiqueta e financeiro não tratam paidAmount vazio como quitado pelo total. PIX antigo sem valor gravado continua quitado | Comprovante e a vendedora iguais |

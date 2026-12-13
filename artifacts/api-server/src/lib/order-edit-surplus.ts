@@ -6,7 +6,7 @@ import {
   normalizeCustomerEmail,
 } from "./claim-guest-orders-policy";
 import { planOrderEditSurplusDisposition, roundOrderMoney } from "./order-edit-surplus-policy";
-import { applyStoreCredit } from "./store-credits";
+import { applyStoreCredit, type StoreCreditTx } from "./store-credits";
 
 export type OrderEditWalletCreditResult = {
   credited: number;
@@ -63,6 +63,7 @@ export async function creditOrderEditSurplus(order: {
   storeCreditUsed?: string | number | null;
   skipWallet?: boolean;
   status?: string | null;
+  tx?: StoreCreditTx;
 }): Promise<OrderEditWalletCreditResult> {
   const status = String(order.status || "").trim().toLowerCase();
   if (status === "cancelled" || status === "canceled" || status === "cancelado") {
@@ -99,7 +100,7 @@ export async function creditOrderEditSurplus(order: {
       orderId: order.id,
       note: `Sobra da edicao do pedido ${order.id}`,
       accumulate: true,
-    });
+    }, order.tx);
     credited = Math.abs(result.applied);
     balance = result.balance;
   }
@@ -123,7 +124,8 @@ export async function creditOrderEditSurplus(order: {
   }
   if (!order.userId && userId) orderPatch.userId = userId;
   if (Object.keys(orderPatch).length > 1) {
-    await db.update(ordersTable).set(orderPatch).where(eq(ordersTable.id, order.id));
+    const writer = order.tx ?? db;
+    await writer.update(ordersTable).set(orderPatch).where(eq(ordersTable.id, order.id));
   }
 
   if (order.skipWallet) {

@@ -117,6 +117,7 @@ import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-lo
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
 import { creditOrderEditSurplus } from "../lib/order-edit-surplus";
+import type { StoreCreditTx } from "../lib/store-credits";
 import {
   extraQuantityForItem,
   extraQuantityVsParent,
@@ -132,8 +133,9 @@ import {
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   roundOrderMoney,
+  saveOrderEditWithSurplus,
   shouldFillMissingPaidAmount,
-  walletRefundBlocksEdit,
+  WalletCreditFailed,
 } from "../lib/order-edit-surplus-policy";
 import {
   debitStoreCreditForOrder,
@@ -1954,47 +1956,57 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       return;
     }
 
-    const { applied, balance } = await debitStoreCreditForOrder({
-      userId,
-      orderId: id,
-      requestedAmount: remaining,
+    const wasAlreadyPaid = order.status === "paid" || order.status === "completed" || Number(order.paidAmount || 0) > 0;
+    const settled = await db.transaction(async (tx) => {
+      const debit = await debitStoreCreditForOrder({
+        userId,
+        orderId: id,
+        requestedAmount: remaining,
+        tx,
+      });
+      if (debit.applied <= 0) return debit;
+      const next = nextTotalsAfterStoreCreditApply({
+        remaining,
+        availableBalance: debit.applied,
+        currentTotal: Number(order.total),
+        currentStoreCreditUsed: Number(order.storeCreditUsed || 0),
+        affiliateCreditUsed: Number(order.affiliateCreditUsed || 0),
+        currentPaymentMethod: order.paymentMethod,
+        currentStatus: order.status,
+        paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
+        storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
+        storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
+        subtotal: order.subtotal != null ? Number(order.subtotal) : null,
+        shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
+        insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
+        discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
+      });
+      const updates: Record<string, unknown> = {
+        total: next.nextTotal.toFixed(2),
+        storeCreditUsed: next.nextStoreCreditUsed.toFixed(2),
+        paymentMethod: next.nextPaymentMethod,
+        status: next.nextStatus,
+        updatedAt: new Date(),
+      };
+      if (!order.userId) updates.userId = userId;
+      await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
+      return { ...debit, next };
     });
-    if (applied <= 0) {
+    if (settled.applied <= 0) {
       res.status(400).json({
         error: "NO_BALANCE",
         message: "Este cliente não tem saldo na carteira para abater.",
       });
       return;
     }
-
-    const next = nextTotalsAfterStoreCreditApply({
-      remaining,
-      availableBalance: applied,
-      currentTotal: Number(order.total),
-      currentStoreCreditUsed: Number(order.storeCreditUsed || 0),
-      affiliateCreditUsed: Number(order.affiliateCreditUsed || 0),
-      currentPaymentMethod: order.paymentMethod,
-      currentStatus: order.status,
-      paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
-      storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
-      storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
-      subtotal: order.subtotal != null ? Number(order.subtotal) : null,
-      shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
-      insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
-      discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
-    });
-
-    const wasAlreadyPaid = order.status === "paid" || order.status === "completed" || Number(order.paidAmount || 0) > 0;
-    const updates: Record<string, unknown> = {
-      total: next.nextTotal.toFixed(2),
-      storeCreditUsed: next.nextStoreCreditUsed.toFixed(2),
-      paymentMethod: next.nextPaymentMethod,
-      status: next.nextStatus,
-      updatedAt: new Date(),
-    };
-    if (!order.userId) updates.userId = userId;
-
-    await db.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
+    if (!("next" in settled) || !settled.next) {
+      res.status(400).json({
+        error: "NO_BALANCE",
+        message: "Este cliente não tem saldo na carteira para abater.",
+      });
+      return;
+    }
+    const { applied, balance, next } = settled;
 
     if (next.fullyCovered && !wasAlreadyPaid) {
       await ensureOrderCommission(id);
@@ -2870,10 +2882,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       updates.paidAmount = String(recordedPaidAmount);
     }
 
-    await db.update(ordersTable)
-      .set(updates)
-      .where(buildAdminOrderWhere(id, adminScope));
-
     let walletCredit: Awaited<ReturnType<typeof creditOrderEditSurplus>> = {
       credited: 0,
       skipped: null,
@@ -2881,59 +2889,36 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       userId: null,
     };
     try {
-      walletCredit = await creditOrderEditSurplus({
-        id,
-        userId: current[0].userId,
-        clientEmail: nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail,
-        clientDocument: nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument,
-        total,
-        paidAmount: recordedPaidAmount,
-        storeCreditFromEdit,
-        storeCreditWithheldFromEdit,
-        storeCreditUsed: current[0].storeCreditUsed,
-        skipWallet: skipWalletCredit === true,
-        status: newStatus,
+      walletCredit = await saveOrderEditWithSurplus<StoreCreditTx>({
+        transaction: (fn) => db.transaction(fn),
+        expectedCredit: surplusPlan.walletCredit,
+        writeOrder: async (tx) => {
+          await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
+        },
+        creditSurplus: (tx) => creditOrderEditSurplus({
+          id,
+          userId: current[0].userId,
+          clientEmail: nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail,
+          clientDocument: nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument,
+          total,
+          paidAmount: recordedPaidAmount,
+          storeCreditFromEdit,
+          storeCreditWithheldFromEdit,
+          storeCreditUsed: current[0].storeCreditUsed,
+          skipWallet: skipWalletCredit === true,
+          status: newStatus,
+          tx,
+        }),
       });
     } catch (err) {
-      console.warn("[edit-order] wallet credit failed", id, err);
-      walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
-    }
-    if (walletRefundBlocksEdit({
-      expectedCredit: surplusPlan.walletCredit,
-      skipped: walletCredit.skipped,
-      credited: walletCredit.credited,
-    })) {
-      const before = current[0];
-      await db.update(ordersTable).set({
-        products: before.products,
-        subtotal: before.subtotal,
-        shippingCost: before.shippingCost,
-        insuranceAmount: before.insuranceAmount,
-        insuranceKeepAmount: before.insuranceKeepAmount,
-        insuranceCashbackAmount: before.insuranceCashbackAmount,
-        discountAmount: before.discountAmount,
-        total: before.total,
-        status: before.status,
-        storeCreditUsed: before.storeCreditUsed,
-        paidAmount: before.paidAmount,
-        shippingType: before.shippingType,
-        addressCep: before.addressCep,
-        addressStreet: before.addressStreet,
-        addressNumber: before.addressNumber,
-        addressComplement: before.addressComplement,
-        addressNeighborhood: before.addressNeighborhood,
-        addressCity: before.addressCity,
-        addressState: before.addressState,
-        clientPhone: before.clientPhone,
-        clientEmail: before.clientEmail,
-        clientDocument: before.clientDocument,
-        updatedAt: new Date(),
-      }).where(buildAdminOrderWhere(id, adminScope));
-      res.status(409).json({
-        error: "WALLET_CREDIT_FAILED",
-        message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
-      });
-      return;
+      if (err instanceof WalletCreditFailed) {
+        res.status(409).json({
+          error: "WALLET_CREDIT_FAILED",
+          message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
+        });
+        return;
+      }
+      throw err;
     }
 
     await syncPageStockReservationsToLines(id, resolvedProducts);

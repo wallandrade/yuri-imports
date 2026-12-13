@@ -106,6 +106,46 @@ export function walletRefundBlocksEdit(input: {
   return input.skipped === "no_account" || input.skipped === "credit_error";
 }
 
+export class WalletCreditFailed extends Error {
+  readonly code = "WALLET_CREDIT_FAILED";
+
+  constructor() {
+    super("WALLET_CREDIT_FAILED");
+    this.name = "WalletCreditFailed";
+  }
+}
+
+type WalletCreditOutcome = {
+  credited: number;
+  skipped: string | null;
+  balance: number | null;
+  userId: string | null;
+};
+
+/**
+ * Grava o pedido e o crédito na mesma transação.
+ * Qualquer falha, inclusive recusa da carteira, desfaz os dois.
+ */
+export async function saveOrderEditWithSurplus<TTx>(input: {
+  transaction: <T>(fn: (tx: TTx) => Promise<T>) => Promise<T>;
+  writeOrder: (tx: TTx) => Promise<void>;
+  creditSurplus: (tx: TTx) => Promise<WalletCreditOutcome>;
+  expectedCredit: number;
+}): Promise<WalletCreditOutcome> {
+  return input.transaction(async (tx) => {
+    await input.writeOrder(tx);
+    const wallet = await input.creditSurplus(tx);
+    if (walletRefundBlocksEdit({
+      expectedCredit: input.expectedCredit,
+      skipped: wallet.skipped,
+      credited: wallet.credited,
+    })) {
+      throw new WalletCreditFailed();
+    }
+    return wallet;
+  });
+}
+
 export type OrderEditCoverage = {
   covered: number;
   /** Crédito já aplicado que volta para a carteira. */
