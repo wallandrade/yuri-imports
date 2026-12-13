@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-13 | Comprovante entra com a linha travada | A galeria da cobrança e a do pedido são lidas dentro do `FOR UPDATE` e o arquivo novo é acrescentado. Dois envios ao mesmo tempo não se apagam | O comprovante antigo continua na lista |
 | 2026-12-13 | Cobrança já paga ainda guarda comprovante e PIX | O arquivo e o primeiro `transactionId` gravam sem somar no pedido. Um `transactionId` diferente fica no log e não substitui o antigo. A resposta de sucesso do comprovante só sai depois que a linha foi gravada | Sem marcador, o primeiro comprovante do pedido continua concluindo |
 | 2026-12-13 | Cobrança já paga não propaga de novo | Só a troca de não paga para paga, com UPDATE condicional, soma no pedido. Cobrança antiga paga não dispara comissão nem webhook. Shopee retida não grava o ID e fica na fila. O aviso charge_paid sai depois do commit | Sem diferença, a Shopee continua marcando enviado |
 | 2026-12-13 | Cobrança de diferença soma uma vez | Só o admin principal marca paga ou propaga comprovante. O valor entra com o pedido e a cobrança travados, e o marcador `order_balance_applied` impede a segunda soma. PIX repetido não soma de novo. Cobrança paga não volta de status. Rota Shopee não marca enviado com diferença aberta | O primeiro comprovante do pedido sem marcador continua concluindo |
@@ -591,7 +592,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 ## Cobranças customizadas
 
-- `custom_charges`: links de pagamento / PIX avulso; status e webhooks alinhados ao fluxo de pedidos. Cobrança já paga ainda grava comprovante novo e o primeiro `transactionId`. Não soma de novo, não dispara comissão nem webhook de pago. `transactionId` diferente do que já está gravado só vai para o log. O comprovante responde sucesso só depois de gravar a linha. O admin limitado só anexa o arquivo.
+- `custom_charges`: links de pagamento / PIX avulso; status e webhooks alinhados ao fluxo de pedidos. Cobrança já paga ainda grava comprovante novo e o primeiro `transactionId`. Não soma de novo, não dispara comissão nem webhook de pago. `transactionId` diferente do que já está gravado só vai para o log. O comprovante, da cobrança ou do pedido, lê a galeria com a linha travada e acrescenta o arquivo. Dois envios ao mesmo tempo ficam os dois. A resposta de sucesso só sai depois de gravar a linha. O admin limitado só anexa o arquivo.
 
 ## Rifas
 

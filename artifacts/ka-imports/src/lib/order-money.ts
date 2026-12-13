@@ -765,6 +765,18 @@ export function listPaymentProofs(
   return urls;
 }
 
+/** Acrescenta um arquivo na galeria já lida com a linha travada. Não substitui a lista. */
+export function appendPaymentProof(
+  current: { proofUrl?: string | null; proofUrls?: string | string[] | null },
+  incoming: string | null | undefined,
+): { proofUrl: string | null; proofUrls: string[] } {
+  const urls = listPaymentProofs(current.proofUrl, current.proofUrls);
+  const next = String(incoming || "").trim();
+  if (next && !urls.includes(next)) urls.push(next);
+  const proofUrl = next || String(current.proofUrl || "").trim() || urls[0] || null;
+  return { proofUrl, proofUrls: urls };
+}
+
 export type SellerItemEditActor = {
   role: "admin" | "vendedora";
   isPrimary: boolean;

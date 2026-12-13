@@ -126,6 +126,7 @@ import {
   qtyByProductId,
 } from "../lib/reshipment-profit";
 import {
+  appendPaymentProof,
   listPaymentProofs,
   OPEN_BALANCE_HOLD_MESSAGE,
   openEditBalance,
@@ -2653,20 +2654,7 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
         clientName: ordersTable.clientName,
       }).from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
       if (!proofRow) return null;
-      const urls: string[] = [];
-      if (proofRow.proofUrls) {
-        try {
-          const parsed = JSON.parse(proofRow.proofUrls);
-          if (Array.isArray(parsed)) {
-            for (const item of parsed) {
-              const text = String(item || "").trim();
-              if (text && !urls.includes(text)) urls.push(text);
-            }
-          }
-        } catch { /* galeria antiga ilegível */ }
-      }
-      if (proofRow.proofUrl && !urls.includes(proofRow.proofUrl)) urls.unshift(proofRow.proofUrl);
-      if (!urls.includes(proofData)) urls.push(proofData);
+      const mergedProofs = appendPaymentProof(proofRow, proofData);
       const proofCover = {
         status: proofRow.status,
         total: Number(proofRow.total ?? 0),
@@ -2684,8 +2672,8 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       const confirmedPaid = keepOpenDifference ? null : proofConfirmedPaidAmount(proofCover);
       await tx.update(ordersTable)
         .set({
-          proofUrl: proofData,
-          proofUrls: JSON.stringify(urls),
+          proofUrl: mergedProofs.proofUrl,
+          proofUrls: JSON.stringify(mergedProofs.proofUrls),
           ...(keepOpenDifference ? {} : {
             status: "completed",
             ...(confirmedPaid != null ? { paidAmount: String(confirmedPaid) } : {}),
@@ -2693,7 +2681,7 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
           updatedAt: new Date(),
         })
         .where(buildAdminOrderWhere(id, adminScope));
-      return { urls, keepOpenDifference, clientName: proofRow.clientName, status: proofRow.status, total: proofRow.total };
+      return { urls: mergedProofs.proofUrls, keepOpenDifference, clientName: proofRow.clientName, status: proofRow.status, total: proofRow.total };
     });
     if (!proofSave) {
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });

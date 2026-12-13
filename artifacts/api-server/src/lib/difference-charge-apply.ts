@@ -1,7 +1,7 @@
 import { customChargesTable, db, ordersTable } from "@workspace/db";
 import { and, eq, ne } from "drizzle-orm";
 import { affectedRowsOf } from "./pix-settlement";
-import { differenceChargeMayPropagate, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
+import { appendPaymentProof, differenceChargeMayPropagate, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
 
 export type DifferenceChargeApplyResult = {
   found: boolean;
@@ -11,6 +11,8 @@ export type DifferenceChargeApplyResult = {
   chargeBecamePaid: boolean;
   /** O comprovante desta chamada ficou gravado na cobrança. */
   proofSaved: boolean;
+  /** Galeria gravada nesta chamada, lida com a linha travada. */
+  proofUrls: string[] | null;
   orderId: string | null;
   paidAmount: number | null;
   status: string | null;
@@ -26,6 +28,7 @@ const NOT_APPLIED: DifferenceChargeApplyResult = {
   applied: false,
   chargeBecamePaid: false,
   proofSaved: false,
+  proofUrls: null,
   orderId: null,
   paidAmount: null,
   status: null,
@@ -65,13 +68,37 @@ function moneyFromOrder(order: typeof ordersTable.$inferSelect) {
   };
 }
 
+/** Grava só o comprovante, lendo a galeria com a cobrança travada. */
+export async function appendChargeProof(input: {
+  chargeId: string;
+  proofUrl: string;
+}): Promise<{ found: boolean; proofSaved: boolean; proofUrls: string[] | null }> {
+  return db.transaction(async (tx) => {
+    const [charge] = await tx
+      .select()
+      .from(customChargesTable)
+      .where(eq(customChargesTable.id, input.chargeId))
+      .for("update")
+      .limit(1);
+    if (!charge) return { found: false, proofSaved: false, proofUrls: null };
+    const merged = appendPaymentProof(charge, input.proofUrl);
+    if (!merged.proofUrl) return { found: true, proofSaved: false, proofUrls: null };
+    const wrote = await tx.update(customChargesTable).set({
+      proofUrl: merged.proofUrl,
+      proofUrls: JSON.stringify(merged.proofUrls),
+      updatedAt: new Date(),
+    }).where(eq(customChargesTable.id, charge.id));
+    const proofSaved = affectedRowsOf(wrote) === 1;
+    return { found: true, proofSaved, proofUrls: proofSaved ? merged.proofUrls : null };
+  });
+}
+
 /** Marca a cobrança paga e soma no pedido uma vez, com as duas linhas travadas. */
 export async function applyConfirmedDifferenceCharge(input: {
   chargeId: string;
   gatewayAmount?: number | null;
   incomingTransactionId?: string | null;
   proofUrl?: string | null;
-  proofUrls?: string | null;
 }): Promise<DifferenceChargeApplyResult> {
   return db.transaction(async (tx) => {
     const [charge] = await tx
@@ -81,11 +108,14 @@ export async function applyConfirmedDifferenceCharge(input: {
       .for("update")
       .limit(1);
     if (!charge) return NOT_APPLIED;
+    const merged = String(input.proofUrl || "").trim()
+      ? appendPaymentProof(charge, input.proofUrl)
+      : null;
     const metadata = planSettledChargeMetadata({
       existingTransactionId: charge.transactionId,
       incomingTransactionId: input.incomingTransactionId,
-      proofUrl: input.proofUrl,
-      proofUrls: input.proofUrls,
+      proofUrl: merged?.proofUrl ?? null,
+      proofUrls: merged ? JSON.stringify(merged.proofUrls) : null,
     });
     if (metadata.transactionConflict) {
       console.warn("[DifferenceCharge] transactionId existente mantido", {
@@ -110,6 +140,7 @@ export async function applyConfirmedDifferenceCharge(input: {
         found: true,
         duplicate: true,
         proofSaved: Boolean(metadata.proofUrl) && wrote,
+        proofUrls: Boolean(metadata.proofUrl) && wrote ? merged?.proofUrls ?? null : null,
         orderId: charge.orderId,
       };
     }
@@ -130,6 +161,7 @@ export async function applyConfirmedDifferenceCharge(input: {
         found: true,
         duplicate: true,
         proofSaved: Boolean(metadata.proofUrl) && wrote,
+        proofUrls: Boolean(metadata.proofUrl) && wrote ? merged?.proofUrls ?? null : null,
         orderId: charge.orderId,
       };
     }
@@ -139,6 +171,7 @@ export async function applyConfirmedDifferenceCharge(input: {
         found: true,
         chargeBecamePaid: true,
         proofSaved: Boolean(metadata.proofUrl),
+        proofUrls: merged?.proofUrls ?? null,
         orderId: null,
       };
     }
@@ -154,6 +187,7 @@ export async function applyConfirmedDifferenceCharge(input: {
         found: true,
         chargeBecamePaid: true,
         proofSaved: Boolean(metadata.proofUrl),
+        proofUrls: merged?.proofUrls ?? null,
         orderId: charge.orderId,
       };
     }
@@ -175,6 +209,7 @@ export async function applyConfirmedDifferenceCharge(input: {
       applied: true,
       chargeBecamePaid: true,
       proofSaved: Boolean(metadata.proofUrl),
+      proofUrls: merged?.proofUrls ?? null,
       orderId: order.id,
       paidAmount: plan.paidAmount,
       status: plan.status,

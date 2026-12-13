@@ -15,6 +15,7 @@ import {
   paidAmountForConfirmedPix,
   pendingNetEditSettlement,
   walletRefundBlocksEdit,
+  appendPaymentProof,
   applySerializedEdits,
   chargeEventsToBroadcast,
   chargeStatusLeavePaidBlocked,
@@ -683,6 +684,8 @@ test("comprovante e PIX em cobrança já paga gravam o arquivo e não somam", ()
   const here = path.dirname(fileURLToPath(import.meta.url));
   const applySource = readFileSync(path.join(here, "difference-charge-apply.ts"), "utf8");
   assert.match(applySource, /transactionId existente mantido/);
+  const chargeLock = applySource.indexOf('.for("update")');
+  assert.ok(chargeLock >= 0 && applySource.indexOf("appendPaymentProof(", chargeLock) > chargeLock);
   const charges = readFileSync(path.join(here, "../routes/custom-charges.ts"), "utf8");
   const proofStart = charges.indexOf('router.patch("/admin/custom-charges/:id/proof"');
   const proofEnd = charges.indexOf('router.patch("/admin/custom-charges/:id/observation"');
@@ -694,6 +697,15 @@ test("comprovante e PIX em cobrança já paga gravam o arquivo e não somam", ()
   assert.equal(limited.includes("applyConfirmedDifferenceCharge"), false);
   assert.match(proofRoute, /PROOF_NOT_SAVED/);
   assert.match(proofRoute, /applied\.proofSaved/);
+  assert.match(limited, /appendChargeProof/);
+  assert.equal(proofRoute.includes("JSON.parse"), false);
+  const orders = readFileSync(path.join(here, "../routes/orders.ts"), "utf8");
+  const orderProof = orders.slice(
+    orders.indexOf('router.patch("/admin/orders/:id/proof"'),
+    orders.indexOf('router.patch("/admin/orders/:id/edit"'),
+  );
+  assert.ok(orderProof.indexOf("lockOrderForWallet") < orderProof.indexOf("appendPaymentProof"));
+  assert.equal(orderProof.includes("JSON.parse"), false);
   const webhooks = readFileSync(path.join(here, "../routes/webhooks.ts"), "utf8");
   const generic = webhooks.slice(
     webhooks.indexOf("incomingTransactionId: transactionId"),
@@ -702,6 +714,26 @@ test("comprovante e PIX em cobrança já paga gravam o arquivo e não somam", ()
   assert.ok(generic.indexOf("if (applied.applied") < generic.indexOf("ensureOrderCommission"));
   const direct = webhooks.slice(webhooks.indexOf("incomingTransactionId: incomingTx"));
   assert.ok(direct.indexOf("if (applied.duplicate || !applied.applied)") < direct.indexOf("ensureOrderCommission"));
+});
+
+test("dois envios concorrentes na mesma cobrança guardam os dois arquivos", async () => {
+  const antigo = "data:image/png;base64,antigo";
+  const um = "data:image/png;base64,um";
+  const dois = "data:image/png;base64,dois";
+  let row = { proofUrl: antigo, proofUrls: JSON.stringify([antigo]) };
+  let tail = Promise.resolve();
+  const save = (file: string) => {
+    const job = tail.then(async () => {
+      const merged = appendPaymentProof(row, file);
+      row = { proofUrl: merged.proofUrl || file, proofUrls: JSON.stringify(merged.proofUrls) };
+      return merged.proofUrls;
+    });
+    tail = job.then(() => undefined, () => undefined);
+    return job;
+  };
+  await Promise.all([save(um), save(dois)]);
+  const saved = appendPaymentProof(row, null).proofUrls;
+  assert.deepEqual(saved, [antigo, um, dois]);
 });
 
 test("admin principal confirma diferença de 50 e a repetição não soma", () => {

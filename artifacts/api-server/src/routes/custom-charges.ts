@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, customChargesTable, ordersTable } from "@workspace/db";
 import { desc, and, gte, lte, eq, notInArray } from "drizzle-orm";
-import { affectedRowsOf, paymentEffectsAllowed, legacyBodyMayConfirm } from "../lib/pix-settlement";
+import { paymentEffectsAllowed, legacyBodyMayConfirm } from "../lib/pix-settlement";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction, transactionWasIssuedWithSecret } from "../lib/pix-issue";
 import crypto from "crypto";
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
@@ -17,7 +17,7 @@ import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { scheduleFilmagemPaidNotice } from "../lib/order-filmagem-whatsapp";
-import { applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
+import { appendChargeProof, applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
 import { chargeStatusLeavePaidBlocked, manualChargeMayMarkPaid } from "../lib/order-edit-surplus-policy";
 
 const router: IRouter = Router();
@@ -526,36 +526,25 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
 
     const scoped = await ensureChargeScopeOrReject(req, res, id);
     if (!scoped) return;
-    const existing = scoped.charge;
-
-    let urls: string[] = [];
-    if (existing.proofUrls) {
-      try { urls = JSON.parse(existing.proofUrls); } catch { urls = []; }
-    }
-    if (existing.proofUrl && !urls.includes(existing.proofUrl)) {
-      urls.unshift(existing.proofUrl);
-    }
-    if (!urls.includes(proofData)) urls.push(proofData);
 
     const isPrimary = manualChargeMayMarkPaid(Boolean(getAdminScope(req)?.isPrimary));
     if (!isPrimary) {
-      const attached = await db.update(customChargesTable).set({
-        proofUrl: proofData,
-        proofUrls: JSON.stringify(urls),
-        updatedAt: new Date(),
-      }).where(eq(customChargesTable.id, id));
-      if (affectedRowsOf(attached) !== 1) {
+      const attached = await appendChargeProof({ chargeId: id, proofUrl: proofData });
+      if (!attached.found) {
+        res.status(404).json({ error: "NOT_FOUND" });
+        return;
+      }
+      if (!attached.proofSaved) {
         res.status(500).json({ error: "PROOF_NOT_SAVED" });
         return;
       }
-      res.json({ ok: true, proofUrls: urls, propagated: false });
+      res.json({ ok: true, proofUrls: attached.proofUrls, propagated: false });
       return;
     }
     const applied = await applyConfirmedDifferenceCharge({
       chargeId: id,
       gatewayAmount: null,
       proofUrl: proofData,
-      proofUrls: JSON.stringify(urls),
     });
     if (!applied.found) {
       res.status(404).json({ error: "NOT_FOUND" });
@@ -583,7 +572,7 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
       }
     }
 
-    res.json({ ok: true, proofUrls: urls, propagated: applied.applied });
+    res.json({ ok: true, proofUrls: applied.proofUrls, propagated: applied.applied });
   } catch (err) {
     console.error("[CustomCharge] proof upload error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR" });
