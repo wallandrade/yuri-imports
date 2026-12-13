@@ -1,4 +1,4 @@
-import { openEditBalance, roundOrderMoney } from "./order-edit-surplus-policy";
+import { creditAlreadyNettedFromTotal, openEditBalance, roundOrderMoney } from "./order-edit-surplus-policy";
 
 const PAID_STATUSES = new Set(["paid", "completed"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "cancelado"]);
@@ -20,6 +20,10 @@ export function remainingOrderPayable(input: {
 }): number {
   const status = String(input.status || "").trim().toLowerCase();
   if (CANCELLED_STATUSES.has(status)) return 0;
+  if (creditAlreadyNettedFromTotal(input)) {
+    const due = roundOrderMoney(input.total);
+    return due > 0.01 ? due : 0;
+  }
   const hasCoverage = roundOrderMoney(input.paidAmount) > 0
     || roundOrderMoney(input.storeCreditUsed) > 0
     || roundOrderMoney(input.storeCreditFromEdit) > 0
@@ -69,7 +73,13 @@ export function nextTotalsAfterStoreCreditApply(input: {
   const affiliate = roundOrderMoney(input.affiliateCreditUsed);
   const currentMethod = String(input.currentPaymentMethod || "pix").trim() || "pix";
   const currentStatus = String(input.currentStatus || "").trim().toLowerCase();
-  const payingDifference = paid > 0 || roundOrderMoney(input.currentStoreCreditUsed) > 0;
+  const netted = creditAlreadyNettedFromTotal({
+    status: input.currentStatus,
+    paidAmount: input.paidAmount,
+    storeCreditUsed: input.currentStoreCreditUsed,
+    total: input.currentTotal,
+  });
+  const payingDifference = !netted && (paid > 0 || roundOrderMoney(input.currentStoreCreditUsed) > 0);
 
   if (payingDifference) {
     const nextTotal = currentTotal;
@@ -98,7 +108,8 @@ export function nextTotalsAfterStoreCreditApply(input: {
 
   const reducedTotal = roundOrderMoney(Math.max(0, currentTotal - toApply));
   const fullyCovered = toApply > 0 && reducedTotal <= 0.01;
-  const nextTotal = fullyCovered ? currentTotal : reducedTotal;
+  const grossBefore = roundOrderMoney(currentTotal + roundOrderMoney(input.currentStoreCreditUsed));
+  const nextTotal = fullyCovered ? (netted ? grossBefore : currentTotal) : reducedTotal;
   let nextPaymentMethod = currentMethod;
   if (fullyCovered) {
     nextPaymentMethod = affiliate > 0.01 ? "affiliate_credit" : "store_credit";

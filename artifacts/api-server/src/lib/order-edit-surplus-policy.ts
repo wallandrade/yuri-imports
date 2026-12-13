@@ -31,20 +31,46 @@ function isLegacySettledStatus(status: string | null | undefined): boolean {
 }
 
 /**
+ * Invariante do dinheiro do pedido:
+ * - Pedido pendente sem PIX (`paidAmount` vazio) e com `storeCreditUsed`:
+ *   checkout e abate já tiraram o crédito do `total`. `total` é o que ainda falta cobrar.
+ *   Não subtrair o crédito de novo.
+ * - Pedido pago, concluído ou aguardando diferença: `total` é o preço cheio.
+ *   Coberto = PIX real − devolvido + crédito aplicado. A cobrar = total − coberto.
+ * - Pedido pago antigo, sem `paidAmount` e sem crédito, continua quitado no total.
+ */
+export function creditAlreadyNettedFromTotal(input: OrderCoverInput): boolean {
+  if (roundOrderMoney(input.paidAmount) > 0) return false;
+  if (roundOrderMoney(input.storeCreditUsed) <= 0) return false;
+  const status = String(input.status || "").trim().toLowerCase();
+  return status === "pending";
+}
+
+/**
  * Um só valor coberto: PIX real − o que já saiu + crédito já aplicado.
- * paidAmount vazio não vira o total, salvo pedido pago antigo sem crédito nenhum.
+ * No pendente líquido, o coberto é só o crédito (ele já não está no total).
  */
 export function coveredOrderAmount(input: OrderCoverInput): number {
   const paid = roundOrderMoney(input.paidAmount);
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
   const returned = Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
     + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit));
+  if (creditAlreadyNettedFromTotal(input)) return roundOrderMoney(applied + paid);
   if (paid <= 0 && applied <= 0 && returned <= 0) {
     if (!isLegacySettledStatus(input.status)) return 0;
     const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : input.total;
     return roundOrderMoney(base);
   }
   return roundOrderMoney(Math.max(0, paid - returned + applied));
+}
+
+/** O que ainda falta cobrar, sem contar o crédito duas vezes. */
+export function amountStillToCollect(input: OrderCoverInput): number {
+  const total = roundOrderMoney(input.total);
+  if (creditAlreadyNettedFromTotal(input)) return total > 0.01 ? total : 0;
+  const covered = coveredOrderAmount(input);
+  const due = roundOrderMoney(total - covered);
+  return due > 0.01 ? due : 0;
 }
 
 export type OrderEditCoverage = {
@@ -165,8 +191,12 @@ export function nextStatusAfterOrderEdit(input: {
   return input.currentStatus;
 }
 
-/** Quanto ainda falta depois da edição. Sem cobertura, não há diferença. */
+/**
+ * Diferença de pedido já pago. No pendente líquido não há diferença:
+ * o PIX pendente já é o total.
+ */
 export function openEditBalance(input: OrderCoverInput): number {
+  if (creditAlreadyNettedFromTotal(input)) return 0;
   const covered = coveredOrderAmount(input);
   if (covered <= 0) return 0;
   const due = roundOrderMoney(roundOrderMoney(input.total) - covered);
@@ -176,9 +206,35 @@ export function openEditBalance(input: OrderCoverInput): number {
 /** Receita já recebida. A diferença em aberto não entra. Sem cobertura, vale o total. */
 export function recognizedOrderReceipt(input: OrderCoverInput): number {
   const total = roundOrderMoney(input.total);
+  const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
+  if (total <= 0.01 && applied > 0) return applied;
   const covered = coveredOrderAmount(input);
   if (covered <= 0) return total;
   return roundOrderMoney(Math.min(total, Math.max(0, covered)));
+}
+
+/**
+ * Edição de pendente líquido grava o que ainda falta (preço − crédito),
+ * não o preço cheio. O PIX antigo é substituído por esse valor, não somado.
+ */
+export function pendingNetEditSettlement(input: OrderCoverInput & {
+  merchandiseTotal: number;
+  skipWallet?: boolean;
+}): { storedTotal: number; status: string; amountToCollect: number; replacesPendingPix: boolean } | null {
+  if (!creditAlreadyNettedFromTotal(input)) return null;
+  const plan = planOrderEditSurplusDisposition({
+    ...input,
+    newTotal: input.merchandiseTotal,
+  });
+  const amountToCollect = roundOrderMoney(Math.max(0, roundOrderMoney(input.merchandiseTotal) - plan.nextStoreCreditUsed));
+  const storedTotal = amountToCollect <= 0.01 ? plan.nextStoreCreditUsed : amountToCollect;
+  const previousDue = roundOrderMoney(input.total);
+  return {
+    storedTotal,
+    status: amountToCollect <= 0.01 ? "paid" : "pending",
+    amountToCollect,
+    replacesPendingPix: amountToCollect > 0.01 && Math.abs(amountToCollect - previousDue) > 0.01,
+  };
 }
 
 export const OPEN_BALANCE_HOLD_MESSAGE = "Este pedido tem diferença em aberto. Quite a diferença antes de enviar ou emitir etiqueta.";

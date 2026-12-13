@@ -128,6 +128,7 @@ import {
   listPaymentProofs,
   OPEN_BALANCE_HOLD_MESSAGE,
   openEditBalance,
+  pendingNetEditSettlement,
   planSellerOrderItemEdit,
   roundOrderMoney,
   shouldFillMissingPaidAmount,
@@ -2756,7 +2757,19 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       res.status(403).json({ error: "FORBIDDEN", message: "Sem permissão para esta ação." });
       return;
     }
-    const newStatus = editPlan.status;
+    const usedNow = current[0].storeCreditUsed != null ? Number(current[0].storeCreditUsed) : 0;
+    const netEdit = pendingNetEditSettlement({
+      merchandiseTotal: total,
+      status: currentStatus,
+      paidAmount: recordedPaidAmount,
+      storeCreditUsed: usedNow,
+      storeCreditFromEdit,
+      storeCreditWithheldFromEdit,
+      total: currentTotal,
+      skipWallet: skipWalletCredit === true,
+    });
+    const newStatus = netEdit?.status || editPlan.status;
+    const storedTotal = netEdit ? netEdit.storedTotal : total;
 
     const nextAddressCep = address?.cep !== undefined ? String(address.cep || "").trim() || null : undefined;
     const nextAddressStreet = address?.street !== undefined ? String(address.street || "").trim() || null : undefined;
@@ -2810,7 +2823,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       insuranceKeepAmount: String(insuranceSnapshot.keepAmount),
       insuranceCashbackAmount: String(insuranceSnapshot.cashbackAmount),
       discountAmount: String(computedDiscountAmount),
-      total: String(total),
+      total: String(storedTotal),
       status: newStatus,
       updatedAt: new Date(),
     };
@@ -2877,6 +2890,14 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     } catch (err) {
       console.warn("[edit-order] wallet credit failed", id, err);
       walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
+    }
+    if (netEdit && (walletCredit.skipped === "no_account" || walletCredit.skipped === "credit_error")) {
+      const keptTotal = roundOrderMoney(Math.max(0, total - usedNow));
+      await db.update(ordersTable).set({
+        total: String(keptTotal),
+        status: keptTotal <= 0.01 ? "paid" : "pending",
+        updatedAt: new Date(),
+      }).where(buildAdminOrderWhere(id, adminScope));
     }
 
     const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);

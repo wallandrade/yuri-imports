@@ -4447,7 +4447,10 @@ export default function Admin() {
       });
       const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
       const neverPaid = editOrderModal.status === "pending" && !hasProof && settlement.covered <= 0.01;
-      if (settlement.increase > 0.01 && isPixOrder) {
+      if (settlement.replacesPendingPix && isPixOrder) {
+        setDiffOrder({ order: nextOrderSnapshot, diff: settlement.amountToCollect, isPaid: false });
+        setDiffPixResult(null);
+      } else if (settlement.increase > 0.01 && isPixOrder) {
         setDiffOrder({
           order: nextOrderSnapshot,
           diff: neverPaid ? total : settlement.increase,
@@ -9252,6 +9255,12 @@ export default function Admin() {
                         {alreadyWithheld > 0.01 && (
                           <div className="flex justify-between text-xs text-muted-foreground">
                             <span>Ficou na loja</span><span>{formatCurrency(alreadyWithheld)}</span>
+                          </div>
+                        )}
+                        {settlement.replacesPendingPix && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-blue-800 bg-blue-50">
+                            <span>Novo PIX (substitui o pendente)</span>
+                            <span>{formatCurrency(settlement.amountToCollect)}</span>
                           </div>
                         )}
                         {Math.abs(diff) > 0.01 && (

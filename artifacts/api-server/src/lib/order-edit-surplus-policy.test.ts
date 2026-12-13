@@ -9,6 +9,7 @@ import {
   effectivePrepaidAmount,
   listPaymentProofs,
   nextStatusAfterOrderEdit,
+  pendingNetEditSettlement,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -366,6 +367,42 @@ test("DRE não conta a diferença em aberto como receita recebida", () => {
   });
   assert.equal(dre.netRevenue, 100);
   assert.notEqual(dre.netRevenue, 150);
+});
+
+test("PIX pendente com saldo editado troca o PIX e não soma outra cobrança", () => {
+  const same = pendingNetEditSettlement({
+    merchandiseTotal: 100,
+    status: "pending",
+    paidAmount: null,
+    storeCreditUsed: 30,
+    total: 70,
+  });
+  assert.equal(same?.storedTotal, 70);
+  assert.equal(same?.replacesPendingPix, false);
+  assert.equal(same?.amountToCollect, 70);
+  const raised = pendingNetEditSettlement({
+    merchandiseTotal: 120,
+    status: "pending",
+    paidAmount: null,
+    storeCreditUsed: 30,
+    total: 70,
+  });
+  assert.equal(raised?.storedTotal, 90);
+  assert.equal(raised?.replacesPendingPix, true);
+  assert.equal(raised?.amountToCollect, 90);
+  assert.equal(raised?.status, "pending");
+});
+
+test("o DRE inclui awaiting_payment quitado só com crédito", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const route = readFileSync(path.join(here, "../routes/financial-dre.ts"), "utf8");
+  assert.equal(route.includes("storeCreditUsed"), true);
+  assert.equal(recognizedOrderReceipt({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  }), 100);
 });
 
 test("a rota de edição usa o plano e não grava status nem comprovante vindos do body", () => {

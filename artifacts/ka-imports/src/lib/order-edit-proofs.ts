@@ -1,4 +1,10 @@
-import { coveredOrderAmount, openEditBalance } from "../../../api-server/src/lib/order-edit-surplus-policy.ts";
+import {
+  amountStillToCollect,
+  coveredOrderAmount,
+  creditAlreadyNettedFromTotal,
+  openEditBalance,
+  pendingNetEditSettlement,
+} from "../../../api-server/src/lib/order-edit-surplus-policy.ts";
 
 export type OrderProofSnapshot = {
   proofUrl?: string | null;
@@ -54,28 +60,55 @@ export function previewOrderEditSettlement(input: {
   storeCreditUsed?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
-}): { covered: number; toWallet: number; keptInStore: number; increase: number } {
-  const covered = coveredOrderAmount({
+}): {
+  covered: number;
+  toWallet: number;
+  keptInStore: number;
+  increase: number;
+  /** PIX pendente é trocado por este valor. Não soma com o PIX antigo. */
+  replacesPendingPix: boolean;
+  amountToCollect: number;
+} {
+  const orderTotal = Number(input.orderTotal || 0);
+  const merchandise = Number(input.newTotal || 0);
+  const row = {
     paidAmount: input.paidAmount,
     storeCreditUsed: input.storeCreditUsed,
     storeCreditFromEdit: input.storeCreditFromEdit,
     storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
     status: input.status,
-    total: input.orderTotal,
-    legacyCoveredTotal: input.orderTotal,
+    total: orderTotal,
+    legacyCoveredTotal: orderTotal,
+  };
+  const covered = coveredOrderAmount(row);
+  const netEdit = pendingNetEditSettlement({
+    ...row,
+    merchandiseTotal: merchandise,
+    skipWallet: input.keepInStore,
   });
-  const newTotal = Number(input.newTotal || 0);
-  const orderTotal = Number(input.orderTotal || 0);
-  const surplus = covered > 0.01
-    ? roundEditMoney(Math.max(0, covered - newTotal))
-    : 0;
-  const increase = covered > 0.01
-    ? roundEditMoney(Math.max(0, newTotal - covered))
-    : roundEditMoney(Math.max(0, newTotal - orderTotal));
+  const surplus = creditAlreadyNettedFromTotal(row)
+    ? roundEditMoney(Math.max(0, covered - merchandise))
+    : covered > 0.01
+      ? roundEditMoney(Math.max(0, covered - merchandise))
+      : 0;
+  const increase = netEdit
+    ? 0
+    : covered > 0.01
+      ? roundEditMoney(Math.max(0, merchandise - covered))
+      : roundEditMoney(Math.max(0, merchandise - orderTotal));
+  const amountToCollect = netEdit
+    ? netEdit.amountToCollect
+    : amountStillToCollect({ ...row, total: merchandise, legacyCoveredTotal: orderTotal });
+  const base = {
+    covered,
+    increase,
+    replacesPendingPix: Boolean(netEdit?.replacesPendingPix),
+    amountToCollect,
+  };
   if (input.keepInStore) {
-    return { covered, toWallet: 0, keptInStore: surplus, increase };
+    return { ...base, toWallet: 0, keptInStore: surplus };
   }
-  return { covered, toWallet: surplus, keptInStore: 0, increase };
+  return { ...base, toWallet: surplus, keptInStore: 0 };
 }
 
 /** Diferença ainda não paga. Usa o mesmo valor coberto da API. */

@@ -66,7 +66,7 @@ router.get("/admin/financial-dre", requireAdminAuth, async (req, res) => {
       inArray(ordersTable.status, ["paid", "completed"]),
       and(
         eq(ordersTable.status, "awaiting_payment"),
-        sql`cast(${ordersTable.paidAmount} as decimal(12,2)) > 0.01`,
+        sql`(cast(${ordersTable.paidAmount} as decimal(12,2)) > 0.01 OR cast(${ordersTable.storeCreditUsed} as decimal(12,2)) > 0.01)`,
       ),
     )!];
     if (dateFrom) orderConditions.push(gte(ordersTable.createdAt, toUTC(dateFrom, "00", "00", "00")));

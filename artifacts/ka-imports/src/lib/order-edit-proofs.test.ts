@@ -51,6 +51,37 @@ test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo"
   assert.equal(openOrderEditBalance({ total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
 });
 
+test("PIX pendente com saldo não vira cobrança de diferença", () => {
+  const same = previewOrderEditSettlement({
+    newTotal: 100,
+    orderTotal: 70,
+    paidAmount: null,
+    storeCreditUsed: 30,
+    status: "pending",
+    keepInStore: false,
+  });
+  assert.equal(same.increase, 0);
+  assert.equal(same.replacesPendingPix, false);
+  assert.equal(same.amountToCollect, 70);
+  const raised = previewOrderEditSettlement({
+    newTotal: 120,
+    orderTotal: 70,
+    paidAmount: null,
+    storeCreditUsed: 30,
+    status: "pending",
+    keepInStore: false,
+  });
+  assert.equal(raised.increase, 0);
+  assert.equal(raised.replacesPendingPix, true);
+  assert.equal(raised.amountToCollect, 90);
+  assert.equal(openOrderEditBalance({
+    status: "pending",
+    total: 70,
+    paidAmount: null,
+    storeCreditUsed: 30,
+  }), 0);
+});
+
 test("prévia do crédito mede pelo valor coberto, não pelo total antigo", () => {
   assert.equal(openOrderEditBalance({
     status: "awaiting_payment",

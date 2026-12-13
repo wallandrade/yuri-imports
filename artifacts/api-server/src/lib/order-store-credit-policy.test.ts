@@ -161,6 +161,55 @@ test("dois abates parciais quitam 50 e o terceiro não debita", () => {
   }), 0);
 });
 
+test("pendente de 100 com abate de 30 fica 70 e o segundo cobra 70", () => {
+  const firstDue = remainingOrderPayable({ status: "pending", total: 100, paidAmount: null, storeCreditUsed: 0 });
+  assert.equal(firstDue, 100);
+  const first = nextTotalsAfterStoreCreditApply({
+    remaining: 30,
+    availableBalance: 30,
+    currentTotal: 100,
+    currentStoreCreditUsed: 0,
+    currentStatus: "pending",
+    paidAmount: null,
+  });
+  assert.equal(first.toApply, 30);
+  assert.equal(first.nextTotal, 70);
+  assert.equal(first.nextStoreCreditUsed, 30);
+  assert.equal(first.fullyCovered, false);
+  assert.equal(first.nextStatus, "pending");
+  const secondDue = remainingOrderPayable({
+    status: "pending",
+    total: first.nextTotal,
+    paidAmount: null,
+    storeCreditUsed: first.nextStoreCreditUsed,
+  });
+  assert.equal(secondDue, 70);
+  const partial = nextTotalsAfterStoreCreditApply({
+    remaining: secondDue,
+    availableBalance: 40,
+    currentTotal: first.nextTotal,
+    currentStoreCreditUsed: first.nextStoreCreditUsed,
+    currentStatus: "pending",
+    paidAmount: null,
+  });
+  assert.equal(partial.toApply, 40);
+  assert.equal(partial.fullyCovered, false);
+  assert.equal(partial.nextStoreCreditUsed, 70);
+  const second = nextTotalsAfterStoreCreditApply({
+    remaining: secondDue,
+    availableBalance: 200,
+    currentTotal: first.nextTotal,
+    currentStoreCreditUsed: first.nextStoreCreditUsed,
+    currentStatus: "pending",
+    paidAmount: null,
+  });
+  assert.equal(second.toApply, 70);
+  assert.equal(second.nextStoreCreditUsed, 100);
+  assert.equal(second.nextTotal, 100);
+  assert.equal(second.fullyCovered, true);
+  assert.equal(second.nextStatus, "paid");
+});
+
 test("abate da diferença de crédito cobra no máximo 50 e não reduz o total", () => {
   const due = remainingOrderPayable({
     status: "awaiting_payment",

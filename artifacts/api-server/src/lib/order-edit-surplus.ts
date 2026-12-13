@@ -76,6 +76,7 @@ export async function creditOrderEditSurplus(order: {
     storeCreditUsed: currentUsed,
     storeCreditFromEdit: roundOrderMoney(order.storeCreditFromEdit),
     storeCreditWithheldFromEdit: roundOrderMoney(order.storeCreditWithheldFromEdit),
+    status: order.status,
     skipWallet: order.skipWallet === true,
   });
   const usedChanged = Math.abs(plan.nextStoreCreditUsed - currentUsed) > 0.01;
