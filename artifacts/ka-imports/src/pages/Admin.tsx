@@ -389,6 +389,7 @@ function SendQueueCard<T extends {
   createdAt?: string | null;
   clientName?: string | null;
   total?: number | string | null;
+  editDifferenceOpen: boolean | number | null;
 }>({
   title,
   icon,

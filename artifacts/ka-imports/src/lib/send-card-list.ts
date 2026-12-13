@@ -43,7 +43,7 @@ export type SendCardOrder = {
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
-  editDifferenceOpen?: boolean | number | null;
+  editDifferenceOpen: boolean | number | null;
 };
 
 export type SendCardCatalogProduct = {

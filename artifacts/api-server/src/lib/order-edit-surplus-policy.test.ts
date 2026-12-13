@@ -175,9 +175,11 @@ test("pedido pago antigo sem paidAmount continua quitado", () => {
     paidAmount: null,
   });
   assert.equal(plan.status, "paid");
-  assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: null }), 0);
+  assert.equal(openEditBalance({
+    editDifferenceOpen: false, status: "paid", total: 200, paidAmount: null }), 0);
   assert.equal(recognizedOrderReceipt({ status: "paid", total: 200, paidAmount: null }), 200);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     total: 200,
@@ -286,6 +288,7 @@ test("vendedor limitado adiciona produto, guarda os comprovantes e segura a dife
   assert.equal(openEditBalance({ status: "awaiting_payment", total: 150, paidAmount: 100, editDifferenceOpen: true }), 50);
   assert.equal(recognizedOrderReceipt({ total: 150, paidAmount: 100 }), 100);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: plan.status,
     enviado: false,
     total: 150,
@@ -488,7 +491,8 @@ test("edição depois do abate de 50 não reabre o pedido de 150", () => {
   assert.equal(plan.status, "paid");
   assert.equal(plan.mustResubmitProofs, false);
   assert.deepEqual(plan.proofUrls, TWO_PROOFS);
-  assert.equal(openEditBalance({ total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
+  assert.equal(openEditBalance({
+    editDifferenceOpen: false, total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
 });
 
 test("baixar o total para 120 devolve 30 do crédito e o PIX de 100 fica", () => {
@@ -521,7 +525,7 @@ test("concluído com total ainda coberto não volta para pago", () => {
 });
 
 test("pedido pago legado sem paidAmount devolve a sobra uma vez", () => {
-  const start = { status: "paid", total: 440, paidAmount: null, storeCreditUsed: 0 };
+  const start = { status: "paid", total: 440, paidAmount: null, storeCreditUsed: 0, editDifferenceOpen: false };
   const twice = applySerializedEdits({ start, merchandiseTotal: 350, times: 2 });
   assert.equal(twice.credited, 90);
   assert.equal(twice.storeCreditFromEdit, 90);
@@ -538,33 +542,43 @@ test("comprovante com diferença aberta não marca pago e sem diferença segue a
   const open = { status: "awaiting_payment", total: 1000, paidAmount: 200, subtotal: 1000, editDifferenceOpen: true };
   assert.equal(proofUploadKeepsOpenDifference(open), true);
   assert.equal(proofConfirmedPaidAmount(open), null);
-  const firstProof = { status: "awaiting_payment", total: 180, paidAmount: null, subtotal: 180 };
+  const firstProof = { status: "awaiting_payment", total: 180, paidAmount: null, subtotal: 180, editDifferenceOpen: false };
   assert.equal(openEditBalance(firstProof), 0);
   assert.equal(proofUploadKeepsOpenDifference(firstProof), false);
   assert.equal(proofConfirmedPaidAmount(firstProof), 180);
-  const settled = { status: "paid", total: 200, paidAmount: 200, subtotal: 200 };
+  const settled = { status: "paid", total: 200, paidAmount: 200, subtotal: 200, editDifferenceOpen: false };
   assert.equal(proofUploadKeepsOpenDifference(settled), false);
   assert.equal(proofConfirmedPaidAmount(settled), 200);
-  const legacy = { status: "paid", total: 200, paidAmount: null };
+  const legacy = { status: "paid", total: 200, paidAmount: null, editDifferenceOpen: false };
   assert.equal(proofUploadKeepsOpenDifference(legacy), false);
   assert.equal(proofConfirmedPaidAmount(legacy), 200);
 });
 
 test("pedido sem diferença de edição segue o fluxo da main", () => {
-  const waiting = { status: "awaiting_payment", total: 180, paidAmount: null, subtotal: 180 };
+  const waiting = { status: "awaiting_payment", total: 180, paidAmount: null, subtotal: 180, editDifferenceOpen: false };
   assert.equal(openEditBalance(waiting), 0);
   assert.equal(proofUploadKeepsOpenDifference(waiting), false);
   assert.equal(proofConfirmedPaidAmount(waiting), 180);
   const marked = reconcileManualPaidAmount({ isPrimary: false, order: waiting });
   assert.equal(marked.blocked, false);
   assert.equal(marked.paidAmount, 180);
-  assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
+  assert.equal(openEditBalance({
+    editDifferenceOpen: false, status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
   assert.equal(paidAmountForConfirmedPix({ gatewayAmount: 180, orderTotal: 180, existingPaidAmount: null }), "180.00");
   assert.equal(recognizedOrderReceipt({ status: "paid", total: 180, paidAmount: 180, subtotal: 180 }), 180);
-  assert.equal(isOpenShippingListOrder({ status: "paid", enviado: false, total: 180, paidAmount: 180 }), true);
+  assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false, status: "paid", enviado: false, total: 180, paidAmount: 180 }), true);
   assert.equal(editRaisesCoveredPrice({
     previous: waiting,
     merchandiseTotal: 200,
+  }), false);
+  assert.equal(editRaisesCoveredPrice({
+    previous: { status: "pending", total: 70, paidAmount: null, storeCreditUsed: 30, subtotal: 100, editDifferenceOpen: false },
+    merchandiseTotal: 120,
+  }), false);
+  assert.equal(editRaisesCoveredPrice({
+    previous: { status: "paid", total: 200, paidAmount: 50, subtotal: 200, editDifferenceOpen: false },
+    merchandiseTotal: 250,
   }), false);
   const covered = statusAfterDifferencePix({
     status: "awaiting_payment",
@@ -578,8 +592,10 @@ test("pedido sem diferença de edição segue o fluxo da main", () => {
 });
 
 test("PIX parcial e cartão não travam o envio", () => {
-  assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
-  assert.equal(openEditBalance({ status: "pending", total: 200, paidAmount: 50, subtotal: 200 }), 0);
+  assert.equal(openEditBalance({
+    editDifferenceOpen: false, status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
+  assert.equal(openEditBalance({
+    editDifferenceOpen: false, status: "pending", total: 200, paidAmount: 50, subtotal: 200 }), 0);
   assert.equal(openEditBalance({ status: "completed", total: 150, paidAmount: 100, subtotal: 150, editDifferenceOpen: true }), 50);
   assert.equal(recognizedOrderReceipt({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 100);
 });
@@ -594,7 +610,7 @@ test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
   });
   assert.equal(plan.status, "awaiting_payment");
   assert.equal(editRaisesCoveredPrice({
-    previous: { status: "paid", total: 200, paidAmount: 200 },
+    previous: { status: "paid", total: 200, paidAmount: 200, editDifferenceOpen: false },
     merchandiseTotal: 1000,
   }), true);
   const order = { status: plan.status, total: 1000, paidAmount: 200, subtotal: 1000, editDifferenceOpen: true };
@@ -603,9 +619,10 @@ test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
   const primary = reconcileManualPaidAmount({ isPrimary: true, order });
   assert.equal(primary.blocked, false);
   assert.equal(primary.paidAmount, null);
+  assert.equal(primary.editDifferenceOpen, false);
   assert.equal(reconcileManualPaidAmount({
     isPrimary: false,
-    order: { status: "pending", total: 200, paidAmount: null },
+    order: { status: "pending", total: 200, paidAmount: null, editDifferenceOpen: false },
   }).paidAmount, 200);
 });
 
@@ -632,7 +649,7 @@ test("PIX da diferença usa a cobertura e não deixa a trava presa", () => {
 
 test("duas edições 440 para 350 creditam 90 uma vez", async () => {
   const twice = applySerializedEdits({
-    start: { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440 },
+    start: { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440, editDifferenceOpen: false },
     merchandiseTotal: 350,
     times: 2,
   });
@@ -640,7 +657,7 @@ test("duas edições 440 para 350 creditam 90 uma vez", async () => {
   assert.equal(twice.storeCreditFromEdit, 90);
   assert.equal(twice.total, 350);
 
-  let row = { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440 };
+  let row = { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440, editDifferenceOpen: false as boolean | number | string | null };
   let locked = false;
   const waiters: Array<() => void> = [];
   async function withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -697,10 +714,15 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   ]) {
     assert.match(slice(orders, start, "\nrouter."), /openEditBalance/);
   }
-  assert.match(slice(orders, 'router.patch("/admin/orders/:id/status"', "\nrouter."), /reconcileManualPaidAmount/);
+  const statusRoute = slice(orders, 'router.patch("/admin/orders/:id/status"', "\nrouter.");
+  assert.match(statusRoute, /reconcileManualPaidAmount/);
+  assert.match(statusRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
+  assert.match(statusRoute, /lockOrderForWallet/);
   const proofRoute = slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter.");
   assert.match(proofRoute, /proofConfirmedPaidAmount/);
   assert.match(proofRoute, /proofUploadKeepsOpenDifference/);
+  assert.match(proofRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
+  assert.match(proofRoute, /lockOrderForWallet/);
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("consumePromoStockForPaidOrder"));
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("order_paid"));
   const editTx = slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines");
@@ -708,6 +730,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(editTx, /plan: ready\.surplus/);
   assert.match(editTx, /editDifferenceOpen/);
   assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
+  assert.match(slice(orders, "loadPinnedUnshippedOrders", "return [...pinned, ...splitPinned]"), /editDifferenceOpen: row.editDifferenceOpen/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /openEditBalance/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /openEditBalance/);
   assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/labels"', "\nrouter."), /openEditBalance/);

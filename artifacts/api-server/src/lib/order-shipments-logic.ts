@@ -201,7 +201,7 @@ export function isOpenShippingListOrder(input: {
   storeCreditFromEdit?: number | string | null;
   storeCreditWithheldFromEdit?: number | string | null;
   storeCreditUsed?: number | string | null;
-  editDifferenceOpen?: boolean | number | string | null;
+  editDifferenceOpen: boolean | number | string | null;
   packages?: Array<{
     enviado?: boolean | null;
     envioecomStatus?: string | null;

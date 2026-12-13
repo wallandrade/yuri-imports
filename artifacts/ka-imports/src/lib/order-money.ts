@@ -292,48 +292,75 @@ export function hasEditDifferenceMarker(value: boolean | number | string | null 
  * Diferença só existe quando a edição gravou o marcador e ainda falta cobrar.
  * Pedido awaiting_payment comum, cartão e PIX parcial ficam em zero.
  */
-export function openEditBalance(input: OrderCoverInput): number {
+/** O marcador entra na chamada. Omitir a chave é erro de typecheck. */
+export type EditDifferenceOrder = OrderCoverInput & {
+  editDifferenceOpen: boolean | number | string | null;
+};
+
+export function openEditBalance(input: EditDifferenceOrder): number {
   if (!hasEditDifferenceMarker(input.editDifferenceOpen)) return 0;
   const due = amountStillToCollect(input);
   return due > 0.01 ? due : 0;
 }
 
-/** A edição sobe o preço além da cobertura que o pedido já tinha. Sem cobertura anterior, não marca. */
+/**
+ * Liga o marcador só se o pedido já estava quitado (pago ou concluído,
+ * cobertura >= preço anterior) e a edição sobe o preço acima disso.
+ * Pendente com saldo, PIX parcial e cartão não ligam.
+ */
 export function editRaisesCoveredPrice(input: {
-  previous: OrderCoverInput;
+  previous: EditDifferenceOrder;
+  merchandiseTotal: number;
+}): boolean {
+  const status = String(input.previous.status || "").trim().toLowerCase();
+  if (status !== "paid" && status !== "completed") return false;
+  const covered = coveredOrderAmount({
+    ...input.previous,
+    legacyCoveredTotal: input.previous.legacyCoveredTotal ?? input.previous.total,
+  });
+  const previousPrice = roundOrderMoney(input.previous.total);
+  if (covered + 0.01 < previousPrice) return false;
+  return roundOrderMoney(input.merchandiseTotal) > covered + 0.01;
+}
+
+/** Desliga quando o novo preço cabe na cobertura. Senão mantém o que já estava ligado, ou liga se a edição quitada subiu o preço. */
+export function nextEditDifferenceOpen(input: {
+  previous: EditDifferenceOrder;
   merchandiseTotal: number;
 }): boolean {
   const covered = coveredOrderAmount({
     ...input.previous,
     legacyCoveredTotal: input.previous.legacyCoveredTotal ?? input.previous.total,
   });
-  if (covered <= 0.01) return false;
-  return roundOrderMoney(input.merchandiseTotal) > covered + 0.01;
+  if (roundOrderMoney(input.merchandiseTotal) <= covered + 0.01) return false;
+  if (editRaisesCoveredPrice(input)) return true;
+  return hasEditDifferenceMarker(input.previous.editDifferenceOpen);
 }
 
 /** Marcar pago no admin. Sem diferença, o paidAmount sobe até o total, como na main. */
 export function reconcileManualPaidAmount(input: {
   isPrimary: boolean;
-  order: OrderCoverInput;
-}): { blocked: boolean; paidAmount: number | null } {
+  order: EditDifferenceOrder;
+}): { blocked: boolean; paidAmount: number | null; editDifferenceOpen: boolean } {
   const due = openEditBalance(input.order);
-  if (due > 0.01 && !input.isPrimary) return { blocked: true, paidAmount: null };
-  if (due > 0.01) return { blocked: false, paidAmount: null };
+  const marker = hasEditDifferenceMarker(input.order.editDifferenceOpen);
+  if (due > 0.01 && !input.isPrimary) return { blocked: true, paidAmount: null, editDifferenceOpen: marker };
+  if (due > 0.01 && input.isPrimary) return { blocked: false, paidAmount: null, editDifferenceOpen: false };
   const paid = roundOrderMoney(input.order.paidAmount);
   const total = roundOrderMoney(input.order.total);
   const next = roundOrderMoney(Math.max(paid, total));
-  return { blocked: false, paidAmount: next > 0.01 ? next : null };
+  return { blocked: false, paidAmount: next > 0.01 ? next : null, editDifferenceOpen: false };
 }
 
 /** Comprovante não iguala paidAmount ao total enquanto a diferença da edição está aberta. */
-export function proofConfirmedPaidAmount(order: OrderCoverInput): number | null {
+export function proofConfirmedPaidAmount(order: EditDifferenceOrder): number | null {
   if (openEditBalance(order) > 0.01) return null;
   const next = roundOrderMoney(Math.max(roundOrderMoney(order.paidAmount), roundOrderMoney(order.total)));
   return next > 0.01 ? next : null;
 }
 
 /** Com diferença aberta o comprovante só anexa o arquivo. Sem diferença, segue como na main. */
-export function proofUploadKeepsOpenDifference(order: OrderCoverInput): boolean {
+export function proofUploadKeepsOpenDifference(order: EditDifferenceOrder): boolean {
   return openEditBalance(order) > 0.01;
 }
 
@@ -362,7 +389,7 @@ export function statusAfterDifferencePix(order: OrderCoverInput, addedAmount: nu
   };
 }
 
-export type LockedEditRow = OrderCoverInput & {
+export type LockedEditRow = EditDifferenceOrder & {
   proofUrl?: string | null;
   proofUrls?: string[] | string | null;
 };
@@ -418,8 +445,11 @@ export function recomputeLockedOrderEdit(input: {
     skipWallet: input.skipWallet,
   });
   const status = netEdit?.status || editPlan.status;
-  const editDifferenceOpen = editRaisesCoveredPrice({
-    previous: row,
+  const editDifferenceOpen = nextEditDifferenceOpen({
+    previous: {
+      ...row,
+      editDifferenceOpen: row.editDifferenceOpen,
+    },
     merchandiseTotal: input.merchandiseTotal,
   });
   const recordPaidAmount = shouldFillMissingPaidAmount({

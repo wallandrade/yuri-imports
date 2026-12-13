@@ -99,6 +99,7 @@ test("reenvio aberto com diferença fica fora da fila", () => {
     reshipmentStatus: "reenvio_pronto_para_envio",
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "completed",
     enviado: true,
     total: 100,
@@ -123,12 +124,14 @@ test("diferença em aberto tira o pedido da fila de envio", () => {
     editDifferenceOpen: true,
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "awaiting_payment",
     enviado: false,
     total: 180,
     paidAmount: null,
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     total: 100,
@@ -138,16 +141,19 @@ test("diferença em aberto tira o pedido da fila de envio", () => {
 
 test("pedido que falta enviar fica na lista mesmo fora da data", () => {
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     envioecomStatus: "Envio criado",
   }), true);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     envioecomStatus: "Aguardando postagem",
   }), true);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: true,
     reshipmentStatus: "reenvio_pronto_para_envio",
@@ -155,6 +161,7 @@ test("pedido que falta enviar fica na lista mesmo fora da data", () => {
     envioecomLabelUrl: "https://x/a.pdf",
   }), true);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: true,
     packages: [
@@ -166,34 +173,41 @@ test("pedido que falta enviar fica na lista mesmo fora da data", () => {
 
 test("etiqueta, enviado e cancelado saem da lista sem data", () => {
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     envioecomStatus: "Aguardando coleta",
     envioecomLabelUrl: "https://x/a.pdf",
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     envioecomStatus: "Aguardando ser coletado",
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: true,
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "cancelled",
     enviado: false,
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "awaiting_payment",
     enviado: false,
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     reshipmentStatus: "reenvio_enviado",
   }), true);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: true,
     packages: [
@@ -492,21 +506,25 @@ test("SuperFrete released sai da cópia e do card; pending fica no card", () => 
     envioecomStatus: "Aguardando coleta",
   }), true);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     superfreteStatus: "released",
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     superfreteStatus: "pending",
   }), true);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     superfreteLabelUrl: "https://sf/a.pdf",
   }), false);
   assert.equal(isOpenShippingListOrder({
+    editDifferenceOpen: false,
     status: "paid",
     enviado: false,
     superfreteStatus: "posted",
