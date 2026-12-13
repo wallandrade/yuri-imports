@@ -1044,7 +1044,7 @@ import { AdminOrdersChargesSearchShell } from "@/components/AdminOrdersChargesSe
 import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
-import { mergeOrderPaymentProofs } from "@/lib/order-edit-proofs";
+import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs } from "@/lib/order-edit-proofs";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 
@@ -1081,9 +1081,17 @@ function orderCustomerStoreCreditBalance(order: { customerStoreCreditBalance?: n
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-function remainingOrderPayableForWallet(order: { status?: string | null; total?: number | null; paidAmount?: number | null } | null | undefined): number {
+function remainingOrderPayableForWallet(order: {
+  status?: string | null;
+  total?: number | null;
+  paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
+} | null | undefined): number {
   const status = normalizeOrderStatus(order?.status);
-  if (status === "paid" || status === "completed" || isCancelledOrderStatus(status)) return 0;
+  if (isCancelledOrderStatus(status)) return 0;
+  const openBalance = openOrderEditBalance(order || {});
+  if (status === "paid" || status === "completed") return openBalance;
   const total = Number(order?.total || 0);
   const paid = Number(order?.paidAmount || 0);
   const remaining = Math.round((Math.max(0, total - paid) + Number.EPSILON) * 100) / 100;
@@ -4419,7 +4427,11 @@ export default function Admin() {
       };
       setOrders((prev) => prev.map((o) => {
         if (o.id !== editOrderModal.id) return o;
-        const proofs = mergeOrderPaymentProofs(o, data.order);
+        const previousCount = mergeOrderPaymentProofs(o, {}).proofUrls.length;
+        let proofs = mergeOrderPaymentProofs(o, data.order);
+        if (orderEditRequiresResubmittedProofs({ previousProofCount: previousCount, nextProofCount: proofs.proofUrls.length })) {
+          proofs = mergeOrderPaymentProofs(o, o);
+        }
         return { ...data.order, proofUrl: proofs.proofUrl, proofUrls: proofs.proofUrls };
       }));
       const creditedWallet = Number(data.walletCredit?.credited || 0);
@@ -6037,6 +6049,10 @@ export default function Admin() {
             sellerStaff={sellerStaff}
             sellers={sellers}
             onEditOrder={openEditOrder}
+            onOpenDifference={(order, diff) => {
+              setDiffOrder({ order, diff, isPaid: true });
+              setDiffPixResult(null);
+            }}
             onOpenKycModal={openKycModal}
             onSetOrderEnviado={(id, enviado) => {
               setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, enviado, ...(enviado ? { aguardandoEstoque: false } : {}) } : o)));
@@ -9310,6 +9326,7 @@ export default function Admin() {
                       <p className="text-sm text-orange-700 mb-1">Diferença a cobrar</p>
                       <p className="text-3xl font-bold text-orange-800">{formatCurrency(diffOrder.diff)}</p>
                       <p className="text-xs text-orange-600 mt-1">Pedido #{getOrderReference(diffOrder.order)} · {diffOrder.order.clientName}</p>
+                      <p className="text-xs text-orange-700 mt-2">Fechar esta tela não apaga a diferença. O botão Cobrar diferença no pedido abre de novo.</p>
                     </div>
                   ) : (
                     <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-center">
@@ -11638,7 +11655,7 @@ function OrdersPanel({
   gatewayFeeMin,
   orders, statusUpdating, storeCreditApplying, applyCustomerStoreCredit, expandedOrder, setExpandedOrder,
   updateOrderStatus, setProofModal, setProofViewer, openWhatsApp,
-  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenKycModal,
+  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenDifference, onOpenKycModal,
   onSetOrderEnviado, onSetOrderPatched, availableWhatsappGroups,   onSetReshipmentStatus, onRemoveOrder,
   shippingQueueMap, onRefreshInventory, onRefreshOrders,
   emptyMessage,
@@ -11678,6 +11695,7 @@ function OrdersPanel({
   sellerStaff?: boolean;
   sellers: SavedSellerItem[];
   onEditOrder: (order: AdminOrder) => void;
+  onOpenDifference: (order: AdminOrder, diff: number) => void;
   onOpenKycModal: (orderId: string) => void;
   onSetOrderEnviado: (id: string, enviado: boolean) => void;
   onSetOrderPatched: (order: AdminOrder) => void;
@@ -15279,6 +15297,12 @@ function OrdersPanel({
                   <Button size="sm" variant="outline" className="gap-1.5 text-violet-600 border-violet-200 hover:bg-violet-50"
                     onClick={() => onEditOrder(order)}>
                     <Pencil className="w-3.5 h-3.5" />Editar Pedido
+                  </Button>
+                )}
+                {!sellerStaff && openOrderEditBalance(order) > 0.01 && (
+                  <Button size="sm" variant="outline" className="gap-1.5 text-orange-800 border-orange-300 hover:bg-orange-50"
+                    onClick={() => onOpenDifference(order, openOrderEditBalance(order))}>
+                    Cobrar diferença {formatCurrency(openOrderEditBalance(order))}
                   </Button>
                 )}
                 {isPrimary && (

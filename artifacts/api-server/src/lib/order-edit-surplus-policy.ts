@@ -4,9 +4,9 @@ export function roundOrderMoney(value: unknown): number {
 }
 
 export function effectivePrepaidAmount(
-  paidAmount: number | null | undefined,
-  storeCreditFromEdit: number | null | undefined,
-  storeCreditWithheldFromEdit?: number | null,
+  paidAmount: number | string | null | undefined,
+  storeCreditFromEdit: number | string | null | undefined,
+  storeCreditWithheldFromEdit?: number | string | null,
 ): number {
   const paid = roundOrderMoney(paidAmount);
   const alreadySettled = Math.max(0, roundOrderMoney(storeCreditFromEdit))
@@ -44,8 +44,6 @@ export function nextStatusAfterOrderEdit(input: {
   storeCreditWithheldFromEdit?: number | null;
   isPaidStatus: boolean;
   previousTotal: number;
-  /** Comprovante já anexado. Não devolve o pedido para um estado que exige enviar de novo. */
-  hasPaymentProofs?: boolean;
 }): string {
   const status = String(input.currentStatus || "").trim().toLowerCase();
   if (status === "cancelled" || status === "canceled" || status === "cancelado") {
@@ -59,24 +57,59 @@ export function nextStatusAfterOrderEdit(input: {
       input.storeCreditFromEdit,
       input.storeCreditWithheldFromEdit,
     );
-    const proofsKeepConfirmed = input.hasPaymentProofs === true && isConfirmedPaidOrderStatus(status);
     if (roundOrderMoney(input.newTotal) > prepaid + 0.01) {
-      if (proofsKeepConfirmed) return input.currentStatus;
+      // Concluído não volta para a fila. Pago fica segurado até a diferença.
+      if (status === "completed") return input.currentStatus;
       return "awaiting_payment";
     }
-    // Pago ou concluído que ainda cabe no que já entrou não volta para trás.
-    // Concluído (comprovante) não vira "pago" só porque o item mudou.
-    if (isConfirmedPaidOrderStatus(status)) return input.currentStatus;
+    if (status === "paid" || status === "completed") return input.currentStatus;
     return "paid";
   }
 
   if (input.isPaidStatus && roundOrderMoney(input.newTotal) > roundOrderMoney(input.previousTotal) + 0.01) {
-    if (input.hasPaymentProofs === true && isConfirmedPaidOrderStatus(status)) return input.currentStatus;
+    if (status === "completed") return input.currentStatus;
     return "awaiting_payment";
   }
 
   return input.currentStatus;
 }
+
+/** Quanto ainda falta depois da edição. Sem valor pago, não há diferença de comprovante. */
+export function openEditBalance(input: {
+  total?: number | string | null;
+  paidAmount?: number | string | null;
+  storeCreditFromEdit?: number | string | null;
+  storeCreditWithheldFromEdit?: number | string | null;
+}): number {
+  const paid = roundOrderMoney(input.paidAmount);
+  if (paid <= 0) return 0;
+  const prepaid = effectivePrepaidAmount(
+    input.paidAmount,
+    input.storeCreditFromEdit,
+    input.storeCreditWithheldFromEdit,
+  );
+  const due = roundOrderMoney(roundOrderMoney(input.total) - prepaid);
+  return due > 0.01 ? due : 0;
+}
+
+/** Receita já recebida. A diferença em aberto não entra. Sem paidAmount, vale o total. */
+export function recognizedOrderReceipt(input: {
+  total?: number | string | null;
+  paidAmount?: number | string | null;
+  storeCreditFromEdit?: number | string | null;
+  storeCreditWithheldFromEdit?: number | string | null;
+}): number {
+  const total = roundOrderMoney(input.total);
+  if (roundOrderMoney(input.paidAmount) <= 0) return total;
+  const prepaid = effectivePrepaidAmount(
+    input.paidAmount,
+    input.storeCreditFromEdit,
+    input.storeCreditWithheldFromEdit,
+  );
+  return roundOrderMoney(Math.min(total, Math.max(0, prepaid)));
+}
+
+export const OPEN_BALANCE_HOLD_MESSAGE = "Este pedido tem diferença em aberto. Quite a diferença antes de enviar ou emitir etiqueta.";
 
 export function shouldFillMissingPaidAmount(input: {
   paidAmount: number | null | undefined;
@@ -119,16 +152,6 @@ export function listPaymentProofs(
   return urls;
 }
 
-export function paymentProofsDropped(
-  before: { proofUrl?: string | null; proofUrls?: string | null },
-  after: { proofUrl?: string | null; proofUrls?: string | null },
-): boolean {
-  const previous = listPaymentProofs(before.proofUrl, before.proofUrls);
-  if (previous.length === 0) return false;
-  const next = listPaymentProofs(after.proofUrl, after.proofUrls);
-  return previous.some((url) => !next.includes(url));
-}
-
 export type SellerItemEditActor = {
   role: "admin" | "vendedora";
   isPrimary: boolean;
@@ -145,7 +168,7 @@ export type SellerItemEditPlan = {
 /**
  * Vendedor limitado (admin sem acesso global) edita item com comprovantes já anexados.
  * A vendedora continua sem esta rota. Comprovante antigo não sai e não precisa ser enviado de novo.
- * O status só vai para aguardando pagamento quando o novo total passa do que já foi pago.
+ * Total maior que o pago segura o pedido. Total menor ou igual mantém o status. Concluído não muda.
  */
 export function planSellerOrderItemEdit(input: {
   actor: SellerItemEditActor;
@@ -183,7 +206,6 @@ export function planSellerOrderItemEdit(input: {
     storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
     isPaidStatus,
     previousTotal: input.previousTotal,
-    hasPaymentProofs: proofUrls.length > 0,
   });
 
   return {

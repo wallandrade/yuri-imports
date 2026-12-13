@@ -62,6 +62,8 @@ test("dividido só sai quando todos os pacotes estão prontos", () => {
 
 test("quem entra: pago sem etiqueta, reenvio aberto mesmo enviado ou cancelado", () => {
   assert.equal(isOnSendCard({ id: "a", status: "paid", enviado: false }), true);
+  assert.equal(isOnSendCard({ id: "diff", status: "paid", enviado: false, total: 150, paidAmount: 100 }), false);
+  assert.equal(isOnSendCard({ id: "done", status: "completed", enviado: false, total: 150, paidAmount: 100 }), false);
   assert.equal(isOnSendCard({ id: "a", status: "paid", enviado: false, aguardandoEstoque: true } as never), true);
   assert.equal(isOnSendCard({ id: "a", status: "awaiting_payment" }), false);
   assert.equal(isOnSendCard({ id: "a", status: "paid", envioecomStatus: "Aguardando postagem" }), true);

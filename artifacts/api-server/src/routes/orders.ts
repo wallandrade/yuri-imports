@@ -126,8 +126,9 @@ import {
 } from "../lib/reshipment-profit";
 import {
   listPaymentProofs,
-  nextStatusAfterOrderEdit,
-  paymentProofsDropped,
+  OPEN_BALANCE_HOLD_MESSAGE,
+  openEditBalance,
+  planSellerOrderItemEdit,
   roundOrderMoney,
   shouldFillMissingPaidAmount,
 } from "../lib/order-edit-surplus-policy";
@@ -1663,6 +1664,10 @@ async function loadPinnedUnshippedOrders(
       superfreteStatus: row.superfreteStatus,
       reshipmentStatus: reshipmentStatus.get(row.id) || null,
       packages: packages.length > 0 ? packages : undefined,
+      total: row.total,
+      paidAmount: row.paidAmount,
+      storeCreditFromEdit: row.storeCreditFromEdit,
+      storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
     });
   });
 
@@ -1701,6 +1706,10 @@ async function loadPinnedUnshippedOrders(
       superfreteStatus: row.superfreteStatus,
       reshipmentStatus: splitReshipment.get(row.id) || null,
       packages,
+      total: row.total,
+      paidAmount: row.paidAmount,
+      storeCreditFromEdit: row.storeCreditFromEdit,
+      storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
     });
   });
 
@@ -1911,6 +1920,8 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       status: order.status,
       total: Number(order.total),
       paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
+      storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
+      storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
     });
     if (remaining <= 0) {
       res.status(400).json({
@@ -1954,6 +1965,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       affiliateCreditUsed: Number(order.affiliateCreditUsed || 0),
       currentPaymentMethod: order.paymentMethod,
       currentStatus: order.status,
+      paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
     });
 
     const wasAlreadyPaid = order.status === "paid" || order.status === "completed";
@@ -2715,16 +2727,26 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       recordedPaidAmount = currentTotal;
     }
 
-    const newStatus = nextStatusAfterOrderEdit({
+    const editorScope = getAdminScope(req);
+    const editPlan = planSellerOrderItemEdit({
+      actor: {
+        role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
+        isPrimary: Boolean(editorScope?.isPrimary),
+      },
       currentStatus,
+      previousTotal: currentTotal,
       newTotal: total,
       paidAmount: recordedPaidAmount,
       storeCreditFromEdit,
       storeCreditWithheldFromEdit,
-      isPaidStatus: isPaid,
-      previousTotal: currentTotal,
-      hasPaymentProofs: listPaymentProofs(proofSnapshot.proofUrl, proofSnapshot.proofUrls).length > 0,
+      proofUrl: proofSnapshot.proofUrl,
+      proofUrls: proofSnapshot.proofUrls,
     });
+    if (!editPlan.allowed) {
+      res.status(403).json({ error: "FORBIDDEN", message: "Sem permissão para esta ação." });
+      return;
+    }
+    const newStatus = editPlan.status;
 
     const nextAddressCep = address?.cep !== undefined ? String(address.cep || "").trim() || null : undefined;
     const nextAddressStreet = address?.street !== undefined ? String(address.street || "").trim() || null : undefined;
@@ -2846,20 +2868,8 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       walletCredit = { credited: 0, skipped: "credit_error", balance: null, userId: null };
     }
 
-    let updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
+    const updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!updated[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
-
-    if (paymentProofsDropped(proofSnapshot, updated[0])) {
-      await db.update(ordersTable)
-        .set({
-          proofUrl: proofSnapshot.proofUrl,
-          proofUrls: proofSnapshot.proofUrls,
-          updatedAt: new Date(),
-        })
-        .where(buildAdminOrderWhere(id, adminScope));
-      updated = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
-      if (!updated[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
-    }
 
     broadcastNotification({ type: "order_updated", data: { id } });
     const walletNote = walletCredit.credited > 0
@@ -3153,13 +3163,7 @@ async function loadMotoboyBookingMap(orderIds: string[]): Promise<Map<string, { 
 }
 
 function mapOrder(o: typeof ordersTable.$inferSelect) {
-  let proofUrls: string[] = [];
-  if (o.proofUrls) {
-    try { proofUrls = JSON.parse(o.proofUrls); } catch { proofUrls = []; }
-  }
-  if (o.proofUrl && !proofUrls.includes(o.proofUrl)) {
-    proofUrls = [o.proofUrl, ...proofUrls];
-  }
+  const proofUrls = listPaymentProofs(o.proofUrl, o.proofUrls);
 
   let products: Array<{ id: string; name: string; quantity: number; price: number; costPrice?: number; extraQuantity?: number; image?: string | null }> = [];
   if (Array.isArray(o.products)) {
@@ -4229,6 +4233,10 @@ router.patch("/admin/orders/:id/enviado", requireAdminAuth, forbidSellerStaff, a
     }) | undefined;
     if (!order) {
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
+      return;
+    }
+    if (enviado && openEditBalance(order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
 

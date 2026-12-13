@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isOpenShippingListOrder } from "./order-shipments-logic";
 import {
   computeOrderEditSurplus,
   effectivePrepaidAmount,
   listPaymentProofs,
   nextStatusAfterOrderEdit,
-  paymentProofsDropped,
+  openEditBalance,
   planSellerOrderItemEdit,
+  recognizedOrderReceipt,
   shouldFillMissingPaidAmount,
 } from "./order-edit-surplus-policy";
+import { buildDre } from "./financial-dre";
 
 test("reducao 440 pago vs 350 total vira 90 de carteira", () => {
   assert.equal(computeOrderEditSurplus({
@@ -130,21 +136,48 @@ test("vendedor limitado remove produto e mantém os comprovantes e o concluído"
   assert.equal(plan.mustResubmitProofs, false);
 });
 
-test("vendedor limitado adiciona produto, guarda os comprovantes e não pede reenvio", () => {
+test("vendedor limitado adiciona produto, guarda os comprovantes e segura a diferença", () => {
   const plan = planSellerOrderItemEdit({
     actor: { role: "admin", isPrimary: false },
-    currentStatus: "completed",
-    previousTotal: 200,
-    newTotal: 260,
-    paidAmount: 200,
+    currentStatus: "paid",
+    previousTotal: 100,
+    newTotal: 150,
+    paidAmount: 100,
     proofUrl: TWO_PROOFS[1],
     proofUrls: TWO_PROOFS,
   });
   assert.equal(plan.allowed, true);
-  assert.equal(plan.status, "completed");
+  assert.equal(plan.status, "awaiting_payment");
   assert.deepEqual(plan.proofUrls, TWO_PROOFS);
   assert.equal(plan.mustResubmitProofs, false);
   assert.equal(listPaymentProofs(plan.proofUrl, plan.proofUrls).length, 2);
+  assert.equal(openEditBalance({ total: 150, paidAmount: 100 }), 50);
+  assert.equal(recognizedOrderReceipt({ total: 150, paidAmount: 100 }), 100);
+  assert.equal(isOpenShippingListOrder({
+    status: plan.status,
+    enviado: false,
+    total: 150,
+    paidAmount: 100,
+  }), false);
+});
+
+test("concluído com diferença não volta para a fila de envio", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "completed",
+    previousTotal: 100,
+    newTotal: 150,
+    paidAmount: 100,
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.status, "completed");
+  assert.equal(plan.mustResubmitProofs, false);
+  assert.equal(isOpenShippingListOrder({
+    status: "completed",
+    enviado: false,
+    total: 150,
+    paidAmount: 100,
+  }), false);
 });
 
 test("sem comprovante, total acima do pago ainda pede a diferença", () => {
@@ -190,15 +223,50 @@ test("vendedora continua sem editar o pedido", () => {
   assert.equal(plan.mustResubmitProofs, false);
 });
 
-test("comprovante some na leitura depois da edição e a lista anterior cobre a falta", () => {
-  assert.equal(paymentProofsDropped(
-    { proofUrl: TWO_PROOFS[1], proofUrls: JSON.stringify(TWO_PROOFS) },
-    { proofUrl: null, proofUrls: null },
-  ), true);
-  assert.equal(paymentProofsDropped(
-    { proofUrl: TWO_PROOFS[1], proofUrls: JSON.stringify(TWO_PROOFS) },
-    { proofUrl: TWO_PROOFS[1], proofUrls: JSON.stringify(TWO_PROOFS) },
-  ), false);
+test("comprovante antigo em texto simples continua na lista", () => {
+  assert.deepEqual(
+    listPaymentProofs("data:image/png;base64,novo", "data:image/jpeg;base64,legado"),
+    ["data:image/png;base64,novo", "data:image/jpeg;base64,legado"],
+  );
+});
+
+test("DRE não conta a diferença em aberto como receita recebida", () => {
+  const dre = buildDre({
+    fees: { feePercent: 0, feeFixed: 0, feeMin: 0 },
+    sellerRates: [],
+    charges: [],
+    expenses: [],
+    orders: [{
+      subtotal: 150,
+      shippingCost: 0,
+      insuranceAmount: 0,
+      discountAmount: 0,
+      total: 150,
+      paidAmount: 100,
+      paymentMethod: "pix",
+      products: [{ id: "p", quantity: 1, costPrice: 40 }],
+    }],
+  });
+  assert.equal(dre.netRevenue, 100);
+  assert.notEqual(dre.netRevenue, 150);
+});
+
+test("a rota de edição usa o plano e não grava status nem comprovante vindos do body", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const route = readFileSync(path.join(here, "../routes/orders.ts"), "utf8");
+  const start = route.indexOf('router.patch("/admin/orders/:id/edit"');
+  const end = route.indexOf('router.post("/admin/orders/:id/difference-charge"');
+  const edit = route.slice(start, end);
+  assert.equal(edit.includes("planSellerOrderItemEdit"), true);
+  assert.equal(edit.includes("paymentProofsDropped"), false);
+  assert.equal(edit.includes("body.status"), false);
+  assert.equal(edit.includes("body.paidAmount"), false);
+  assert.equal(edit.includes("body.proofUrl"), false);
+  assert.equal(edit.includes("body.proofUrls"), false);
+  const updates = edit.slice(edit.indexOf("const updates:"), edit.indexOf("if (convertedShippingType)"));
+  assert.equal(updates.includes("proofUrl"), false);
+  assert.equal(updates.includes("proofUrls"), false);
+  assert.equal(updates.includes("paidAmount"), false);
 });
 
 test("concluído com total ainda coberto não volta para pago", () => {

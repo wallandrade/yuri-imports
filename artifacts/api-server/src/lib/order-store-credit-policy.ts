@@ -1,4 +1,4 @@
-import { roundOrderMoney } from "./order-edit-surplus-policy";
+import { openEditBalance, roundOrderMoney } from "./order-edit-surplus-policy";
 
 const PAID_STATUSES = new Set(["paid", "completed"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "cancelado"]);
@@ -14,8 +14,14 @@ export function remainingOrderPayable(input: {
   status?: string | null;
   total?: number | null;
   paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
 }): number {
-  if (!isOrderOpenForStoreCredit(input.status)) return 0;
+  const status = String(input.status || "").trim().toLowerCase();
+  if (CANCELLED_STATUSES.has(status)) return 0;
+  const due = openEditBalance(input);
+  if (PAID_STATUSES.has(status)) return due;
+  if (!isOrderOpenForStoreCredit(status)) return 0;
   const total = roundOrderMoney(input.total);
   const paid = roundOrderMoney(input.paidAmount);
   const remaining = roundOrderMoney(Math.max(0, total - paid));
@@ -38,6 +44,7 @@ export function nextTotalsAfterStoreCreditApply(input: {
   affiliateCreditUsed?: number | null;
   currentPaymentMethod?: string | null;
   currentStatus: string;
+  paidAmount?: number | null;
 }): {
   toApply: number;
   nextTotal: number;
@@ -50,17 +57,25 @@ export function nextTotalsAfterStoreCreditApply(input: {
   const reducedTotal = roundOrderMoney(Math.max(0, roundOrderMoney(input.currentTotal) - toApply));
   const nextStoreCreditUsed = roundOrderMoney(roundOrderMoney(input.currentStoreCreditUsed) + toApply);
   const fullyCovered = toApply > 0 && reducedTotal <= 0.01;
+  const nextTotal = fullyCovered ? roundOrderMoney(input.currentTotal) : reducedTotal;
   const affiliate = roundOrderMoney(input.affiliateCreditUsed);
   const currentMethod = String(input.currentPaymentMethod || "pix").trim() || "pix";
   let nextPaymentMethod = currentMethod;
   if (fullyCovered) {
     nextPaymentMethod = affiliate > 0.01 ? "affiliate_credit" : "store_credit";
   }
+  const currentStatus = String(input.currentStatus || "").trim().toLowerCase();
+  const balanceAfter = openEditBalance({ total: nextTotal, paidAmount: input.paidAmount });
+  let nextStatus = input.currentStatus;
+  if (fullyCovered) nextStatus = "paid";
+  else if (roundOrderMoney(input.paidAmount) > 0 && balanceAfter <= 0 && currentStatus === "awaiting_payment") {
+    nextStatus = "paid";
+  }
   return {
     toApply,
-    nextTotal: fullyCovered ? roundOrderMoney(input.currentTotal) : reducedTotal,
+    nextTotal,
     nextStoreCreditUsed,
-    nextStatus: fullyCovered ? "paid" : input.currentStatus,
+    nextStatus,
     nextPaymentMethod,
     fullyCovered,
   };

@@ -62,7 +62,13 @@ router.get("/admin/financial-dre", requireAdminAuth, async (req, res) => {
       sellerConditions.push(eq(ordersTable.sellerCode, sellerCode));
     }
 
-    const orderConditions = [...sellerConditions, inArray(ordersTable.status, ["paid", "completed"])];
+    const orderConditions = [...sellerConditions, or(
+      inArray(ordersTable.status, ["paid", "completed"]),
+      and(
+        eq(ordersTable.status, "awaiting_payment"),
+        sql`cast(${ordersTable.paidAmount} as decimal(12,2)) > 0.01`,
+      ),
+    )!];
     if (dateFrom) orderConditions.push(gte(ordersTable.createdAt, toUTC(dateFrom, "00", "00", "00")));
     if (dateTo) orderConditions.push(lte(ordersTable.createdAt, toUTC(dateTo, "23", "59", "59")));
 

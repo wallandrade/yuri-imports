@@ -34,3 +34,19 @@ export function orderEditRequiresResubmittedProofs(input: {
 }): boolean {
   return input.previousProofCount > 0 && input.nextProofCount < input.previousProofCount;
 }
+
+/** Diferença ainda não paga. Sem valor pago, não segura o pedido. */
+export function openOrderEditBalance(input: {
+  total?: number | null;
+  paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
+}): number {
+  const paid = Number(input.paidAmount || 0);
+  if (!(paid > 0)) return 0;
+  const settled = Math.max(0, Number(input.storeCreditFromEdit || 0))
+    + Math.max(0, Number(input.storeCreditWithheldFromEdit || 0));
+  const prepaid = Math.max(0, paid - settled);
+  const due = Math.round((Number(input.total || 0) - prepaid + Number.EPSILON) * 100) / 100;
+  return due > 0.01 ? due : 0;
+}

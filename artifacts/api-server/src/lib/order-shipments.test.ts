@@ -89,6 +89,27 @@ test("cópia 48h no split só sai quando todos os pacotes têm etiqueta", () => 
   );
 });
 
+test("diferença em aberto tira o pedido da fila de envio", () => {
+  assert.equal(isOpenShippingListOrder({
+    status: "paid",
+    enviado: false,
+    total: 150,
+    paidAmount: 100,
+  }), false);
+  assert.equal(isOpenShippingListOrder({
+    status: "completed",
+    enviado: false,
+    total: 150,
+    paidAmount: 100,
+  }), false);
+  assert.equal(isOpenShippingListOrder({
+    status: "paid",
+    enviado: false,
+    total: 100,
+    paidAmount: 100,
+  }), true);
+});
+
 test("pedido que falta enviar fica na lista mesmo fora da data", () => {
   assert.equal(isOpenShippingListOrder({
     status: "paid",

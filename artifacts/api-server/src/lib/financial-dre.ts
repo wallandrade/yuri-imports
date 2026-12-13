@@ -1,3 +1,4 @@
+import { recognizedOrderReceipt } from "./order-edit-surplus-policy";
 import {
   gatewayFeeForAmount,
   isReshipmentChildOrder,
@@ -25,6 +26,9 @@ export type DreOrderInput = {
   insuranceAmount?: number | string | null;
   discountAmount?: number | string | null;
   total?: number | string | null;
+  paidAmount?: number | string | null;
+  storeCreditFromEdit?: number | string | null;
+  storeCreditWithheldFromEdit?: number | string | null;
   products?: unknown;
 };
 
@@ -213,14 +217,15 @@ export function buildDre(input: DreInput): DreStatement {
       ? summarizeReshipmentExtra(products, parentQty, catalog)
       : null;
 
+    const recognized = extra ? extra.revenue : recognizedOrderReceipt(order);
     productRevenue += money(order.subtotal);
     shippingRevenue += money(order.shippingCost);
     insuranceRevenue += money(order.insuranceAmount);
     discounts += money(order.discountAmount);
-    orderNet += money(order.total);
+    orderNet += recognized;
     merchandiseCost += extra ? extra.cost : normalMerchandiseCost(products, catalog);
 
-    const feeBase = extra ? extra.revenue : money(order.total);
+    const feeBase = recognized;
     const fee = gatewayFeeForAmount(feeBase, fees);
     if (fee > 0) {
       if (order.paymentMethod === "whatsapp_pix") whatsappEconomy += fee;

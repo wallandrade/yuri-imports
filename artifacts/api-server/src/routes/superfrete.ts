@@ -3,6 +3,7 @@ import { and, desc, eq, gt, isNotNull, or, sql } from "drizzle-orm";
 import { db, orderShipmentsTable, ordersTable } from "@workspace/db";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
+import { OPEN_BALANCE_HOLD_MESSAGE, openEditBalance } from "../lib/order-edit-surplus-policy";
 import { broadcastNotification } from "./notifications";
 import { recordAdminActivity } from "../lib/order-activity";
 import { withDeliveryCorrection } from "../lib/delivery-correction";
@@ -500,6 +501,10 @@ router.post("/admin/superfrete/orders/:id/create", requireAdminAuth, forbidSelle
       return;
     }
     const { order } = loaded;
+    if (openEditBalance(order) > 0) {
+      res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+      return;
+    }
     const { pkg } = await requirePackageForSplit(order, req.body);
     const target = pkg || order;
     if (packageHasEnvioEcomBinding(target)) {

@@ -1,5 +1,6 @@
 /** Fila do card Pedidos para Enviar. Não altera a cópia 48h. */
 
+import { openOrderEditBalance } from "./order-edit-proofs";
 import { superfreteLeavesSendCard } from "./superfrete-status";
 
 export type SendCardPackageItem = {
@@ -37,6 +38,10 @@ export type SendCardOrder = {
   parentOrderId?: string | null;
   reshipment?: { id?: string | null; status?: string | null } | null;
   envioecomPackages?: SendCardPackage[] | null;
+  total?: number | null;
+  paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
 };
 
 export type SendCardCatalogProduct = {
@@ -176,6 +181,7 @@ function isCancelledStatus(status: string | null | undefined): boolean {
 export function isOnSendCard(order: SendCardOrder): boolean {
   if (isSendCardOpenReshipment(order)) return true;
   if (isCancelledStatus(order.status)) return false;
+  if (openOrderEditBalance(order) > 0) return false;
   const status = String(order.status || "").trim().toLowerCase();
   if (status !== "paid" && status !== "completed") return false;
   return !isSendCardLabelReady(order);

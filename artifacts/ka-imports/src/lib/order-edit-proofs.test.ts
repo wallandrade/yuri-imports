@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeOrderPaymentProofs, orderEditRequiresResubmittedProofs } from "./order-edit-proofs";
+import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs } from "./order-edit-proofs";
+import { isOnSendCard } from "./send-card-list";
 
 const PROOFS = [
   "data:image/jpeg;base64,comprovante-um",
@@ -16,6 +17,21 @@ test("adicionar produto não apaga os comprovantes que a resposta omitiu", () =>
   assert.equal(merged.proofUrl, PROOFS[1]);
   assert.equal(orderEditRequiresResubmittedProofs({
     previousProofCount: PROOFS.length,
+    nextProofCount: merged.proofUrls.length,
+  }), false);
+});
+
+test("pedido de 100 que vai a 150 sai da fila e a diferença reabre sem novo comprovante", () => {
+  const proofs = PROOFS;
+  const merged = mergeOrderPaymentProofs(
+    { proofUrl: proofs[1], proofUrls: proofs },
+    { proofUrl: proofs[1], proofUrls: proofs },
+  );
+  assert.equal(openOrderEditBalance({ total: 150, paidAmount: 100 }), 50);
+  assert.equal(isOnSendCard({ id: "p", status: "awaiting_payment", total: 150, paidAmount: 100, enviado: false }), false);
+  assert.equal(isOnSendCard({ id: "c", status: "completed", total: 150, paidAmount: 100, enviado: false }), false);
+  assert.equal(orderEditRequiresResubmittedProofs({
+    previousProofCount: proofs.length,
     nextProofCount: merged.proofUrls.length,
   }), false);
 });

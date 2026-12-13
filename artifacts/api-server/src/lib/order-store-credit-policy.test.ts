@@ -16,6 +16,12 @@ test("pedido pago ou cancelado nao tem restante", () => {
   assert.equal(remainingOrderPayable({ status: "cancelled", total: 423, paidAmount: null }), 0);
 });
 
+test("diferenca em aberto no pago ou concluido pode abater saldo", () => {
+  assert.equal(remainingOrderPayable({ status: "paid", total: 150, paidAmount: 100 }), 50);
+  assert.equal(remainingOrderPayable({ status: "completed", total: 150, paidAmount: 100 }), 50);
+  assert.equal(remainingOrderPayable({ status: "awaiting_payment", total: 150, paidAmount: 100 }), 50);
+});
+
 test("paidAmount reduz o que ainda da para abater", () => {
   assert.equal(remainingOrderPayable({ status: "pending", total: 423, paidAmount: 100 }), 323);
 });
