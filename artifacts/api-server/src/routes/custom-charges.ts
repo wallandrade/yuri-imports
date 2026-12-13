@@ -539,11 +539,15 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
 
     const isPrimary = manualChargeMayMarkPaid(Boolean(getAdminScope(req)?.isPrimary));
     if (!isPrimary) {
-      await db.update(customChargesTable).set({
+      const attached = await db.update(customChargesTable).set({
         proofUrl: proofData,
         proofUrls: JSON.stringify(urls),
         updatedAt: new Date(),
       }).where(eq(customChargesTable.id, id));
+      if (affectedRowsOf(attached) !== 1) {
+        res.status(500).json({ error: "PROOF_NOT_SAVED" });
+        return;
+      }
       res.json({ ok: true, proofUrls: urls, propagated: false });
       return;
     }
@@ -553,6 +557,14 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
       proofUrl: proofData,
       proofUrls: JSON.stringify(urls),
     });
+    if (!applied.found) {
+      res.status(404).json({ error: "NOT_FOUND" });
+      return;
+    }
+    if (!applied.proofSaved) {
+      res.status(500).json({ error: "PROOF_NOT_SAVED" });
+      return;
+    }
     if (applied.chargeBecamePaid) {
       broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
     }
@@ -571,7 +583,7 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
       }
     }
 
-    res.json({ ok: true, proofUrls: urls });
+    res.json({ ok: true, proofUrls: urls, propagated: applied.applied });
   } catch (err) {
     console.error("[CustomCharge] proof upload error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR" });

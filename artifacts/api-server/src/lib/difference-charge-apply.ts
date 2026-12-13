@@ -1,7 +1,7 @@
 import { customChargesTable, db, ordersTable } from "@workspace/db";
 import { and, eq, ne } from "drizzle-orm";
 import { affectedRowsOf } from "./pix-settlement";
-import { differenceChargeMayPropagate, planDifferenceChargeApply } from "./order-edit-surplus-policy";
+import { differenceChargeMayPropagate, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
 
 export type DifferenceChargeApplyResult = {
   found: boolean;
@@ -9,6 +9,8 @@ export type DifferenceChargeApplyResult = {
   applied: boolean;
   /** Transição real para paga nesta chamada. Dispara charge_paid depois do commit. */
   chargeBecamePaid: boolean;
+  /** O comprovante desta chamada ficou gravado na cobrança. */
+  proofSaved: boolean;
   orderId: string | null;
   paidAmount: number | null;
   status: string | null;
@@ -23,6 +25,7 @@ const NOT_APPLIED: DifferenceChargeApplyResult = {
   duplicate: false,
   applied: false,
   chargeBecamePaid: false,
+  proofSaved: false,
   orderId: null,
   paidAmount: null,
   status: null,
@@ -31,6 +34,20 @@ const NOT_APPLIED: DifferenceChargeApplyResult = {
   clientName: null,
   orderTotal: null,
 };
+
+function metadataColumns(plan: ReturnType<typeof planSettledChargeMetadata>): {
+  proofUrl?: string;
+  proofUrls?: string | null;
+  transactionId?: string;
+} {
+  const columns: { proofUrl?: string; proofUrls?: string | null; transactionId?: string } = {};
+  if (plan.proofUrl) {
+    columns.proofUrl = plan.proofUrl;
+    columns.proofUrls = plan.proofUrls;
+  }
+  if (plan.transactionId) columns.transactionId = plan.transactionId;
+  return columns;
+}
 
 function moneyFromOrder(order: typeof ordersTable.$inferSelect) {
   return {
@@ -64,14 +81,42 @@ export async function applyConfirmedDifferenceCharge(input: {
       .for("update")
       .limit(1);
     if (!charge) return NOT_APPLIED;
+    const metadata = planSettledChargeMetadata({
+      existingTransactionId: charge.transactionId,
+      incomingTransactionId: input.incomingTransactionId,
+      proofUrl: input.proofUrl,
+      proofUrls: input.proofUrls,
+    });
+    if (metadata.transactionConflict) {
+      console.warn("[DifferenceCharge] transactionId existente mantido", {
+        chargeId: charge.id,
+        existingTransactionId: charge.transactionId,
+        incomingTransactionId: input.incomingTransactionId,
+      });
+    }
+    const columns = metadataColumns(metadata);
+    const saveMetadata = async () => {
+      if (Object.keys(columns).length === 0) return false;
+      const wrote = await tx.update(customChargesTable).set({
+        ...columns,
+        updatedAt: new Date(),
+      }).where(eq(customChargesTable.id, charge.id));
+      return affectedRowsOf(wrote) === 1;
+    };
     if (!differenceChargeMayPropagate({ status: charge.status, alreadyApplied: charge.orderBalanceApplied })) {
-      return { ...NOT_APPLIED, found: true, duplicate: true, orderId: charge.orderId };
+      const wrote = await saveMetadata();
+      return {
+        ...NOT_APPLIED,
+        found: true,
+        duplicate: true,
+        proofSaved: Boolean(metadata.proofUrl) && wrote,
+        orderId: charge.orderId,
+      };
     }
     const claimed = await tx.update(customChargesTable).set({
       status: "paid",
       orderBalanceApplied: true,
-      ...(input.incomingTransactionId ? { transactionId: input.incomingTransactionId } : {}),
-      ...(input.proofUrl ? { proofUrl: input.proofUrl, proofUrls: input.proofUrls } : {}),
+      ...columns,
       updatedAt: new Date(),
     }).where(and(
       eq(customChargesTable.id, charge.id),
@@ -79,10 +124,23 @@ export async function applyConfirmedDifferenceCharge(input: {
       eq(customChargesTable.orderBalanceApplied, false),
     ));
     if (affectedRowsOf(claimed) !== 1) {
-      return { ...NOT_APPLIED, found: true, duplicate: true, orderId: charge.orderId };
+      const wrote = await saveMetadata();
+      return {
+        ...NOT_APPLIED,
+        found: true,
+        duplicate: true,
+        proofSaved: Boolean(metadata.proofUrl) && wrote,
+        orderId: charge.orderId,
+      };
     }
     if (!charge.orderId) {
-      return { ...NOT_APPLIED, found: true, chargeBecamePaid: true, orderId: null };
+      return {
+        ...NOT_APPLIED,
+        found: true,
+        chargeBecamePaid: true,
+        proofSaved: Boolean(metadata.proofUrl),
+        orderId: null,
+      };
     }
     const [order] = await tx
       .select()
@@ -91,7 +149,13 @@ export async function applyConfirmedDifferenceCharge(input: {
       .for("update")
       .limit(1);
     if (!order) {
-      return { ...NOT_APPLIED, found: true, chargeBecamePaid: true, orderId: charge.orderId };
+      return {
+        ...NOT_APPLIED,
+        found: true,
+        chargeBecamePaid: true,
+        proofSaved: Boolean(metadata.proofUrl),
+        orderId: charge.orderId,
+      };
     }
     const plan = planDifferenceChargeApply({
       alreadyApplied: false,
@@ -110,6 +174,7 @@ export async function applyConfirmedDifferenceCharge(input: {
       duplicate: false,
       applied: true,
       chargeBecamePaid: true,
+      proofSaved: Boolean(metadata.proofUrl),
       orderId: order.id,
       paidAmount: plan.paidAmount,
       status: plan.status,

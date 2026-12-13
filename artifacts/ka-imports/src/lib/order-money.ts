@@ -422,6 +422,35 @@ export function differenceChargeMayPropagate(input: { status: string; alreadyApp
   return true;
 }
 
+/** Metadados de uma cobrança que já não propaga: grava comprovante e o primeiro transactionId. */
+export function planSettledChargeMetadata(input: {
+  existingTransactionId?: string | null;
+  incomingTransactionId?: string | null;
+  proofUrl?: string | null;
+  proofUrls?: string | null;
+}): {
+  proofUrl: string | null;
+  proofUrls: string | null;
+  transactionId: string | null;
+  transactionConflict: boolean;
+} {
+  const proofUrl = String(input.proofUrl || "").trim();
+  const incoming = String(input.incomingTransactionId || "").trim();
+  const existing = String(input.existingTransactionId || "").trim();
+  let transactionId: string | null = null;
+  let transactionConflict = false;
+  if (incoming) {
+    if (!existing) transactionId = incoming;
+    else if (existing !== incoming) transactionConflict = true;
+  }
+  return {
+    proofUrl: proofUrl || null,
+    proofUrls: proofUrl ? String(input.proofUrls || "").trim() || null : null,
+    transactionId,
+    transactionConflict,
+  };
+}
+
 /** Aviso da lista de cobranças, só depois que a transação gravou. */
 export function chargeEventsToBroadcast(input: {
   becamePaid: boolean;

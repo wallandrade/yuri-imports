@@ -22,6 +22,7 @@ import {
   editRaisesCoveredPrice,
   manualChargeMayMarkPaid,
   planDifferenceChargeApply,
+  planSettledChargeMetadata,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -645,6 +646,62 @@ test("cobrança de diferença soma uma vez e o limitado não marca paga", () => 
   const applySource = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "difference-charge-apply.ts"), "utf8");
   assert.match(applySource, /ne\(customChargesTable\.status, "paid"\)/);
   assert.match(applySource, /affectedRowsOf\(claimed\) !== 1/);
+  const settled = applySource.slice(
+    applySource.indexOf("if (!differenceChargeMayPropagate"),
+    applySource.indexOf("const claimed"),
+  );
+  assert.match(settled, /saveMetadata\(\)/);
+  assert.equal(settled.includes("ordersTable"), false);
+  assert.equal(settled.includes("paidAmount"), false);
+});
+
+test("comprovante e PIX em cobrança já paga gravam o arquivo e não somam", () => {
+  const paid = { status: "paid", total: 150, paidAmount: 150, subtotal: 150, editDifferenceOpen: false };
+  const proof = planSettledChargeMetadata({
+    existingTransactionId: "pix-1",
+    proofUrl: "data:image/png;base64,novo",
+    proofUrls: '["data:image/png;base64,novo"]',
+  });
+  assert.equal(proof.proofUrl, "data:image/png;base64,novo");
+  assert.equal(proof.transactionId, null);
+  assert.equal(proof.transactionConflict, false);
+  assert.equal(differenceChargeMayPropagate({ status: "paid", alreadyApplied: true }), false);
+  const money = planDifferenceChargeApply({ alreadyApplied: true, chargeAmount: 50, order: paid });
+  assert.equal(money.applied, false);
+  assert.equal(money.addedAmount, 0);
+  assert.equal(money.paidAmount, 150);
+  const firstPix = planSettledChargeMetadata({ existingTransactionId: null, incomingTransactionId: "pix-9" });
+  assert.equal(firstPix.transactionId, "pix-9");
+  assert.equal(firstPix.proofUrl, null);
+  assert.equal(firstPix.transactionConflict, false);
+  const samePix = planSettledChargeMetadata({ existingTransactionId: "pix-9", incomingTransactionId: "pix-9" });
+  assert.equal(samePix.transactionId, null);
+  assert.equal(samePix.transactionConflict, false);
+  const otherPix = planSettledChargeMetadata({ existingTransactionId: "pix-9", incomingTransactionId: "pix-outro" });
+  assert.equal(otherPix.transactionId, null);
+  assert.equal(otherPix.transactionConflict, true);
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const applySource = readFileSync(path.join(here, "difference-charge-apply.ts"), "utf8");
+  assert.match(applySource, /transactionId existente mantido/);
+  const charges = readFileSync(path.join(here, "../routes/custom-charges.ts"), "utf8");
+  const proofStart = charges.indexOf('router.patch("/admin/custom-charges/:id/proof"');
+  const proofEnd = charges.indexOf('router.patch("/admin/custom-charges/:id/observation"');
+  const proofRoute = charges.slice(proofStart, proofEnd);
+  const limited = proofRoute.slice(proofRoute.indexOf("if (!isPrimary)"), proofRoute.indexOf("applyConfirmedDifferenceCharge"));
+  assert.match(limited, /proofUrl: proofData/);
+  assert.match(limited, /propagated: false/);
+  assert.equal(limited.includes("paidAmount"), false);
+  assert.equal(limited.includes("applyConfirmedDifferenceCharge"), false);
+  assert.match(proofRoute, /PROOF_NOT_SAVED/);
+  assert.match(proofRoute, /applied\.proofSaved/);
+  const webhooks = readFileSync(path.join(here, "../routes/webhooks.ts"), "utf8");
+  const generic = webhooks.slice(
+    webhooks.indexOf("incomingTransactionId: transactionId"),
+    webhooks.indexOf("incomingTransactionId: incomingTx"),
+  );
+  assert.ok(generic.indexOf("if (applied.applied") < generic.indexOf("ensureOrderCommission"));
+  const direct = webhooks.slice(webhooks.indexOf("incomingTransactionId: incomingTx"));
+  assert.ok(direct.indexOf("if (applied.duplicate || !applied.applied)") < direct.indexOf("ensureOrderCommission"));
 });
 
 test("admin principal confirma diferença de 50 e a repetição não soma", () => {
