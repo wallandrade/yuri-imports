@@ -96,14 +96,26 @@ export function paidAmountForConfirmedPix(input: {
 }
 
 /** A devolução não entrou na carteira: a edição não pode ficar pela metade. */
+/** A devolução só roda fora de pedido cancelado e com a carteira ligada. */
+export function orderEditWillCreditWallet(
+  status: string | null | undefined,
+  walletCredit: number,
+  skipWallet: boolean,
+): boolean {
+  const value = String(status || "").trim().toLowerCase();
+  if (value === "cancelled" || value === "canceled" || value === "cancelado") return false;
+  if (skipWallet) return false;
+  return roundOrderMoney(walletCredit) > 0.01;
+}
+
 export function walletRefundBlocksEdit(input: {
   expectedCredit: number;
   skipped?: string | null;
   credited: number;
 }): boolean {
   if (roundOrderMoney(input.expectedCredit) <= 0.01) return false;
-  if (roundOrderMoney(input.credited) > 0.01) return false;
-  return input.skipped === "no_account" || input.skipped === "credit_error";
+  if (input.skipped === "cancelled") return false;
+  return roundOrderMoney(input.credited) <= 0.01;
 }
 
 export class WalletCreditFailed extends Error {

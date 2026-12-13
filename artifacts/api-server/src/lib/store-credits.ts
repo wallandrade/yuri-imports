@@ -211,23 +211,17 @@ async function incrementWalletBalance(
     return { applied: change, balance: await getStoreCreditBalance(userId, tx) };
   }
   if (change > 0) {
-    try {
-      await tx.insert(customerStoreCreditsTable).values({
-        userId,
-        balance: change.toFixed(2),
-        updatedAt: new Date(),
-      });
-      return { applied: change, balance: change };
-    } catch {
-      const retry = await tx.execute(sql`
-        UPDATE customer_store_credits
-        SET balance = balance + ${change.toFixed(2)}, updated_at = NOW()
-        WHERE user_id = ${userId}
-      `);
-      if (affectedRowsOf(retry) === 1) {
-        return { applied: change, balance: await getStoreCreditBalance(userId, tx) };
-      }
+    const inserted = await tx.execute(sql`
+      INSERT INTO customer_store_credits (user_id, balance, updated_at)
+      VALUES (${userId}, ${change.toFixed(2)}, NOW())
+      ON DUPLICATE KEY UPDATE
+        balance = balance + VALUES(balance),
+        updated_at = NOW()
+    `);
+    if (affectedRowsOf(inserted) <= 0) {
+      throw new Error("WALLET_CREDIT_NOT_APPLIED");
     }
+    return { applied: change, balance: await getStoreCreditBalance(userId, tx) };
   }
   return { applied: 0, balance: await getStoreCreditBalance(userId, tx) };
 }

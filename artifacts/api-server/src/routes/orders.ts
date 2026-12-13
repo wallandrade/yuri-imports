@@ -133,6 +133,7 @@ import {
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   roundOrderMoney,
+  orderEditWillCreditWallet,
   saveOrderEditWithSurplus,
   shouldFillMissingPaidAmount,
   WalletCreditFailed,
@@ -2885,14 +2886,15 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
 
     const creditEmail = nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail;
     const creditDocument = nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument;
-    const creditUserId = surplusPlan.walletCredit > 0.01 && skipWalletCredit !== true
+    const willCredit = orderEditWillCreditWallet(newStatus, surplusPlan.walletCredit, skipWalletCredit === true);
+    const creditUserId = willCredit
       ? await resolveCustomerUserIdForOrder({
         userId: current[0].userId,
         clientEmail: creditEmail,
         clientDocument: creditDocument,
       })
       : String(current[0].userId || "").trim() || null;
-    if (surplusPlan.walletCredit > 0.01 && skipWalletCredit !== true && !creditUserId) {
+    if (willCredit && !creditUserId) {
       res.status(409).json({
         error: "WALLET_CREDIT_FAILED",
         message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
@@ -2909,7 +2911,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     try {
       walletCredit = await saveOrderEditWithSurplus<StoreCreditTx>({
         transaction: (fn) => db.transaction(fn),
-        expectedCredit: surplusPlan.walletCredit,
+        expectedCredit: willCredit ? surplusPlan.walletCredit : 0,
         writeOrder: async (tx) => {
           await lockOrderForWallet(tx, id);
           await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
