@@ -89,6 +89,23 @@ test("cópia 48h no split só sai quando todos os pacotes têm etiqueta", () => 
   );
 });
 
+test("reenvio aberto com diferença fica fora da fila", () => {
+  assert.equal(isOpenShippingListOrder({
+    status: "paid",
+    enviado: false,
+    total: 150,
+    paidAmount: 100,
+    reshipmentStatus: "reenvio_pronto_para_envio",
+  }), false);
+  assert.equal(isOpenShippingListOrder({
+    status: "completed",
+    enviado: true,
+    total: 100,
+    paidAmount: 100,
+    reshipmentStatus: "reenvio_pronto_para_envio",
+  }), true);
+});
+
 test("diferença em aberto tira o pedido da fila de envio", () => {
   assert.equal(isOpenShippingListOrder({
     status: "paid",

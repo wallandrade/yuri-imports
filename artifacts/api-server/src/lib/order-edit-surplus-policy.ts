@@ -80,6 +80,8 @@ export function openEditBalance(input: {
   paidAmount?: number | string | null;
   storeCreditFromEdit?: number | string | null;
   storeCreditWithheldFromEdit?: number | string | null;
+  /** Crédito da carteira usado para pagar a diferença. Não reduz o total. */
+  storeCreditUsed?: number | string | null;
 }): number {
   const paid = roundOrderMoney(input.paidAmount);
   if (paid <= 0) return 0;
@@ -88,7 +90,8 @@ export function openEditBalance(input: {
     input.storeCreditFromEdit,
     input.storeCreditWithheldFromEdit,
   );
-  const due = roundOrderMoney(roundOrderMoney(input.total) - prepaid);
+  const covered = roundOrderMoney(prepaid + Math.max(0, roundOrderMoney(input.storeCreditUsed)));
+  const due = roundOrderMoney(roundOrderMoney(input.total) - covered);
   return due > 0.01 ? due : 0;
 }
 
@@ -98,6 +101,7 @@ export function recognizedOrderReceipt(input: {
   paidAmount?: number | string | null;
   storeCreditFromEdit?: number | string | null;
   storeCreditWithheldFromEdit?: number | string | null;
+  storeCreditUsed?: number | string | null;
 }): number {
   const total = roundOrderMoney(input.total);
   if (roundOrderMoney(input.paidAmount) <= 0) return total;
@@ -106,7 +110,8 @@ export function recognizedOrderReceipt(input: {
     input.storeCreditFromEdit,
     input.storeCreditWithheldFromEdit,
   );
-  return roundOrderMoney(Math.min(total, Math.max(0, prepaid)));
+  const covered = roundOrderMoney(prepaid + Math.max(0, roundOrderMoney(input.storeCreditUsed)));
+  return roundOrderMoney(Math.min(total, Math.max(0, covered)));
 }
 
 export const OPEN_BALANCE_HOLD_MESSAGE = "Este pedido tem diferença em aberto. Quite a diferença antes de enviar ou emitir etiqueta.";

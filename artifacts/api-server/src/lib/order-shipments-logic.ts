@@ -200,6 +200,7 @@ export function isOpenShippingListOrder(input: {
   paidAmount?: number | string | null;
   storeCreditFromEdit?: number | string | null;
   storeCreditWithheldFromEdit?: number | string | null;
+  storeCreditUsed?: number | string | null;
   packages?: Array<{
     enviado?: boolean | null;
     envioecomStatus?: string | null;
@@ -207,10 +208,10 @@ export function isOpenShippingListOrder(input: {
     superfreteStatus?: string | null;
   }>;
 }): boolean {
+  if (openEditBalance(input) > 0) return false;
   const reshipmentStatus = String(input.reshipmentStatus || "").trim().toLowerCase();
   if (reshipmentStatus && !CLOSED_SEND_CARD_RESHIPMENT.has(reshipmentStatus)) return true;
   if (isCancelledShippingOrderStatus(input.status)) return false;
-  if (openEditBalance(input) > 0) return false;
   const status = String(input.status || "").trim().toLowerCase();
   if (status !== "paid" && status !== "completed") return false;
 

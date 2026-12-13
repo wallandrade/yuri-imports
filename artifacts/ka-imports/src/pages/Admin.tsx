@@ -1087,11 +1087,12 @@ function remainingOrderPayableForWallet(order: {
   paidAmount?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  storeCreditUsed?: number | null;
 } | null | undefined): number {
   const status = normalizeOrderStatus(order?.status);
   if (isCancelledOrderStatus(status)) return 0;
-  const openBalance = openOrderEditBalance(order || {});
-  if (status === "paid" || status === "completed") return openBalance;
+  if (Number(order?.paidAmount || 0) > 0) return openOrderEditBalance(order || {});
+  if (status === "paid" || status === "completed") return 0;
   const total = Number(order?.total || 0);
   const paid = Number(order?.paidAmount || 0);
   const remaining = Math.round((Math.max(0, total - paid) + Number.EPSILON) * 100) / 100;

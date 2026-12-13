@@ -1668,6 +1668,7 @@ async function loadPinnedUnshippedOrders(
       paidAmount: row.paidAmount,
       storeCreditFromEdit: row.storeCreditFromEdit,
       storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
+      storeCreditUsed: row.storeCreditUsed,
     });
   });
 
@@ -1710,6 +1711,7 @@ async function loadPinnedUnshippedOrders(
       paidAmount: row.paidAmount,
       storeCreditFromEdit: row.storeCreditFromEdit,
       storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
+      storeCreditUsed: row.storeCreditUsed,
     });
   });
 
@@ -1966,9 +1968,11 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       currentPaymentMethod: order.paymentMethod,
       currentStatus: order.status,
       paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
+      storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
+      storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
     });
 
-    const wasAlreadyPaid = order.status === "paid" || order.status === "completed";
+    const wasAlreadyPaid = order.status === "paid" || order.status === "completed" || Number(order.paidAmount || 0) > 0;
     const updates: Record<string, unknown> = {
       total: next.nextTotal.toFixed(2),
       storeCreditUsed: next.nextStoreCreditUsed.toFixed(2),
@@ -1999,7 +2003,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
     }
     queueReportanaOrderSync(id);
 
-    const remainingAfter = next.fullyCovered ? 0 : roundOrderMoney(next.nextTotal);
+    const remainingAfter = next.remainingAfter;
     recordAdminActivity(
       req,
       id,

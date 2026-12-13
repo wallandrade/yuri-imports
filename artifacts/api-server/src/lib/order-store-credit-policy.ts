@@ -16,11 +16,12 @@ export function remainingOrderPayable(input: {
   paidAmount?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  storeCreditUsed?: number | null;
 }): number {
   const status = String(input.status || "").trim().toLowerCase();
   if (CANCELLED_STATUSES.has(status)) return 0;
-  const due = openEditBalance(input);
-  if (PAID_STATUSES.has(status)) return due;
+  if (roundOrderMoney(input.paidAmount) > 0) return openEditBalance(input);
+  if (PAID_STATUSES.has(status)) return 0;
   if (!isOrderOpenForStoreCredit(status)) return 0;
   const total = roundOrderMoney(input.total);
   const paid = roundOrderMoney(input.paidAmount);
@@ -45,38 +46,67 @@ export function nextTotalsAfterStoreCreditApply(input: {
   currentPaymentMethod?: string | null;
   currentStatus: string;
   paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
 }): {
   toApply: number;
   nextTotal: number;
+  nextPaidAmount: number;
   nextStoreCreditUsed: number;
   nextStatus: string;
   nextPaymentMethod: string;
   fullyCovered: boolean;
+  remainingAfter: number;
 } {
   const toApply = storeCreditAmountToApply(input.remaining, input.availableBalance);
-  const reducedTotal = roundOrderMoney(Math.max(0, roundOrderMoney(input.currentTotal) - toApply));
+  const currentTotal = roundOrderMoney(input.currentTotal);
+  const paid = roundOrderMoney(input.paidAmount);
   const nextStoreCreditUsed = roundOrderMoney(roundOrderMoney(input.currentStoreCreditUsed) + toApply);
-  const fullyCovered = toApply > 0 && reducedTotal <= 0.01;
-  const nextTotal = fullyCovered ? roundOrderMoney(input.currentTotal) : reducedTotal;
   const affiliate = roundOrderMoney(input.affiliateCreditUsed);
   const currentMethod = String(input.currentPaymentMethod || "pix").trim() || "pix";
+  const currentStatus = String(input.currentStatus || "").trim().toLowerCase();
+  const payingDifference = paid > 0;
+
+  if (payingDifference) {
+    const nextTotal = currentTotal;
+    const nextPaidAmount = paid;
+    const balanceAfter = openEditBalance({
+      total: nextTotal,
+      paidAmount: nextPaidAmount,
+      storeCreditFromEdit: input.storeCreditFromEdit,
+      storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
+      storeCreditUsed: nextStoreCreditUsed,
+    });
+    const fullyCovered = toApply > 0 && balanceAfter <= 0;
+    let nextStatus = input.currentStatus;
+    if (fullyCovered && currentStatus !== "completed") nextStatus = "paid";
+    return {
+      toApply,
+      nextTotal,
+      nextPaidAmount,
+      nextStoreCreditUsed,
+      nextStatus,
+      nextPaymentMethod: currentMethod,
+      fullyCovered,
+      remainingAfter: fullyCovered ? 0 : balanceAfter,
+    };
+  }
+
+  const reducedTotal = roundOrderMoney(Math.max(0, currentTotal - toApply));
+  const fullyCovered = toApply > 0 && reducedTotal <= 0.01;
+  const nextTotal = fullyCovered ? currentTotal : reducedTotal;
   let nextPaymentMethod = currentMethod;
   if (fullyCovered) {
     nextPaymentMethod = affiliate > 0.01 ? "affiliate_credit" : "store_credit";
   }
-  const currentStatus = String(input.currentStatus || "").trim().toLowerCase();
-  const balanceAfter = openEditBalance({ total: nextTotal, paidAmount: input.paidAmount });
-  let nextStatus = input.currentStatus;
-  if (fullyCovered) nextStatus = "paid";
-  else if (roundOrderMoney(input.paidAmount) > 0 && balanceAfter <= 0 && currentStatus === "awaiting_payment") {
-    nextStatus = "paid";
-  }
   return {
     toApply,
     nextTotal,
+    nextPaidAmount: paid,
     nextStoreCreditUsed,
-    nextStatus,
+    nextStatus: fullyCovered ? "paid" : input.currentStatus,
     nextPaymentMethod,
     fullyCovered,
+    remainingAfter: fullyCovered ? 0 : nextTotal,
   };
 }

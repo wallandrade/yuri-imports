@@ -66,6 +66,55 @@ test("abate total marca pago com saldo da loja", () => {
   assert.equal(next.fullyCovered, true);
 });
 
+test("abate da diferença mantém o total e quita com paidAmount mais crédito", () => {
+  const next = nextTotalsAfterStoreCreditApply({
+    remaining: 50,
+    availableBalance: 50,
+    currentTotal: 150,
+    currentStoreCreditUsed: 0,
+    currentPaymentMethod: "pix",
+    currentStatus: "awaiting_payment",
+    paidAmount: 100,
+  });
+  assert.equal(next.nextTotal, 150);
+  assert.equal(next.nextPaidAmount, 100);
+  assert.equal(next.nextStoreCreditUsed, 50);
+  assert.equal(next.fullyCovered, true);
+  assert.equal(next.remainingAfter, 0);
+  assert.equal(next.nextStatus, "paid");
+  assert.equal(100 + next.nextStoreCreditUsed >= next.nextTotal, true);
+});
+
+test("abate da diferença em concluído não rebaixa para pago", () => {
+  const next = nextTotalsAfterStoreCreditApply({
+    remaining: 50,
+    availableBalance: 50,
+    currentTotal: 150,
+    currentStoreCreditUsed: 0,
+    currentPaymentMethod: "pix",
+    currentStatus: "completed",
+    paidAmount: 100,
+  });
+  assert.equal(next.nextTotal, 150);
+  assert.equal(next.nextStatus, "completed");
+  assert.equal(next.fullyCovered, true);
+});
+
+test("awaiting_payment com crédito já na carteira mostra a diferença efetiva", () => {
+  assert.equal(remainingOrderPayable({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditFromEdit: 20,
+  }), 70);
+  assert.equal(remainingOrderPayable({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditUsed: 20,
+  }), 30);
+});
+
 test("pedido ja pago nao abre para abater", () => {
   assert.equal(isOrderOpenForStoreCredit("paid"), false);
   assert.equal(isOrderOpenForStoreCredit("pending"), true);

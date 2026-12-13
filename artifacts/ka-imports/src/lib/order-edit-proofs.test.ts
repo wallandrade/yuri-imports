@@ -36,6 +36,21 @@ test("pedido de 100 que vai a 150 sai da fila e a diferença reabre sem novo com
   }), false);
 });
 
+test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo", () => {
+  const due = openOrderEditBalance({ total: 150, paidAmount: 100, storeCreditFromEdit: 20 });
+  assert.equal(due, 70);
+  assert.equal(isOnSendCard({
+    id: "r",
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    storeCreditFromEdit: 20,
+    enviado: false,
+    reshipment: { id: "rs", status: "reenvio_pronto_para_envio" },
+  }), false);
+  assert.equal(openOrderEditBalance({ total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
+});
+
 test("remover produto mantém os dois comprovantes mesmo se a API devolver só um", () => {
   const merged = mergeOrderPaymentProofs(
     { proofUrl: PROOFS[1], proofUrls: PROOFS },
