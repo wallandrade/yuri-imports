@@ -414,6 +414,24 @@ export function manualChargeMayMarkPaid(isPrimary: boolean): boolean {
   return isPrimary === true;
 }
 
+/** Cobrança que já está paga, inclusive de antes do marcador, não propaga de novo. */
+export function differenceChargeMayPropagate(input: { status: string; alreadyApplied: boolean }): boolean {
+  if (String(input.status || "").trim().toLowerCase() === "paid") return false;
+  if (input.alreadyApplied) return false;
+  return true;
+}
+
+/** Aviso da lista de cobranças, só depois que a transação gravou. */
+export function chargeEventsToBroadcast(input: {
+  becamePaid: boolean;
+  becameCancelled: boolean;
+}): Array<"charge_paid" | "charge_status_updated"> {
+  const events: Array<"charge_paid" | "charge_status_updated"> = [];
+  if (input.becamePaid) events.push("charge_paid");
+  if (input.becameCancelled) events.push("charge_status_updated");
+  return events;
+}
+
 export function manualPaidAuditDetail(input: {
   confirmedDifference: number;
   who: string;

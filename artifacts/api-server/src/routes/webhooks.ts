@@ -199,6 +199,9 @@ async function handleCallback(body: GatewayCallback) {
           gatewayAmount: body.amount,
           incomingTransactionId: transactionId,
         });
+        if (applied.chargeBecamePaid) {
+          broadcastNotification({ type: "charge_paid", data: { id: row.id, transactionId, status: "paid" } });
+        }
         if (applied.applied && applied.orderId && applied.status) {
           broadcastNotification({
             type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
@@ -225,10 +228,13 @@ async function handleCallback(body: GatewayCallback) {
           queueReportanaOrderSync(applied.orderId);
         }
       } else if (row.status !== "paid" && cancelled) {
-        await db.update(customChargesTable).set({ status: "cancelled", updatedAt: new Date() }).where(and(
+        const cancelledCharge = await db.update(customChargesTable).set({ status: "cancelled", updatedAt: new Date() }).where(and(
           eq(customChargesTable.id, row.id),
           notInArray(customChargesTable.status, ["paid"]),
         ));
+        if (affectedRowsOf(cancelledCharge) > 0) {
+          broadcastNotification({ type: "charge_status_updated", data: { id: row.id, transactionId, status: "cancelled" } });
+        }
       }
       chargeUpdated = true;
     }
@@ -595,11 +601,13 @@ router.post("/webhook/pix/charge/:token/:chargeId", async (req, res) => {
           gatewayAmount,
           incomingTransactionId: incomingTx,
         });
+        if (applied.chargeBecamePaid) {
+          broadcastNotification({ type: "charge_paid", data: { id: chargeId, status: "paid" } });
+        }
         if (applied.duplicate || !applied.applied) {
-          res.json({ ok: true, duplicate: true });
+          res.json({ ok: true, duplicate: applied.duplicate });
           return;
         }
-        broadcastNotification({ type: "charge_paid", data: { id: chargeId, status: "paid" } });
         if (applied.orderId && applied.status) {
           broadcastNotification({
             type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",

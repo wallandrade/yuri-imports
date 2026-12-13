@@ -271,11 +271,13 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
           gatewayAmount: body.amount,
           incomingTransactionId: body.transactionId,
         });
+        if (applied.chargeBecamePaid) {
+          broadcastNotification({ type: "charge_paid", data: { id: chargeId } });
+        }
         if (applied.duplicate || !applied.applied) {
           res.json({ ok: true, duplicate: applied.duplicate });
           return;
         }
-        broadcastNotification({ type: "charge_paid", data: { id: chargeId } });
         if (applied.orderId && applied.status) {
           if (applied.status === "paid") {
             await consumePromoStockForPaidOrder(applied.orderId);
@@ -472,6 +474,7 @@ router.patch("/admin/custom-charges/:id/status", requireAdminAuth, async (req, r
     }
     if (status !== "paid") {
       await db.update(customChargesTable).set({ status, updatedAt: new Date() }).where(eq(customChargesTable.id, id));
+      broadcastNotification({ type: "charge_status_updated", data: { id, status } });
       res.json({ ok: true, status });
       return;
     }
@@ -481,8 +484,10 @@ router.patch("/admin/custom-charges/:id/status", requireAdminAuth, async (req, r
       res.status(404).json({ error: "NOT_FOUND", message: "Cobrança não encontrada." });
       return;
     }
+    if (applied.chargeBecamePaid) {
+      broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
+    }
     if (applied.applied) {
-      broadcastNotification({ type: "charge_paid", data: { id, status } });
       if (applied.orderId && applied.status) {
         broadcastNotification({
           type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
@@ -548,8 +553,10 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
       proofUrl: proofData,
       proofUrls: JSON.stringify(urls),
     });
-    if (applied.applied) {
+    if (applied.chargeBecamePaid) {
       broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
+    }
+    if (applied.applied) {
       if (applied.orderId && applied.status) {
         broadcastNotification({
           type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",

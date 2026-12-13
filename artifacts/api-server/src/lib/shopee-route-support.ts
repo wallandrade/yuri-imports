@@ -135,6 +135,15 @@ export async function executeShopeeRouteInbound(
   if (!current || !phonesMatch(current.clientPhone, telefone)) {
     return { ok: false, motivo: "nenhum_pedido" };
   }
+  const marked = await store.markEnviado(current.id);
+  if (marked.blocked) {
+    return {
+      ok: true,
+      ja_processado: false,
+      order: current,
+      mensagem_para_cliente: "Seu pedido está retido até a diferença ser paga. Quando o pagamento for confirmado, envie o ID da Shopee de novo.",
+    };
+  }
   const alreadySame = String(current.shopeeOrderId || "") === decision.shopeeOrderId;
   if (!alreadySame || current.shopeeRouteReviewReason) {
     await store.assignShopeeOrderId(current.id, decision.shopeeOrderId);
@@ -145,19 +154,6 @@ export async function executeShopeeRouteInbound(
       action: "shopee_route_id",
       payload: { shopeeOrderId: decision.shopeeOrderId, summary: `ID ${decision.shopeeOrderId}` },
     });
-  }
-  const marked = await store.markEnviado(current.id);
-  if (marked.blocked) {
-    const saved = (await store.reload(current.id)) || current;
-    return {
-      ok: true,
-      ja_processado: decision.jaProcessado || alreadySame,
-      order: saved,
-      mensagem_para_cliente: shopeeRouteCustomerReply({
-        pedido: orderLabel(saved),
-        shopeeOrderId: decision.shopeeOrderId,
-      }),
-    };
   }
   if (!marked.already) {
     await store.addEvent({

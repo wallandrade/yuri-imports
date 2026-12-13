@@ -16,7 +16,9 @@ import {
   pendingNetEditSettlement,
   walletRefundBlocksEdit,
   applySerializedEdits,
+  chargeEventsToBroadcast,
   chargeStatusLeavePaidBlocked,
+  differenceChargeMayPropagate,
   editRaisesCoveredPrice,
   manualChargeMayMarkPaid,
   planDifferenceChargeApply,
@@ -635,6 +637,14 @@ test("cobrança de diferença soma uma vez e o limitado não marca paga", () => 
   });
   assert.equal(repeatedCallback.applied, false);
   assert.equal(repeatedCallback.addedAmount, 0);
+  assert.equal(differenceChargeMayPropagate({ status: "paid", alreadyApplied: false }), false);
+  assert.equal(differenceChargeMayPropagate({ status: "awaiting_payment", alreadyApplied: false }), true);
+  assert.deepEqual(chargeEventsToBroadcast({ becamePaid: true, becameCancelled: false }), ["charge_paid"]);
+  assert.deepEqual(chargeEventsToBroadcast({ becamePaid: false, becameCancelled: true }), ["charge_status_updated"]);
+  assert.deepEqual(chargeEventsToBroadcast({ becamePaid: false, becameCancelled: false }), []);
+  const applySource = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "difference-charge-apply.ts"), "utf8");
+  assert.match(applySource, /ne\(customChargesTable\.status, "paid"\)/);
+  assert.match(applySource, /affectedRowsOf\(claimed\) !== 1/);
 });
 
 test("admin principal confirma diferença de 50 e a repetição não soma", () => {
@@ -826,6 +836,9 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(proofCharge, /propagated: false/);
   assert.match(proofCharge, /applyConfirmedDifferenceCharge/);
   assert.match(webhooks, /applyConfirmedDifferenceCharge/);
+  assert.match(webhooks, /charge_paid/);
+  assert.match(webhooks, /charge_status_updated/);
+  assert.ok(webhooks.indexOf("applyConfirmedDifferenceCharge") < webhooks.lastIndexOf("charge_paid"));
   const shopee = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "shopee-route.ts"), "utf8");
   assert.match(shopee, /openEditBalance/);
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("consumePromoStockForPaidOrder"));
