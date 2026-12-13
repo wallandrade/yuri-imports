@@ -20,7 +20,11 @@ export function remainingOrderPayable(input: {
 }): number {
   const status = String(input.status || "").trim().toLowerCase();
   if (CANCELLED_STATUSES.has(status)) return 0;
-  if (roundOrderMoney(input.paidAmount) > 0) return openEditBalance(input);
+  const hasCoverage = roundOrderMoney(input.paidAmount) > 0
+    || roundOrderMoney(input.storeCreditUsed) > 0
+    || roundOrderMoney(input.storeCreditFromEdit) > 0
+    || roundOrderMoney(input.storeCreditWithheldFromEdit) > 0;
+  if (hasCoverage) return openEditBalance(input);
   if (PAID_STATUSES.has(status)) return 0;
   if (!isOrderOpenForStoreCredit(status)) return 0;
   const total = roundOrderMoney(input.total);
@@ -65,7 +69,7 @@ export function nextTotalsAfterStoreCreditApply(input: {
   const affiliate = roundOrderMoney(input.affiliateCreditUsed);
   const currentMethod = String(input.currentPaymentMethod || "pix").trim() || "pix";
   const currentStatus = String(input.currentStatus || "").trim().toLowerCase();
-  const payingDifference = paid > 0;
+  const payingDifference = paid > 0 || roundOrderMoney(input.currentStoreCreditUsed) > 0;
 
   if (payingDifference) {
     const nextTotal = currentTotal;

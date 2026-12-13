@@ -60,15 +60,6 @@ function orderEditCreditParts(order: object | null | undefined): { wallet: numbe
   };
 }
 
-/** Valor coberto: PIX menos o que já saiu da carteira, mais o crédito já aplicado. Sem pago, usa o total. */
-function editPrepaidReference(order: { paidAmount?: number | null; total?: number | null; storeCreditUsed?: number | null }): number {
-  const paid = Number(order.paidAmount || 0);
-  if (!(paid > 0)) return Number(order.total || 0);
-  const { wallet, withheld } = orderEditCreditParts(order);
-  const applied = Math.max(0, Number(order.storeCreditUsed || 0));
-  return Math.max(0, paid - wallet - withheld + applied);
-}
-
 function daysSince(date: string | Date | undefined | null): number {
   if (!date) return 0;
   const d = typeof date === "string" ? new Date(date) : date;
@@ -1046,6 +1037,7 @@ import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
 import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs, previewOrderEditSettlement } from "@/lib/order-edit-proofs";
+import { remainingOrderPayable } from "../../../api-server/src/lib/order-store-credit-policy.ts";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 
@@ -1090,14 +1082,8 @@ function remainingOrderPayableForWallet(order: {
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
 } | null | undefined): number {
-  const status = normalizeOrderStatus(order?.status);
-  if (isCancelledOrderStatus(status)) return 0;
-  if (Number(order?.paidAmount || 0) > 0) return openOrderEditBalance(order || {});
-  if (status === "paid" || status === "completed") return 0;
-  const total = Number(order?.total || 0);
-  const paid = Number(order?.paidAmount || 0);
-  const remaining = Math.round((Math.max(0, total - paid) + Number.EPSILON) * 100) / 100;
-  return remaining > 0.01 ? remaining : 0;
+  if (!order) return 0;
+  return remainingOrderPayable(order);
 }
 
 function sameWalletCustomer(
@@ -4448,40 +4434,26 @@ export default function Admin() {
       } else {
         toast.success("Pedido editado com sucesso!");
       }
-      const paidAmount = (data.order.paidAmount ?? editOrderModal.paidAmount) ?? null;
       const isPixOrder = editOrderModal.paymentMethod === "pix" || editOrderModal.paymentMethod === "whatsapp_pix";
-
-      if (paidAmount != null && paidAmount > 0) {
-        const effectivePaid = editPrepaidReference({
-          ...editOrderModal,
-          ...data.order,
-          paidAmount,
-          total: editOrderModal.total ?? 0,
+      const settlement = previewOrderEditSettlement({
+        newTotal: total,
+        keepInStore: skipEditWalletCredit,
+        paidAmount: editOrderModal.paidAmount,
+        orderTotal: originalTotal,
+        status: editOrderModal.status,
+        storeCreditUsed: editOrderModal.storeCreditUsed,
+        storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
+        storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+      });
+      const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
+      const neverPaid = editOrderModal.status === "pending" && !hasProof && settlement.covered <= 0.01;
+      if (settlement.increase > 0.01 && isPixOrder) {
+        setDiffOrder({
+          order: nextOrderSnapshot,
+          diff: neverPaid ? total : settlement.increase,
+          isPaid: !neverPaid,
         });
-        const diff = total - effectivePaid;
-        if (diff > 0.01) {
-          setDiffOrder({ order: nextOrderSnapshot, diff, isPaid: true });
-          setDiffPixResult(null);
-        }
-      } else {
-        // No paidAmount recorded — determine if the order was ever paid
-        const diff = total - Number(originalTotal || 0);
-        // "Never paid" = still in initial pending state with no proof of payment at all.
-        // awaiting_payment means a previous diff PIX was generated but not yet confirmed —
-        // the original payment already happened, so we still only charge the difference.
-        const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
-        const neverPaid = editOrderModal.status === "pending" && !hasProof;
-        if (diff > 0.01 && isPixOrder) {
-          if (neverPaid) {
-            // Truly unpaid PIX order → generate PIX for the full new total
-            setDiffOrder({ order: nextOrderSnapshot, diff: total, isPaid: false });
-          } else {
-            // Order was at some point paid (or diff is pending) → PIX only for the difference
-            setDiffOrder({ order: nextOrderSnapshot, diff, isPaid: true });
-          }
-          setDiffPixResult(null);
-        }
-        // Unpaid card order: just save, no PIX needed
+        setDiffPixResult(null);
       }
       setEditOrderModal(null);
     } catch { toast.error("Erro ao salvar edição."); }
@@ -9247,6 +9219,7 @@ export default function Admin() {
                       keepInStore: skipEditWalletCredit,
                       paidAmount: editOrderModal.paidAmount,
                       orderTotal: editOrderModal.total,
+                      status: editOrderModal.status,
                       storeCreditUsed: editOrderModal.storeCreditUsed,
                       storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
                       storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
@@ -9283,7 +9256,7 @@ export default function Admin() {
                         )}
                         {Math.abs(diff) > 0.01 && (
                           <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : skipEditWalletCredit ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
-                            <span>{diff > 0 ? (hasPaidAmount ? "PIX de diferença" : "Acréscimo") : (skipEditWalletCredit ? "Não vai para a carteira" : "Vai para a carteira")}</span>
+                            <span>{diff > 0 ? (settlement.covered > 0.01 ? "PIX de diferença" : "Acréscimo") : (skipEditWalletCredit ? "Não vai para a carteira" : "Vai para a carteira")}</span>
                             <span>{diff > 0 ? "+" : ""}{formatCurrency(diff)}</span>
                           </div>
                         )}

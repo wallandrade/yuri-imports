@@ -19,22 +19,32 @@ export type OrderCoverInput = {
   storeCreditUsed?: number | string | null;
   storeCreditFromEdit?: number | string | null;
   storeCreditWithheldFromEdit?: number | string | null;
+  status?: string | null;
+  total?: number | string | null;
+  /** Na edição, o total de antes. Pedido pago antigo sem paidAmount fica quitado nesse valor. */
+  legacyCoveredTotal?: number | string | null;
 };
 
+function isLegacySettledStatus(status: string | null | undefined): boolean {
+  const value = String(status || "").trim().toLowerCase();
+  return value === "paid" || value === "completed";
+}
+
 /**
- * Um só valor coberto: o que já entrou (PIX/comprovante), menos o que já saiu para a
- * carteira ou ficou retido, mais o crédito da carteira já aplicado na diferença.
+ * Um só valor coberto: PIX real − o que já saiu + crédito já aplicado.
+ * paidAmount vazio não vira o total, salvo pedido pago antigo sem crédito nenhum.
  */
 export function coveredOrderAmount(input: OrderCoverInput): number {
   const paid = roundOrderMoney(input.paidAmount);
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
-  if (paid <= 0 && applied <= 0) return 0;
-  const prepaid = effectivePrepaidAmount(
-    input.paidAmount,
-    input.storeCreditFromEdit,
-    input.storeCreditWithheldFromEdit,
-  );
-  return roundOrderMoney(Math.max(0, prepaid + applied));
+  const returned = Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
+    + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit));
+  if (paid <= 0 && applied <= 0 && returned <= 0) {
+    if (!isLegacySettledStatus(input.status)) return 0;
+    const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : input.total;
+    return roundOrderMoney(base);
+  }
+  return roundOrderMoney(Math.max(0, paid - returned + applied));
 }
 
 export type OrderEditCoverage = {
@@ -132,7 +142,11 @@ export function nextStatusAfterOrderEdit(input: {
     return input.currentStatus;
   }
 
-  const covered = coveredOrderAmount(input);
+  const covered = coveredOrderAmount({
+    ...input,
+    status: input.currentStatus,
+    legacyCoveredTotal: input.previousTotal,
+  });
   if (covered > 0) {
     if (roundOrderMoney(input.newTotal) > covered + 0.01) {
       // Concluído não volta para a fila. Pago fica segurado até a diferença.
@@ -151,31 +165,20 @@ export function nextStatusAfterOrderEdit(input: {
   return input.currentStatus;
 }
 
-/** Quanto ainda falta depois da edição. Sem valor pago, não há diferença de comprovante. */
-export function openEditBalance(input: {
-  total?: number | string | null;
-  paidAmount?: number | string | null;
-  storeCreditFromEdit?: number | string | null;
-  storeCreditWithheldFromEdit?: number | string | null;
-  /** Crédito da carteira usado para pagar a diferença. Não reduz o total. */
-  storeCreditUsed?: number | string | null;
-}): number {
-  if (roundOrderMoney(input.paidAmount) <= 0) return 0;
-  const due = roundOrderMoney(roundOrderMoney(input.total) - coveredOrderAmount(input));
+/** Quanto ainda falta depois da edição. Sem cobertura, não há diferença. */
+export function openEditBalance(input: OrderCoverInput): number {
+  const covered = coveredOrderAmount(input);
+  if (covered <= 0) return 0;
+  const due = roundOrderMoney(roundOrderMoney(input.total) - covered);
   return due > 0.01 ? due : 0;
 }
 
-/** Receita já recebida. A diferença em aberto não entra. Sem paidAmount, vale o total. */
-export function recognizedOrderReceipt(input: {
-  total?: number | string | null;
-  paidAmount?: number | string | null;
-  storeCreditFromEdit?: number | string | null;
-  storeCreditWithheldFromEdit?: number | string | null;
-  storeCreditUsed?: number | string | null;
-}): number {
+/** Receita já recebida. A diferença em aberto não entra. Sem cobertura, vale o total. */
+export function recognizedOrderReceipt(input: OrderCoverInput): number {
   const total = roundOrderMoney(input.total);
-  if (roundOrderMoney(input.paidAmount) <= 0) return total;
-  return roundOrderMoney(Math.min(total, Math.max(0, coveredOrderAmount(input))));
+  const covered = coveredOrderAmount(input);
+  if (covered <= 0) return total;
+  return roundOrderMoney(Math.min(total, Math.max(0, covered)));
 }
 
 export const OPEN_BALANCE_HOLD_MESSAGE = "Este pedido tem diferença em aberto. Quite a diferença antes de enviar ou emitir etiqueta.";

@@ -161,6 +161,29 @@ test("dois abates parciais quitam 50 e o terceiro não debita", () => {
   }), 0);
 });
 
+test("abate da diferença de crédito cobra no máximo 50 e não reduz o total", () => {
+  const due = remainingOrderPayable({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  });
+  assert.equal(due, 50);
+  const applied = nextTotalsAfterStoreCreditApply({
+    remaining: due,
+    availableBalance: 200,
+    currentTotal: 150,
+    currentStoreCreditUsed: 100,
+    currentStatus: "awaiting_payment",
+    paidAmount: null,
+  });
+  assert.equal(applied.toApply, 50);
+  assert.equal(applied.nextTotal, 150);
+  assert.equal(applied.nextStoreCreditUsed, 150);
+  assert.equal(applied.fullyCovered, true);
+  assert.equal(applied.remainingAfter, 0);
+});
+
 test("pedido ja pago nao abre para abater", () => {
   assert.equal(isOrderOpenForStoreCredit("paid"), false);
   assert.equal(isOrderOpenForStoreCredit("pending"), true);

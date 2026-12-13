@@ -51,6 +51,46 @@ test("awaiting_payment com crédito parcial e reenvio aberto usam o mesmo saldo"
   assert.equal(openOrderEditBalance({ total: 150, paidAmount: 100, storeCreditUsed: 50 }), 0);
 });
 
+test("prévia do crédito mede pelo valor coberto, não pelo total antigo", () => {
+  assert.equal(openOrderEditBalance({
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  }), 50);
+  const raised = previewOrderEditSettlement({
+    newTotal: 90,
+    orderTotal: 80,
+    paidAmount: null,
+    storeCreditUsed: 100,
+    status: "paid",
+    keepInStore: false,
+  });
+  assert.equal(raised.covered, 100);
+  assert.equal(raised.increase, 0);
+  assert.equal(raised.toWallet, 10);
+  const gap = previewOrderEditSettlement({
+    newTotal: 150,
+    orderTotal: 100,
+    paidAmount: null,
+    storeCreditUsed: 100,
+    status: "paid",
+    keepInStore: false,
+  });
+  assert.equal(gap.increase, 50);
+  assert.equal(gap.toWallet, 0);
+  const legacy = previewOrderEditSettlement({
+    newTotal: 200,
+    orderTotal: 200,
+    paidAmount: null,
+    status: "paid",
+    keepInStore: false,
+  });
+  assert.equal(legacy.covered, 200);
+  assert.equal(legacy.increase, 0);
+  assert.equal(legacy.toWallet, 0);
+});
+
 test("a caixa marcada segura o crédito já aplicado e a prévia não manda nada à carteira", () => {
   const open = previewOrderEditSettlement({
     newTotal: 120,

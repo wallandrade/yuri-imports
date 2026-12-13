@@ -116,6 +116,60 @@ test("pedido pago sem paidAmount grava o total atual como pago", () => {
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: null, isPaidStatus: false }), false);
 });
 
+test("pedido de 100 só com crédito editado para 150 fica em aberto e o financeiro conta 100", () => {
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 100,
+    newTotal: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+    proofUrls: TWO_PROOFS,
+  });
+  assert.equal(plan.status, "awaiting_payment");
+  assert.deepEqual(plan.proofUrls, TWO_PROOFS);
+  assert.equal(openEditBalance({
+    status: plan.status,
+    total: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  }), 50);
+  assert.equal(recognizedOrderReceipt({
+    status: plan.status,
+    total: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  }), 100);
+  assert.equal(isOpenShippingListOrder({
+    status: plan.status,
+    enviado: false,
+    total: 150,
+    paidAmount: null,
+    storeCreditUsed: 100,
+    reshipmentStatus: "reenvio_pronto_para_envio",
+  }), false);
+});
+
+test("pedido pago antigo sem paidAmount continua quitado", () => {
+  assert.equal(shouldFillMissingPaidAmount({ paidAmount: null, isPaidStatus: true }), true);
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 200,
+    newTotal: 200,
+    paidAmount: null,
+  });
+  assert.equal(plan.status, "paid");
+  assert.equal(openEditBalance({ status: "paid", total: 200, paidAmount: null }), 0);
+  assert.equal(recognizedOrderReceipt({ status: "paid", total: 200, paidAmount: null }), 200);
+  assert.equal(isOpenShippingListOrder({
+    status: "paid",
+    enviado: false,
+    total: 200,
+    paidAmount: null,
+  }), true);
+});
+
 test("pedido de 100 quitado só com crédito não vira paidAmount nem devolve saldo", () => {
   assert.equal(shouldFillMissingPaidAmount({
     paidAmount: null,

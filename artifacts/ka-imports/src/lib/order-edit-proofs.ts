@@ -1,3 +1,5 @@
+import { coveredOrderAmount, openEditBalance } from "../../../api-server/src/lib/order-edit-surplus-policy.ts";
+
 export type OrderProofSnapshot = {
   proofUrl?: string | null;
   proofUrls?: string[] | null;
@@ -48,40 +50,42 @@ export function previewOrderEditSettlement(input: {
   keepInStore: boolean;
   paidAmount?: number | null;
   orderTotal?: number | null;
+  status?: string | null;
   storeCreditUsed?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
 }): { covered: number; toWallet: number; keptInStore: number; increase: number } {
-  const paid = Number(input.paidAmount || 0);
-  const applied = Math.max(0, Number(input.storeCreditUsed || 0));
-  const settled = Math.max(0, Number(input.storeCreditFromEdit || 0))
-    + Math.max(0, Number(input.storeCreditWithheldFromEdit || 0));
-  const covered = roundEditMoney(Math.max(0, (paid > 0 ? paid - settled : 0) + applied));
+  const covered = coveredOrderAmount({
+    paidAmount: input.paidAmount,
+    storeCreditUsed: input.storeCreditUsed,
+    storeCreditFromEdit: input.storeCreditFromEdit,
+    storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
+    status: input.status,
+    total: input.orderTotal,
+    legacyCoveredTotal: input.orderTotal,
+  });
+  const newTotal = Number(input.newTotal || 0);
   const orderTotal = Number(input.orderTotal || 0);
-  const surplus = roundEditMoney(Math.max(0, covered - Number(input.newTotal || 0)));
-  const increase = paid > 0
-    ? roundEditMoney(Math.max(0, Number(input.newTotal || 0) - covered))
-    : roundEditMoney(Math.max(0, Number(input.newTotal || 0) - orderTotal));
+  const surplus = covered > 0.01
+    ? roundEditMoney(Math.max(0, covered - newTotal))
+    : 0;
+  const increase = covered > 0.01
+    ? roundEditMoney(Math.max(0, newTotal - covered))
+    : roundEditMoney(Math.max(0, newTotal - orderTotal));
   if (input.keepInStore) {
     return { covered, toWallet: 0, keptInStore: surplus, increase };
   }
   return { covered, toWallet: surplus, keptInStore: 0, increase };
 }
 
-/** Diferença ainda não paga. Sem valor pago, não segura o pedido. */
+/** Diferença ainda não paga. Usa o mesmo valor coberto da API. */
 export function openOrderEditBalance(input: {
   total?: number | null;
   paidAmount?: number | null;
+  status?: string | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
 }): number {
-  const paid = Number(input.paidAmount || 0);
-  if (!(paid > 0)) return 0;
-  const settled = Math.max(0, Number(input.storeCreditFromEdit || 0))
-    + Math.max(0, Number(input.storeCreditWithheldFromEdit || 0));
-  const prepaid = Math.max(0, paid - settled);
-  const covered = prepaid + Math.max(0, Number(input.storeCreditUsed || 0));
-  const due = Math.round((Number(input.total || 0) - covered + Number.EPSILON) * 100) / 100;
-  return due > 0.01 ? due : 0;
+  return openEditBalance(input);
 }
