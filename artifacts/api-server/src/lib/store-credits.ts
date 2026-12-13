@@ -22,13 +22,37 @@ function roundMoney(value: number): number {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
+function affectedRowsOf(result: unknown): number {
+  const header = Array.isArray(result) ? result[0] : result;
+  const rows = header && typeof header === "object" && "affectedRows" in header
+    ? Number((header as { affectedRows?: unknown }).affectedRows)
+    : 0;
+  return Number.isFinite(rows) ? rows : 0;
+}
+
+function firstSqlRow(result: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(result)) return undefined;
+  const head = result[0];
+  if (Array.isArray(head)) {
+    const row = head[0];
+    return row && typeof row === "object" ? row as Record<string, unknown> : undefined;
+  }
+  if (head && typeof head === "object" && !("affectedRows" in head)) {
+    return head as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+/** Saldo. Com tx, a própria leitura já trava a linha. */
 export async function getStoreCreditBalance(userId: string, tx?: StoreCreditTx): Promise<number> {
   if (!userId) return 0;
-  const reader = tx ?? db;
   if (tx) {
-    await tx.execute(sql`SELECT user_id FROM customer_store_credits WHERE user_id = ${userId} FOR UPDATE`);
+    const result = await tx.execute(sql`SELECT balance FROM customer_store_credits WHERE user_id = ${userId} FOR UPDATE`);
+    const n = Number(firstSqlRow(result)?.balance || 0);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return roundMoney(n);
   }
-  const rows = await reader
+  const rows = await db
     .select({ balance: customerStoreCreditsTable.balance })
     .from(customerStoreCreditsTable)
     .where(eq(customerStoreCreditsTable.userId, userId))
@@ -36,6 +60,18 @@ export async function getStoreCreditBalance(userId: string, tx?: StoreCreditTx):
   const n = Number(rows[0]?.balance || 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return roundMoney(n);
+}
+
+/**
+ * Soma no saldo atual. Débito só passa se o saldo cobre o valor.
+ * Não grava um número calculado fora do banco.
+ */
+export function walletDeltaApplied(current: number, delta: number): { balance: number; applied: number } | null {
+  const change = roundMoney(delta);
+  const now = roundMoney(current);
+  if (change === 0) return { balance: now, applied: 0 };
+  if (change < 0 && now + 0.001 < roundMoney(-change)) return null;
+  return { balance: roundMoney(now + change), applied: change };
 }
 
 /** Trava o pedido antes da carteira. As duas rotas usam esta ordem. */
@@ -125,100 +161,75 @@ async function applyStoreCreditOn(
         .where(sql`${customerStoreCreditLedgerTable.type} = ${input.type} AND ${customerStoreCreditLedgerTable.orderId} = ${input.orderId}`)
         .limit(1);
       if (existing[0] && !input.accumulate) {
-        const bal = await tx
-          .select({ balance: customerStoreCreditsTable.balance })
-          .from(customerStoreCreditsTable)
-          .where(eq(customerStoreCreditsTable.userId, userId))
-          .limit(1);
         return {
           applied: Number(existing[0].amount || 0),
-          balance: Number(bal[0]?.balance || 0),
+          balance: await getStoreCreditBalance(userId, tx),
           duplicate: true,
         };
       }
       if (existing[0] && input.accumulate) {
-        await tx.execute(sql`SELECT user_id FROM customer_store_credits WHERE user_id = ${userId} FOR UPDATE`);
-        const currentRows = await tx
-          .select({ balance: customerStoreCreditsTable.balance })
-          .from(customerStoreCreditsTable)
-          .where(eq(customerStoreCreditsTable.userId, userId))
-          .limit(1);
-        const current = roundMoney(Number(currentRows[0]?.balance || 0));
-        let next = roundMoney(current + amount);
-        let applied = amount;
-        if (amount < 0 && next < 0) {
-          applied = roundMoney(-current);
-          next = 0;
-        }
-        if (applied === 0) {
-          return { applied: 0, balance: current, duplicate: false };
-        }
-        if (currentRows[0]) {
-          await tx
-            .update(customerStoreCreditsTable)
-            .set({ balance: next.toFixed(2), updatedAt: new Date() })
-            .where(eq(customerStoreCreditsTable.userId, userId));
-        } else {
-          await tx.insert(customerStoreCreditsTable).values({
-            userId,
-            balance: next.toFixed(2),
-            updatedAt: new Date(),
-          });
-        }
-        const ledgerTotal = roundMoney(Number(existing[0].amount || 0) + applied);
-        await tx
-          .update(customerStoreCreditLedgerTable)
-          .set({
-            amount: ledgerTotal.toFixed(2),
-            note: input.note || null,
-          })
-          .where(eq(customerStoreCreditLedgerTable.id, existing[0].id));
-        return { applied, balance: next, duplicate: false };
+        const moved = await incrementWalletBalance(tx, userId, amount);
+        if (moved.applied === 0) return { applied: 0, balance: moved.balance, duplicate: false };
+        await tx.execute(sql`
+          UPDATE customer_store_credit_ledger
+          SET amount = amount + ${moved.applied.toFixed(2)}, note = ${input.note || null}
+          WHERE id = ${existing[0].id}
+        `);
+        return { applied: moved.applied, balance: moved.balance, duplicate: false };
       }
     }
 
-    await tx.execute(sql`SELECT user_id FROM customer_store_credits WHERE user_id = ${userId} FOR UPDATE`);
-    const currentRows = await tx
-      .select({ balance: customerStoreCreditsTable.balance })
-      .from(customerStoreCreditsTable)
-      .where(eq(customerStoreCreditsTable.userId, userId))
-      .limit(1);
-
-    const current = roundMoney(Number(currentRows[0]?.balance || 0));
-    let next = roundMoney(current + amount);
-    let applied = amount;
-    if (amount < 0 && next < 0) {
-      applied = roundMoney(-current);
-      next = 0;
-    }
-    if (applied === 0) {
-      return { applied: 0, balance: current, duplicate: false };
-    }
-
-    if (currentRows[0]) {
-      await tx
-        .update(customerStoreCreditsTable)
-        .set({ balance: next.toFixed(2), updatedAt: new Date() })
-        .where(eq(customerStoreCreditsTable.userId, userId));
-    } else {
-      await tx.insert(customerStoreCreditsTable).values({
-        userId,
-        balance: next.toFixed(2),
-        updatedAt: new Date(),
-      });
-    }
+    const moved = await incrementWalletBalance(tx, userId, amount);
+    if (moved.applied === 0) return { applied: 0, balance: moved.balance, duplicate: false };
 
     const ledgerId = String(input.id || "").trim();
     await tx.insert(customerStoreCreditLedgerTable).values({
       id: ledgerId && ledgerId.length <= 255 ? ledgerId : randomId(),
       userId,
-      amount: applied.toFixed(2),
+      amount: moved.applied.toFixed(2),
       type: input.type,
       orderId: input.orderId || null,
       note: input.note || null,
     });
 
-    return { applied, balance: next, duplicate: false };
+    return { applied: moved.applied, balance: moved.balance, duplicate: false };
+}
+
+async function incrementWalletBalance(
+  tx: StoreCreditTx,
+  userId: string,
+  delta: number,
+): Promise<{ applied: number; balance: number }> {
+  const change = roundMoney(delta);
+  const guard = change < 0 ? sql`AND balance >= ${roundMoney(-change).toFixed(2)}` : sql``;
+  const updated = await tx.execute(sql`
+    UPDATE customer_store_credits
+    SET balance = balance + ${change.toFixed(2)}, updated_at = NOW()
+    WHERE user_id = ${userId} ${guard}
+  `);
+  if (affectedRowsOf(updated) === 1) {
+    return { applied: change, balance: await getStoreCreditBalance(userId, tx) };
+  }
+  if (change > 0) {
+    try {
+      await tx.insert(customerStoreCreditsTable).values({
+        userId,
+        balance: change.toFixed(2),
+        updatedAt: new Date(),
+      });
+      return { applied: change, balance: change };
+    } catch {
+      const retry = await tx.execute(sql`
+        UPDATE customer_store_credits
+        SET balance = balance + ${change.toFixed(2)}, updated_at = NOW()
+        WHERE user_id = ${userId}
+      `);
+      if (affectedRowsOf(retry) === 1) {
+        return { applied: change, balance: await getStoreCreditBalance(userId, tx) };
+      }
+    }
+  }
+  return { applied: 0, balance: await getStoreCreditBalance(userId, tx) };
 }
 
 export async function applyStoreCreditToOrder(input: {
@@ -230,7 +241,7 @@ export async function applyStoreCreditToOrder(input: {
 }): Promise<number> {
   if (!input.userId || !input.orderId) return 0;
   if (!Number.isFinite(input.requestedAmount) || input.requestedAmount <= 0) return 0;
-  const available = await getStoreCreditBalance(input.userId);
+  const available = await getStoreCreditBalance(input.userId, input.tx);
   const toApply = roundMoney(Math.min(available, input.requestedAmount));
   if (toApply <= 0) return 0;
   const result = await applyStoreCredit({

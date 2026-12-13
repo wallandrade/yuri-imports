@@ -116,7 +116,7 @@ import {
 import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-logic";
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
-import { creditOrderEditSurplus } from "../lib/order-edit-surplus";
+import { creditOrderEditSurplus, resolveCustomerUserIdForOrder } from "../lib/order-edit-surplus";
 import { lockOrderForWallet, type StoreCreditTx } from "../lib/store-credits";
 import {
   extraQuantityForItem,
@@ -2883,6 +2883,23 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       updates.paidAmount = String(recordedPaidAmount);
     }
 
+    const creditEmail = nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail;
+    const creditDocument = nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument;
+    const creditUserId = surplusPlan.walletCredit > 0.01 && skipWalletCredit !== true
+      ? await resolveCustomerUserIdForOrder({
+        userId: current[0].userId,
+        clientEmail: creditEmail,
+        clientDocument: creditDocument,
+      })
+      : String(current[0].userId || "").trim() || null;
+    if (surplusPlan.walletCredit > 0.01 && skipWalletCredit !== true && !creditUserId) {
+      res.status(409).json({
+        error: "WALLET_CREDIT_FAILED",
+        message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
+      });
+      return;
+    }
+
     let walletCredit: Awaited<ReturnType<typeof creditOrderEditSurplus>> = {
       credited: 0,
       skipped: null,
@@ -2899,9 +2916,9 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         },
         creditSurplus: (tx) => creditOrderEditSurplus({
           id,
-          userId: current[0].userId,
-          clientEmail: nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail,
-          clientDocument: nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument,
+          userId: creditUserId,
+          clientEmail: creditEmail,
+          clientDocument: creditDocument,
           total,
           paidAmount: recordedPaidAmount,
           storeCreditFromEdit,

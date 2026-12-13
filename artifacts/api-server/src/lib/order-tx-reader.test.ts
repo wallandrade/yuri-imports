@@ -7,16 +7,7 @@ import { fileURLToPath } from "node:url";
 function balanceTx() {
   return {
     async execute() {
-      return [];
-    },
-    select() {
-      return {
-        from: () => ({
-          where: () => ({
-            limit: async () => [{ balance: "12.50" }],
-          }),
-        }),
-      };
+      return [[{ balance: "12.50" }], []];
     },
   };
 }
@@ -34,6 +25,20 @@ function accountTx() {
     },
   };
 }
+
+test("dois créditos concorrentes ficam os dois no saldo", async () => {
+  process.env.DATABASE_URL ||= "mysql://root:root@127.0.0.1:1/none";
+  const credits = await import("./store-credits");
+  let balance = 0;
+  balance = credits.walletDeltaApplied(balance, 15)!.balance;
+  const both = credits.walletDeltaApplied(balance, 20);
+  assert.equal(both?.balance, 35);
+  assert.equal(both?.applied, 20);
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const source = readFileSync(path.join(here, "store-credits.ts"), "utf8");
+  assert.match(source, /balance = balance \+/);
+  assert.equal(source.includes("balance: next.toFixed"), false);
+});
 
 test("saldo e conta dentro da transação usam o tx", async () => {
   process.env.DATABASE_URL ||= "mysql://root:root@127.0.0.1:1/none";

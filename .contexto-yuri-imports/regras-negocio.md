@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-13 | Saldo da carteira soma no banco | Crédito e débito usam balance = balance + valor. Débito só passa se o saldo cobre. A busca da conta fica fora da transação | O extrato do mesmo pedido continua único |
 | 2026-12-13 | Leitura da carteira usa a transação | Saldo e conta do cliente, dentro do abate e da edição, leem pelo tx. O pedido é travado antes da carteira | Fora da transação a leitura continua na conexão geral |
 | 2026-12-13 | Crédito e pedido na mesma transação | Edição e abate gravam a carteira junto com o pedido. Falha desfaz os dois. PIX confirmado não mexe na carteira | O lançamento da sobra continua acumulando só quando a edição salva |
 | 2026-12-13 | Cobertura compara com o preço dos itens | PIX confirmado grava o valor do PIX. Coberto = PIX + crédito − devolvido, contra subtotal + frete + seguro − desconto. Falha na carteira desfaz a edição | PIX antigo sem valor gravado continua quitado |
