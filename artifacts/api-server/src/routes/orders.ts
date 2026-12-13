@@ -2728,7 +2728,11 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     const total = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - computedDiscountAmount);
 
     let recordedPaidAmount = paidAmount;
-    if (shouldFillMissingPaidAmount({ paidAmount: recordedPaidAmount, isPaidStatus: isPaid })) {
+    if (shouldFillMissingPaidAmount({
+      paidAmount: recordedPaidAmount,
+      isPaidStatus: isPaid,
+      storeCreditUsed: current[0].storeCreditUsed != null ? Number(current[0].storeCreditUsed) : null,
+    })) {
       recordedPaidAmount = currentTotal;
     }
 

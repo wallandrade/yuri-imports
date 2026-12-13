@@ -1045,7 +1045,7 @@ import { AdminOrdersChargesSearchShell } from "@/components/AdminOrdersChargesSe
 import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
-import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs } from "@/lib/order-edit-proofs";
+import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs, previewOrderEditSettlement } from "@/lib/order-edit-proofs";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 
@@ -9242,8 +9242,22 @@ export default function Admin() {
                     const total = Math.max(0, subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount - (editDiscount || 0));
                     const hasPaidAmount = (editOrderModal.paidAmount ?? 0) > 0;
                     const { wallet: alreadyInWallet, withheld: alreadyWithheld } = orderEditCreditParts(editOrderModal);
-                    const refValue = editPrepaidReference(editOrderModal);
-                    const diff = total - refValue;
+                    const settlement = previewOrderEditSettlement({
+                      newTotal: total,
+                      keepInStore: skipEditWalletCredit,
+                      paidAmount: editOrderModal.paidAmount,
+                      orderTotal: editOrderModal.total,
+                      storeCreditUsed: editOrderModal.storeCreditUsed,
+                      storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
+                      storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+                    });
+                    const diff = settlement.increase > 0.01
+                      ? settlement.increase
+                      : settlement.toWallet > 0.01
+                        ? -settlement.toWallet
+                        : settlement.keptInStore > 0.01
+                          ? -settlement.keptInStore
+                          : 0;
                     return (
                       <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
                         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>

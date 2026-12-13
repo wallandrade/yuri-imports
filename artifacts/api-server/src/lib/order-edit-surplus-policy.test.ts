@@ -11,6 +11,7 @@ import {
   nextStatusAfterOrderEdit,
   openEditBalance,
   orderEditCoverageAdjustment,
+  planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   recognizedOrderReceipt,
   shouldFillMissingPaidAmount,
@@ -113,6 +114,67 @@ test("pedido pago sem paidAmount grava o total atual como pago", () => {
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: null, isPaidStatus: true }), true);
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: 440, isPaidStatus: true }), false);
   assert.equal(shouldFillMissingPaidAmount({ paidAmount: null, isPaidStatus: false }), false);
+});
+
+test("pedido de 100 quitado só com crédito não vira paidAmount nem devolve saldo", () => {
+  assert.equal(shouldFillMissingPaidAmount({
+    paidAmount: null,
+    isPaidStatus: true,
+    storeCreditUsed: 100,
+  }), false);
+  const plan = planSellerOrderItemEdit({
+    actor: { role: "admin", isPrimary: false },
+    currentStatus: "paid",
+    previousTotal: 100,
+    newTotal: 100,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  });
+  assert.equal(plan.status, "paid");
+  const same = planOrderEditSurplusDisposition({
+    newTotal: 100,
+    paidAmount: null,
+    storeCreditUsed: 100,
+  });
+  assert.equal(same.covered, 100);
+  assert.equal(same.walletCredit, 0);
+  assert.equal(same.nextStoreCreditUsed, 100);
+});
+
+test("pedido misto de PIX e crédito não cria saldo e a caixa segura a redução", () => {
+  const same = planOrderEditSurplusDisposition({
+    newTotal: 100,
+    paidAmount: 70,
+    storeCreditUsed: 30,
+  });
+  assert.equal(same.covered, 100);
+  assert.equal(same.walletCredit, 0);
+  const open = planOrderEditSurplusDisposition({
+    newTotal: 80,
+    paidAmount: 70,
+    storeCreditUsed: 30,
+  });
+  assert.equal(open.walletCredit, 20);
+  assert.equal(open.nextStoreCreditUsed, 10);
+  assert.equal(open.fromEditIncrease, 0);
+  const kept = planOrderEditSurplusDisposition({
+    newTotal: 80,
+    paidAmount: 70,
+    storeCreditUsed: 30,
+    skipWallet: true,
+  });
+  assert.equal(kept.walletCredit, 0);
+  assert.equal(kept.nextStoreCreditUsed, 10);
+  assert.equal(kept.withheldIncrease, 0);
+  const keptPix = planOrderEditSurplusDisposition({
+    newTotal: 50,
+    paidAmount: 70,
+    storeCreditUsed: 30,
+    skipWallet: true,
+  });
+  assert.equal(keptPix.walletCredit, 0);
+  assert.equal(keptPix.nextStoreCreditUsed, 0);
+  assert.equal(keptPix.withheldIncrease, 20);
 });
 
 const TWO_PROOFS = [

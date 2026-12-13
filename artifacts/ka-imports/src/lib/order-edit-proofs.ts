@@ -35,6 +35,39 @@ export function orderEditRequiresResubmittedProofs(input: {
   return input.previousProofCount > 0 && input.nextProofCount < input.previousProofCount;
 }
 
+function roundEditMoney(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Prévia da edição. A redução só aparece quando o valor coberto (PIX real + crédito
+ * aplicado) passa do novo total. Com a caixa marcada, nada volta para a carteira.
+ */
+export function previewOrderEditSettlement(input: {
+  newTotal: number;
+  keepInStore: boolean;
+  paidAmount?: number | null;
+  orderTotal?: number | null;
+  storeCreditUsed?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
+}): { covered: number; toWallet: number; keptInStore: number; increase: number } {
+  const paid = Number(input.paidAmount || 0);
+  const applied = Math.max(0, Number(input.storeCreditUsed || 0));
+  const settled = Math.max(0, Number(input.storeCreditFromEdit || 0))
+    + Math.max(0, Number(input.storeCreditWithheldFromEdit || 0));
+  const covered = roundEditMoney(Math.max(0, (paid > 0 ? paid - settled : 0) + applied));
+  const orderTotal = Number(input.orderTotal || 0);
+  const surplus = roundEditMoney(Math.max(0, covered - Number(input.newTotal || 0)));
+  const increase = paid > 0
+    ? roundEditMoney(Math.max(0, Number(input.newTotal || 0) - covered))
+    : roundEditMoney(Math.max(0, Number(input.newTotal || 0) - orderTotal));
+  if (input.keepInStore) {
+    return { covered, toWallet: 0, keptInStore: surplus, increase };
+  }
+  return { covered, toWallet: surplus, keptInStore: 0, increase };
+}
+
 /** Diferença ainda não paga. Sem valor pago, não segura o pedido. */
 export function openOrderEditBalance(input: {
   total?: number | null;

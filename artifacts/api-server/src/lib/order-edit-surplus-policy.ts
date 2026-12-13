@@ -79,6 +79,44 @@ export function computeOrderEditSurplus(input: OrderCoverInput & { newTotal: num
   return surplus > 0.01 ? surplus : 0;
 }
 
+export type OrderEditSurplusDisposition = {
+  covered: number;
+  /** O que entra na carteira. Com a caixa marcada, fica zero. */
+  walletCredit: number;
+  nextStoreCreditUsed: number;
+  /** Sobra do PIX que fica na loja. */
+  withheldIncrease: number;
+  /** Sobra do PIX que foi para a carteira. */
+  fromEditIncrease: number;
+};
+
+/**
+ * A caixa "não enviar saldo" retém o crédito já aplicado e a sobra do PIX.
+ * Sem a caixa, os dois vão para a carteira. Nenhum dos dois nasce de paidAmount vazio.
+ */
+export function planOrderEditSurplusDisposition(input: OrderCoverInput & {
+  newTotal: number;
+  skipWallet?: boolean;
+}): OrderEditSurplusDisposition {
+  const adjustment = orderEditCoverageAdjustment(input);
+  if (input.skipWallet) {
+    return {
+      covered: adjustment.covered,
+      walletCredit: 0,
+      nextStoreCreditUsed: adjustment.nextStoreCreditUsed,
+      withheldIncrease: adjustment.paidSurplus,
+      fromEditIncrease: 0,
+    };
+  }
+  return {
+    covered: adjustment.covered,
+    walletCredit: roundOrderMoney(adjustment.creditReturned + adjustment.paidSurplus),
+    nextStoreCreditUsed: adjustment.nextStoreCreditUsed,
+    withheldIncrease: 0,
+    fromEditIncrease: adjustment.paidSurplus,
+  };
+}
+
 export function nextStatusAfterOrderEdit(input: {
   currentStatus: string;
   newTotal: number;
@@ -145,7 +183,9 @@ export const OPEN_BALANCE_HOLD_MESSAGE = "Este pedido tem diferença em aberto. 
 export function shouldFillMissingPaidAmount(input: {
   paidAmount: number | null | undefined;
   isPaidStatus: boolean;
+  storeCreditUsed?: number | null;
 }): boolean {
+  if (roundOrderMoney(input.storeCreditUsed) > 0) return false;
   return roundOrderMoney(input.paidAmount) <= 0 && input.isPaidStatus;
 }
 
@@ -227,7 +267,11 @@ export function planSellerOrderItemEdit(input: {
   }
 
   const isPaidStatus = isConfirmedPaidOrderStatus(status);
-  const paidAmount = shouldFillMissingPaidAmount({ paidAmount: input.paidAmount, isPaidStatus })
+  const paidAmount = shouldFillMissingPaidAmount({
+    paidAmount: input.paidAmount,
+    isPaidStatus,
+    storeCreditUsed: input.storeCreditUsed,
+  })
     ? input.previousTotal
     : input.paidAmount;
   const nextStatus = nextStatusAfterOrderEdit({
