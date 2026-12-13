@@ -133,6 +133,7 @@ import {
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
   proofConfirmedPaidAmount,
+  manualPaidAuditDetail,
   proofUploadKeepsOpenDifference,
   recomputeLockedOrderEdit,
   reconcileManualPaidAmount,
@@ -2199,7 +2200,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     }
 
     let couponCodeToIncrement: string | null = null;
-    let primaryMarkedOpenBalance = false;
+    let confirmedDifference = 0;
     const isPrimaryAdmin = Boolean(getAdminScope(req)?.isPrimary);
     const statusMoneyColumns = {
       status: ordersTable.status,
@@ -2254,7 +2255,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         const order = coverFromStatusRow(locked);
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
         if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0 };
-        if (openEditBalance(order) > 0.01) primaryMarkedOpenBalance = true;
+        confirmedDifference = reconciled.confirmedDifference;
         const patch: Record<string, unknown> = { ...updates, editDifferenceOpen: reconciled.editDifferenceOpen };
         if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
         const updateResult = await tx.update(ordersTable).set(patch).where(buildAdminOrderWhere(id, adminScope));
@@ -2330,11 +2331,14 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       pending: "Marcou como pendente",
       awaiting_payment: "Marcou aguardando pagamento",
     };
-    if (currentStatus !== nextStatus) {
-      const who = String((req as { adminSession?: { username?: string } }).adminSession?.username || "").trim();
-      const detail = primaryMarkedOpenBalance
-        ? `De ${currentStatus} para ${nextStatus} com diferença em aberto${who ? ` por ${who}` : ""}`
-        : `De ${currentStatus} para ${nextStatus}`;
+    const who = String((req as { adminSession?: { username?: string } }).adminSession?.username || "").trim();
+    const detail = manualPaidAuditDetail({
+      confirmedDifference,
+      who,
+      fromStatus: currentStatus,
+      toStatus: nextStatus,
+    });
+    if (detail) {
       recordAdminActivity(req, id, "status", statusLabels[nextStatus] || `Status: ${nextStatus}`, detail);
     }
     res.json({ ok: true, id, status });

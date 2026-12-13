@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-13 | Admin principal confirma a diferença ao marcar pago | Na mesma transação o paidAmount sobe até a cobertura alcançar o preço e o marcador desliga. A auditoria grava quem e o valor. Marcar de novo ou enviar comprovante não soma. Vendedor limitado segue 409 | Sem marcador, marcar pago e o comprovante continuam como na main |
 | 2026-12-13 | Marcador da diferença é obrigatório na chamada | A fila, o comprovante e marcar pago leem `edit_difference_open` com o pedido travado. Só liga se o pedido já estava quitado e o preço subiu. Pendente com saldo, PIX parcial e cartão não ligam. Admin principal desliga ao marcar pago | O primeiro comprovante de um aguardando pagamento sem marcador continua concluindo |
 | 2026-12-13 | Diferença de edição tem marcador próprio | `edit_difference_open` só liga quando a edição sobe o preço de um pedido já coberto. Aguardando o primeiro pagamento, cartão e PIX parcial não travam. O primeiro comprovante continua concluindo | Pedido com o marcador ligado segue fora da fila até cobrir a diferença |
 | 2026-12-13 | Crédito da edição usa o plano travado | Pedido pago antigo sem PIX gravado devolve a sobra uma vez. Sem enviar saldo, a retenção fica gravada e a próxima edição não credita de novo. Comprovante com diferença só anexa o arquivo e não marca pago | Sem diferença, o comprovante continua concluindo como antes |

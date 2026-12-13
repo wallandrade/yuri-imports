@@ -337,19 +337,49 @@ export function nextEditDifferenceOpen(input: {
   return hasEditDifferenceMarker(input.previous.editDifferenceOpen);
 }
 
+/** Quanto o PIX precisa ficar para a cobertura alcançar o preço. Soma só o que ainda falta. */
+export function paidAmountThatCoversPrice(order: OrderCoverInput): number {
+  return roundOrderMoney(roundOrderMoney(order.paidAmount) + amountStillToCollect(order));
+}
+
 /** Marcar pago no admin. Sem diferença, o paidAmount sobe até o total, como na main. */
 export function reconcileManualPaidAmount(input: {
   isPrimary: boolean;
   order: EditDifferenceOrder;
-}): { blocked: boolean; paidAmount: number | null; editDifferenceOpen: boolean } {
+}): { blocked: boolean; paidAmount: number | null; editDifferenceOpen: boolean; confirmedDifference: number } {
   const due = openEditBalance(input.order);
   const marker = hasEditDifferenceMarker(input.order.editDifferenceOpen);
-  if (due > 0.01 && !input.isPrimary) return { blocked: true, paidAmount: null, editDifferenceOpen: marker };
-  if (due > 0.01 && input.isPrimary) return { blocked: false, paidAmount: null, editDifferenceOpen: false };
+  if (due > 0.01 && !input.isPrimary) {
+    return { blocked: true, paidAmount: null, editDifferenceOpen: marker, confirmedDifference: 0 };
+  }
+  if (due > 0.01 && input.isPrimary) {
+    const paidAmount = paidAmountThatCoversPrice(input.order);
+    return { blocked: false, paidAmount, editDifferenceOpen: false, confirmedDifference: due };
+  }
   const paid = roundOrderMoney(input.order.paidAmount);
   const total = roundOrderMoney(input.order.total);
   const next = roundOrderMoney(Math.max(paid, total));
-  return { blocked: false, paidAmount: next > 0.01 ? next : null, editDifferenceOpen: false };
+  return {
+    blocked: false,
+    paidAmount: next > 0.01 ? next : null,
+    editDifferenceOpen: false,
+    confirmedDifference: 0,
+  };
+}
+
+/** Texto da auditoria. Diferença confirmada leva quem e o valor. Sem mudança, não grava. */
+export function manualPaidAuditDetail(input: {
+  confirmedDifference: number;
+  who: string;
+  fromStatus: string;
+  toStatus: string;
+}): string | null {
+  if (input.confirmedDifference > 0.01) {
+    const who = input.who.trim();
+    return `Confirmou diferença de R$ ${input.confirmedDifference.toFixed(2)}${who ? ` por ${who}` : ""}. De ${input.fromStatus} para ${input.toStatus}`;
+  }
+  if (input.fromStatus !== input.toStatus) return `De ${input.fromStatus} para ${input.toStatus}`;
+  return null;
 }
 
 /** Comprovante não iguala paidAmount ao total enquanto a diferença da edição está aberta. */

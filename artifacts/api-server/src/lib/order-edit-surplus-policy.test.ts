@@ -10,6 +10,7 @@ import {
   coveredOrderAmount,
   effectivePrepaidAmount,
   listPaymentProofs,
+  manualPaidAuditDetail,
   nextStatusAfterOrderEdit,
   paidAmountForConfirmedPix,
   pendingNetEditSettlement,
@@ -600,6 +601,48 @@ test("PIX parcial e cartão não travam o envio", () => {
   assert.equal(recognizedOrderReceipt({ status: "completed", total: 150, paidAmount: 100, subtotal: 150 }), 100);
 });
 
+test("admin principal confirma diferença de 50 e a repetição não soma", () => {
+  const order = {
+    status: "awaiting_payment",
+    total: 150,
+    paidAmount: 100,
+    subtotal: 150,
+    editDifferenceOpen: true as const,
+  };
+  const first = reconcileManualPaidAmount({ isPrimary: true, order });
+  assert.equal(first.blocked, false);
+  assert.equal(first.confirmedDifference, 50);
+  assert.equal(first.paidAmount, 150);
+  assert.equal(first.editDifferenceOpen, false);
+  assert.equal(amountStillToCollect({ ...order, paidAmount: first.paidAmount, editDifferenceOpen: false }) <= 0.01, true);
+  assert.equal(manualPaidAuditDetail({
+    confirmedDifference: first.confirmedDifference,
+    who: "caju",
+    fromStatus: "awaiting_payment",
+    toStatus: "paid",
+  }), "Confirmou diferença de R$ 50.00 por caju. De awaiting_payment para paid");
+  const second = reconcileManualPaidAmount({
+    isPrimary: true,
+    order: { ...order, status: "paid", paidAmount: first.paidAmount, editDifferenceOpen: false },
+  });
+  assert.equal(second.paidAmount, 150);
+  assert.equal(second.confirmedDifference, 0);
+  assert.equal(second.editDifferenceOpen, false);
+  assert.equal(proofConfirmedPaidAmount({
+    ...order,
+    status: "paid",
+    paidAmount: first.paidAmount,
+    editDifferenceOpen: false,
+  }), 150);
+  assert.equal(manualPaidAuditDetail({
+    confirmedDifference: 0,
+    who: "caju",
+    fromStatus: "paid",
+    toStatus: "paid",
+  }), null);
+  assert.equal(reconcileManualPaidAmount({ isPrimary: false, order }).blocked, true);
+});
+
 test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
   const plan = planSellerOrderItemEdit({
     actor: { role: "admin", isPrimary: false },
@@ -618,8 +661,22 @@ test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
   assert.equal(proofConfirmedPaidAmount(order), null);
   const primary = reconcileManualPaidAmount({ isPrimary: true, order });
   assert.equal(primary.blocked, false);
-  assert.equal(primary.paidAmount, null);
+  assert.equal(primary.paidAmount, 1000);
+  assert.equal(primary.confirmedDifference, 800);
   assert.equal(primary.editDifferenceOpen, false);
+  assert.equal(coveredOrderAmount({ ...order, paidAmount: primary.paidAmount, editDifferenceOpen: false }) >= 1000, true);
+  const again = reconcileManualPaidAmount({
+    isPrimary: true,
+    order: { ...order, status: "paid", paidAmount: primary.paidAmount, editDifferenceOpen: false },
+  });
+  assert.equal(again.paidAmount, 1000);
+  assert.equal(again.confirmedDifference, 0);
+  assert.equal(proofConfirmedPaidAmount({
+    ...order,
+    status: "paid",
+    paidAmount: primary.paidAmount,
+    editDifferenceOpen: false,
+  }), 1000);
   assert.equal(reconcileManualPaidAmount({
     isPrimary: false,
     order: { status: "pending", total: 200, paidAmount: null, editDifferenceOpen: false },
@@ -718,6 +775,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusRoute, /reconcileManualPaidAmount/);
   assert.match(statusRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
   assert.match(statusRoute, /lockOrderForWallet/);
+  assert.match(statusRoute, /manualPaidAuditDetail/);
   const proofRoute = slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter.");
   assert.match(proofRoute, /proofConfirmedPaidAmount/);
   assert.match(proofRoute, /proofUploadKeepsOpenDifference/);
