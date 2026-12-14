@@ -200,16 +200,60 @@ export function orderEditLineDiscountSource(input: {
   return input.storedLineDiscount ?? 0;
 }
 
-export function storedLineDiscountForProduct(products: unknown, productId: string): number {
+function lineDiscountMatchKey(productId: unknown, variants: unknown): string {
   const id = String(productId || "").trim();
-  if (!id || !Array.isArray(products)) return 0;
-  for (const item of products) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    if (String(row.id || "").trim() !== id) continue;
-    return roundOrderMoney(Math.max(0, roundOrderMoney(row.lineDiscount)));
+  if (!id) return "";
+  const parts: string[] = [];
+  if (Array.isArray(variants)) {
+    for (const item of variants) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const group = String(row.groupName || "").trim().toLowerCase();
+      const option = String(row.option || "").trim().toLowerCase();
+      if (!group && !option) continue;
+      parts.push(`${group}=${option}`);
+    }
   }
-  return 0;
+  parts.sort();
+  return `${id}\n${parts.join("|")}`;
+}
+
+/**
+ * Desconto que o vendedor limitado pode manter, na ordem das linhas enviadas.
+ * Cada linha repetida usa o desconto da ocorrência dela, não o da primeira.
+ * Se entrou ou saiu linha daquele item, o desconto dessas linhas fica zero:
+ * o valor de uma linha removida não passa para a que ficou.
+ */
+export function limitedLineDiscountsForEdit(
+  storedProducts: unknown,
+  incoming: Array<{ id?: unknown; selectedVariants?: unknown }>,
+): number[] {
+  const storedByKey = new Map<string, number[]>();
+  if (Array.isArray(storedProducts)) {
+    for (const item of storedProducts) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const key = lineDiscountMatchKey(row.id, row.selectedVariants);
+      if (!key) continue;
+      const list = storedByKey.get(key) ?? [];
+      list.push(roundOrderMoney(Math.max(0, roundOrderMoney(row.lineDiscount))));
+      storedByKey.set(key, list);
+    }
+  }
+  const incomingKeys = incoming.map((item) => lineDiscountMatchKey(item?.id, item?.selectedVariants));
+  const incomingCounts = new Map<string, number>();
+  for (const key of incomingKeys) {
+    if (!key) continue;
+    incomingCounts.set(key, (incomingCounts.get(key) ?? 0) + 1);
+  }
+  const cursor = new Map<string, number>();
+  return incomingKeys.map((key) => {
+    const storedList = key ? storedByKey.get(key) ?? [] : [];
+    if (!key || (incomingCounts.get(key) ?? 0) !== storedList.length) return 0;
+    const index = cursor.get(key) ?? 0;
+    cursor.set(key, index + 1);
+    return storedList[index] ?? 0;
+  });
 }
 
 /**

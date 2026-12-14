@@ -4397,12 +4397,7 @@ export default function Admin() {
         : 0;
       const discountAmount = isPrimary ? (editDiscount || 0) : (editOrderModal.discountAmount || 0);
       const total = Math.max(0, subtotal + Number(shippingCost || 0) + insuranceAmount - discountAmount);
-      const productsToSave = isPrimary
-        ? editItems
-        : editItems.map((item) => {
-            const original = getOrderProducts(editOrderModal.products).find((product) => product.id === item.id);
-            return { ...item, lineDiscount: Math.max(0, Number(original?.lineDiscount) || 0) };
-          });
+      const productsToSave = editItems;
       const nextOrderSnapshot = {
         ...editOrderModal,
         products: productsToSave,

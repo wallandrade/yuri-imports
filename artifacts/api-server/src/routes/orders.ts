@@ -143,7 +143,7 @@ import {
   planSurplusPayout,
   resolveOrderEditContactWrite,
   resolveOrderEditDiscount,
-  storedLineDiscountForProduct,
+  limitedLineDiscountsForEdit,
   surplusCreditTarget,
   surplusPayoutReturnPatch,
   proofConfirmedPaidAmount,
@@ -2860,7 +2860,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     const ownPageHold = editFlaggedIds.length > 0 ? await openPageStockHeldByOrder(id) : null;
     const editStockLeft = new Map<string, number>();
     const variantErrors: string[] = [];
-    const resolvedProducts = newProducts.map((item) => {
+    const limitedLineDiscounts = isPrimaryEditor
+      ? []
+      : limitedLineDiscountsForEdit(current[0].products, newProducts);
+    const resolvedProducts = newProducts.map((item, lineIndex) => {
       const productId = String(item?.id || "").trim();
       const quantity = Number(item?.quantity) || 0;
       const catalogProduct = editProductRows.get(productId);
@@ -2887,7 +2890,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       const lineDiscount = clampLineDiscount(price, billedQty, orderEditLineDiscountSource({
         isPrimary: isPrimaryEditor,
         bodyLineDiscount: item?.lineDiscount,
-        storedLineDiscount: storedLineDiscountForProduct(current[0].products, productId),
+        storedLineDiscount: limitedLineDiscounts[lineIndex] ?? 0,
       }));
       const variants = resolveOrderEditLineVariants({
         hasCatalog: Boolean(catalogProduct),

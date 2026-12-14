@@ -30,6 +30,7 @@ import {
   planSettledChargeMetadata,
   pendingSurplusTarget,
   nextSurplusCreditFreeze,
+  limitedLineDiscountsForEdit,
   orderEditLineDiscountSource,
   planSurplusPayout,
   repeatPaidConfirmIsNoop,
@@ -1305,6 +1306,35 @@ test("duas edições 440 para 350 creditam 90 uma vez", async () => {
   assert.equal(row.storeCreditFromEdit, 0);
 });
 
+test("linha repetida não herda o desconto da primeira", () => {
+  const stored = [
+    { id: "a", lineDiscount: 10, selectedVariants: [{ groupName: "Dose", option: "5mg" }] },
+    { id: "a", lineDiscount: 0, selectedVariants: [{ groupName: "Dose", option: "10mg" }] },
+    { id: "b", lineDiscount: 4 },
+  ];
+  const sameLines = limitedLineDiscountsForEdit(stored, [
+    { id: "a", selectedVariants: [{ groupName: "Dose", option: "5mg" }] },
+    { id: "a", selectedVariants: [{ groupName: "Dose", option: "10mg" }] },
+    { id: "b" },
+  ]);
+  assert.deepEqual(sameLines, [10, 0, 4]);
+  const twins = limitedLineDiscountsForEdit(
+    [{ id: "a", lineDiscount: 10 }, { id: "a", lineDiscount: 0 }],
+    [{ id: "a" }, { id: "a" }],
+  );
+  assert.deepEqual(twins, [10, 0]);
+  const copied = limitedLineDiscountsForEdit(stored, [
+    { id: "a", selectedVariants: [{ groupName: "Dose", option: "5mg" }] },
+    { id: "a", selectedVariants: [{ groupName: "Dose", option: "5mg" }] },
+  ]);
+  assert.deepEqual(copied, [0, 0]);
+  const removed = limitedLineDiscountsForEdit(
+    [{ id: "a", lineDiscount: 10 }, { id: "a", lineDiscount: 0 }],
+    [{ id: "a" }],
+  );
+  assert.deepEqual(removed, [0]);
+});
+
 test("vendedor limitado não muda desconto, e-mail nem CPF, e a sobra não segue o corpo", () => {
   assert.equal(resolveOrderEditDiscount({
     isPrimary: false,
@@ -1519,6 +1549,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(editRoute, /resolveOrderEditDiscount/);
   assert.match(editRoute, /resolveOrderEditContactWrite/);
   assert.match(editRoute, /orderEditLineDiscountSource/);
+  assert.match(editRoute, /limitedLineDiscountsForEdit/);
   assert.match(editRoute, /nextSurplusCreditFreeze/);
   assert.match(editRoute, /isPrimaryEditor/);
   assert.match(editRoute, /eq\(ordersTable\.surplusPendingReturn, locked\.surplusPendingReturn/);
