@@ -888,13 +888,11 @@ export type OrderCoverageRow = {
 };
 
 /**
- * books: abate, DRE, fila e pedido sem diferença. Não desconta sobra nem Shopee.
- * edit-difference: só quando o marcador está ligado, na decisão de quitar ou concluir.
+ * O pedido decide. Com edit_difference_open, a sobra e a Shopee saem da cobertura.
+ * Sem o marcador, essas colunas não entram — igual ao pedido quitado de antes.
  */
-export type CoverageUse = "books" | "edit-difference";
-
-export function coverageInputFromOrderRow(row: OrderCoverageRow, use: CoverageUse): EditDifferenceOrder {
-  const countReturns = use === "edit-difference" && hasEditDifferenceMarker(row.editDifferenceOpen);
+export function coverageInputFromOrderRow(row: OrderCoverageRow): EditDifferenceOrder {
+  const countReturns = hasEditDifferenceMarker(row.editDifferenceOpen);
   const shopeeRouteReturned = countReturns
     ? (row.shopeeRouteReturned != null ? row.shopeeRouteReturned : shopeeRouteReturnedAmount(row))
     : 0;
@@ -914,6 +912,32 @@ export function coverageInputFromOrderRow(row: OrderCoverageRow, use: CoverageUs
     shopeeRouteReturned,
     legacyCoveredTotal: row.legacyCoveredTotal,
   };
+}
+
+/** Marcador ligado: não envia, não emite etiqueta e não entra na fila. */
+export function shippingBlockedByOpenDifference(row: OrderCoverageRow): boolean {
+  if (hasEditDifferenceMarker(row.editDifferenceOpen)) return true;
+  return openEditBalance(coverageInputFromOrderRow(row)) > 0;
+}
+
+/** O abate só apaga o marcador se, depois do débito, a cobertura da diferença alcança o preço. */
+export function storeCreditMayClearEditDifference(input: {
+  before: OrderCoverageRow;
+  nextStoreCreditUsed: number;
+  nextPaidAmount: number | null;
+  nextTotal: number;
+  nextStatus: string;
+}): boolean {
+  if (!hasEditDifferenceMarker(input.before.editDifferenceOpen)) return false;
+  const after = coverageInputFromOrderRow({
+    ...input.before,
+    editDifferenceOpen: true,
+    storeCreditUsed: input.nextStoreCreditUsed,
+    paidAmount: input.nextPaidAmount,
+    total: input.nextTotal,
+    status: input.nextStatus,
+  });
+  return amountStillToCollect(after) <= 0.01;
 }
 
 export function isConfirmedPaidOrderStatus(status: unknown): boolean {

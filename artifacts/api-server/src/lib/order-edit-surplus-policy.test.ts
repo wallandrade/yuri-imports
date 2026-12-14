@@ -43,6 +43,8 @@ import {
   recomputeLockedOrderEdit,
   reconcileManualPaidAmount,
   roundOrderMoney,
+  shippingBlockedByOpenDifference,
+  storeCreditMayClearEditDifference,
   shouldFillMissingPaidAmount,
   statusAfterDifferencePix,
 } from "./order-edit-surplus-policy";
@@ -978,7 +980,7 @@ test("concluir com sobra pendente e Shopee não infla a cobertura nem apaga a di
     surplusPendingReturn: 40,
     shopeeReturnedAmount: 30,
     shopeeWalletCreditedAt: "2026-12-14",
-  }, "edit-difference");
+  });
   assert.equal(order.surplusPendingReturn, 40);
   assert.equal(order.shopeeRouteReturned, 30);
   assert.equal(openEditBalance(order), 70);
@@ -995,7 +997,7 @@ test("concluir com sobra pendente e Shopee não infla a cobertura nem apaga a di
       subtotal: 150,
       paidAmount: 150,
       editDifferenceOpen: true,
-    }, "edit-difference"),
+    }),
   });
   assert.equal(blind.confirmedDifference, 0);
   assert.equal(blind.paidAmount, 150);
@@ -1020,10 +1022,56 @@ test("pedido quitado com Shopee não abre abate e o DRE não muda", () => {
   });
   assert.equal(recognizedOrderReceipt(row), previous);
   assert.equal(previous, 200);
-  const books = coverageInputFromOrderRow({ ...row, surplusPendingReturn: 80 }, "books");
+  const books = coverageInputFromOrderRow({ ...row, surplusPendingReturn: 80 });
   assert.equal(books.shopeeRouteReturned, 0);
   assert.equal(books.surplusPendingReturn, 0);
   assert.equal(remainingOrderPayable(books), 0);
+  assert.equal(shippingBlockedByOpenDifference(row), false);
+  assert.equal(isOpenShippingListOrder({
+    status: "paid",
+    enviado: false,
+    total: 200,
+    paidAmount: 200,
+    editDifferenceOpen: false,
+    shopeeReturnedAmount: 200,
+  }), true);
+});
+
+test("marcador ligado com sobra trava o envio e o abate não quita se faltar", () => {
+  const row = {
+    status: "paid" as const,
+    total: 100,
+    subtotal: 100,
+    paidAmount: 100,
+    editDifferenceOpen: true,
+    surplusPendingReturn: 30,
+  };
+  const cover = coverageInputFromOrderRow(row);
+  assert.equal(openEditBalance(cover), 30);
+  assert.equal(remainingOrderPayable(cover), 30);
+  assert.equal(shippingBlockedByOpenDifference(row), true);
+  assert.equal(isOpenShippingListOrder({
+    status: "paid",
+    enviado: false,
+    total: 100,
+    paidAmount: 100,
+    editDifferenceOpen: true,
+    surplusPendingReturn: 30,
+  }), false);
+  assert.equal(storeCreditMayClearEditDifference({
+    before: row,
+    nextStoreCreditUsed: 10,
+    nextPaidAmount: 100,
+    nextTotal: 100,
+    nextStatus: "paid",
+  }), false);
+  assert.equal(storeCreditMayClearEditDifference({
+    before: row,
+    nextStoreCreditUsed: 30,
+    nextPaidAmount: 100,
+    nextTotal: 100,
+    nextStatus: "paid",
+  }), true);
 });
 
 test("PIX da diferença usa a cobertura e não deixa a trava presa", () => {
@@ -1114,12 +1162,12 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
     'router.patch("/admin/orders/:id/manual-tracking"',
     'router.patch("/admin/orders/:id/tracking-code"',
   ]) {
-    assert.match(slice(orders, start, "\nrouter."), /openEditBalance/);
+    assert.match(slice(orders, start, "\nrouter."), /shippingBlockedByOpenDifference/);
   }
   const statusRoute = slice(orders, 'router.patch("/admin/orders/:id/status"', "\nrouter.");
   assert.match(statusRoute, /reconcileManualPaidAmount/);
-  assert.match(statusRoute, /coverageInputFromOrderRow\(locked, "edit-difference"\)/);
-  assert.match(orders, /remainingOrderPayable\(coverageInputFromOrderRow\(order, "books"\)\)/);
+  assert.match(statusRoute, /coverageInputFromOrderRow\(locked\)/);
+  assert.match(orders, /remainingOrderPayable\(coverageInputFromOrderRow\(order\)\)/);
   assert.match(statusRoute, /surplusPendingReturn: ordersTable.surplusPendingReturn/);
   assert.match(statusRoute, /shopeeReturnedAmount: ordersTable.shopeeReturnedAmount/);
   assert.match(statusRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
@@ -1209,12 +1257,12 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(webhooks, /charge_status_updated/);
   assert.ok(webhooks.indexOf("applyConfirmedDifferenceCharge") < webhooks.lastIndexOf("charge_paid"));
   const shopee = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "shopee-route.ts"), "utf8");
-  assert.match(shopee, /openEditBalance/);
+  assert.match(shopee, /shippingBlockedByOpenDifference/);
   const creditShopee = shopee.slice(shopee.indexOf("export async function creditShopeeRouteWallet"));
   assert.ok(creditShopee.indexOf('.for("update")') < creditShopee.indexOf("shopeeReturnedAmount:"));
   assert.match(creditShopee, /isNull\(ordersTable.shopeeSurplusQueuedAt\)/);
   const markSent = slice(shopee, "export async function markOrderEnviadoWithoutInventory", "const shopeeRouteInboundStore");
-  assert.ok(markSent.indexOf('.for("update")') < markSent.indexOf("openEditBalance"));
+  assert.ok(markSent.indexOf('.for("update")') < markSent.indexOf("shippingBlockedByOpenDifference"));
   assert.match(markSent, /db\.transaction/);
   const diffCharge = slice(orders, 'router.post("/admin/orders/:id/difference-charge"', "\nrouter.");
   assert.match(diffCharge, /openEditBalance/);
@@ -1243,11 +1291,11 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(editTx, /plan: ready\.surplus/);
   assert.match(editTx, /editDifferenceOpen/);
   assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
-  assert.match(slice(orders, "loadPinnedUnshippedOrders", "return [...pinned, ...splitPinned]"), /coverageInputFromOrderRow\(row, "books"\)/);
-  assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /openEditBalance/);
-  assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /openEditBalance/);
-  assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/labels"', "\nrouter."), /openEditBalance/);
-  assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/sync"', "\nrouter."), /openEditBalance/);
+  assert.match(slice(orders, "loadPinnedUnshippedOrders", "return [...pinned, ...splitPinned]"), /coverageInputFromOrderRow\(row\)/);
+  assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /shippingBlockedByOpenDifference/);
+  assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /shippingBlockedByOpenDifference/);
+  assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/labels"', "\nrouter."), /shippingBlockedByOpenDifference/);
+  assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/sync"', "\nrouter."), /shippingBlockedByOpenDifference/);
   assert.equal(webhooks.includes("OPEN_BALANCE"), false);
   assert.equal(slice(envio, 'router.post("/webhook/envioecom"', "\nrouter.").includes("openEditBalance"), false);
 });

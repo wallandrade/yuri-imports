@@ -4,7 +4,7 @@ import {
   isInTransitStatus,
   isLabelReadyStatus,
 } from "./envioecom";
-import { coverageInputFromOrderRow, openEditBalance } from "./order-edit-surplus-policy";
+import { shippingBlockedByOpenDifference } from "./order-edit-surplus-policy";
 import { isSuperfreteExcludedFromCopy, superfreteLeavesSendCard } from "./superfrete-status";
 
 export type InventoryPoolKind = "loja" | "motoboy" | "minas" | "santa_catarina";
@@ -202,6 +202,10 @@ export function isOpenShippingListOrder(input: {
   storeCreditWithheldFromEdit?: number | string | null;
   storeCreditUsed?: number | string | null;
   editDifferenceOpen: boolean | number | string | null;
+  surplusPendingReturn?: number | string | null;
+  shopeeReturnedAmount?: number | string | null;
+  shopeeWalletCreditedAt?: Date | string | null;
+  shopeeSurplusQueuedAt?: Date | string | null;
   packages?: Array<{
     enviado?: boolean | null;
     envioecomStatus?: string | null;
@@ -209,7 +213,7 @@ export function isOpenShippingListOrder(input: {
     superfreteStatus?: string | null;
   }>;
 }): boolean {
-  if (openEditBalance(coverageInputFromOrderRow(input, "books")) > 0) return false;
+  if (shippingBlockedByOpenDifference(input)) return false;
   const reshipmentStatus = String(input.reshipmentStatus || "").trim().toLowerCase();
   if (reshipmentStatus && !CLOSED_SEND_CARD_RESHIPMENT.has(reshipmentStatus)) return true;
   if (isCancelledShippingOrderStatus(input.status)) return false;

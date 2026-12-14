@@ -133,6 +133,8 @@ import {
   listPaymentProofs,
   coverageInputFromOrderRow,
   hasEditDifferenceMarker,
+  shippingBlockedByOpenDifference,
+  storeCreditMayClearEditDifference,
   OPEN_BALANCE_HOLD_MESSAGE,
   openEditBalance,
   pendingNetEditSettlement,
@@ -1674,7 +1676,7 @@ async function loadPinnedUnshippedOrders(
     if (alreadyIncludedIds.has(row.id)) return false;
     const packages = shipmentMap.get(row.id) || [];
     return isOpenShippingListOrder({
-      ...coverageInputFromOrderRow(row, "books"),
+      ...coverageInputFromOrderRow(row),
       enviado: row.enviado,
       envioecomStatus: row.envioecomStatus,
       envioecomLabelUrl: row.envioecomLabelUrl,
@@ -1712,7 +1714,7 @@ async function loadPinnedUnshippedOrders(
     const packages = splitShipments.get(row.id) || [];
     if (packages.length < 2) return false;
     return isOpenShippingListOrder({
-      ...coverageInputFromOrderRow(row, "books"),
+      ...coverageInputFromOrderRow(row),
       enviado: row.enviado,
       envioecomStatus: row.envioecomStatus,
       envioecomLabelUrl: row.envioecomLabelUrl,
@@ -1925,7 +1927,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
     }
 
     const order = current[0];
-    const remaining = remainingOrderPayable(coverageInputFromOrderRow(order, "books"));
+    const remaining = remainingOrderPayable(coverageInputFromOrderRow(order));
     if (remaining <= 0) {
       res.status(400).json({
         error: "NOTHING_TO_APPLY",
@@ -1952,7 +1954,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       await lockOrderForWallet(tx, id);
       const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
       if (!locked) return { applied: 0, balance: 0, alreadyCovered: false as const };
-      const freshRemaining = remainingOrderPayable(coverageInputFromOrderRow(locked, "books"));
+      const freshRemaining = remainingOrderPayable(coverageInputFromOrderRow(locked));
       if (freshRemaining <= 0) return { applied: 0, balance: 0, alreadyCovered: true as const };
       const debit = await debitStoreCreditForOrder({
         userId,
@@ -1983,7 +1985,15 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
         paymentMethod: next.nextPaymentMethod,
         status: next.nextStatus,
         updatedAt: new Date(),
-        ...(next.fullyCovered || next.remainingAfter <= 0.01 ? { editDifferenceOpen: false } : {}),
+        ...(storeCreditMayClearEditDifference({
+          before: locked,
+          nextStoreCreditUsed: next.nextStoreCreditUsed,
+          nextPaidAmount: next.nextPaidAmount,
+          nextTotal: next.nextTotal,
+          nextStatus: next.nextStatus,
+        }) || (!hasEditDifferenceMarker(locked.editDifferenceOpen) && (next.fullyCovered || next.remainingAfter <= 0.01))
+          ? { editDifferenceOpen: false }
+          : {}),
       };
       if (!order.userId) updates.userId = userId;
       await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
@@ -2212,7 +2222,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         if (!locked) return null;
         const fromStatus = String(locked.status || "").trim().toLowerCase();
         const lockedWasPaid = fromStatus === "paid" || fromStatus === "completed";
-        const order = coverageInputFromOrderRow(locked, "edit-difference");
+        const order = coverageInputFromOrderRow(locked);
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
         if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0, fromStatus };
         const markerOn = hasEditDifferenceMarker(locked.editDifferenceOpen);
@@ -2702,7 +2712,7 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       }).from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
       if (!proofRow) return null;
       const mergedProofs = appendPaymentProof(proofRow, proofData);
-      const proofCover = coverageInputFromOrderRow(proofRow, "edit-difference");
+      const proofCover = coverageInputFromOrderRow(proofRow);
       const keepOpenDifference = proofUploadKeepsOpenDifference(proofCover);
       const confirmedPaid = keepOpenDifference ? null : proofConfirmedPaidAmount(proofCover);
       await tx.update(ordersTable)
@@ -3339,7 +3349,7 @@ router.post("/admin/orders/:id/difference-charge", requireAdminAuth, forbidSelle
     const orders = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!orders[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
     const order = orders[0];
-    const due = openEditBalance(coverageInputFromOrderRow(order, "edit-difference"));
+    const due = openEditBalance(coverageInputFromOrderRow(order));
     if (due <= 0.01) {
       res.status(409).json({ error: "NO_OPEN_DIFFERENCE", message: "Não há diferença em aberto neste pedido." });
       return;
@@ -4274,7 +4284,7 @@ router.put("/admin/orders/:id/shipments", requireAdminAuth, forbidSellerStaff, a
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
-    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
+    if (shippingBlockedByOpenDifference(order)) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -4645,7 +4655,7 @@ router.patch("/admin/orders/:id/enviado", requireAdminAuth, forbidSellerStaff, a
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
-    if (enviado && openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
+    if (enviado && shippingBlockedByOpenDifference(order)) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -4800,7 +4810,7 @@ router.patch("/admin/orders/:id/manual-tracking", requireAdminAuth, forbidSeller
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
-    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
+    if (shippingBlockedByOpenDifference(order)) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -4880,7 +4890,7 @@ router.patch("/admin/orders/:id/tracking-code", requireAdminAuth, forbidSellerSt
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
-    if (openEditBalance(coverageInputFromOrderRow(current, "books")) > 0) {
+    if (shippingBlockedByOpenDifference(current)) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }

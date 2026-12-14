@@ -5,7 +5,7 @@ import { recordAdminActivity, recordOrderActivity } from "./order-activity";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { toWhatsappPhone } from "./order-paid-whatsapp";
 import { getStoreCreditBalance } from "./store-credits";
-import { coverageInputFromOrderRow, openEditBalance, roundOrderMoney } from "./order-edit-surplus-policy";
+import { roundOrderMoney, shippingBlockedByOpenDifference } from "./order-edit-surplus-policy";
 import { sendCustomerWhatsapp } from "./whatsapp-dispatch";
 import { whatsappInstanceForSeller } from "./whatsapp-outbound-policy";
 import { readSiteSetting } from "./whatsapp-outbound-queue";
@@ -247,7 +247,7 @@ export async function markOrderEnviadoWithoutInventory(orderId: string): Promise
       shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
     }).from(ordersTable).where(eq(ordersTable.id, orderId)).for("update").limit(1);
     if (!order) return { already: true };
-    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
+    if (shippingBlockedByOpenDifference(order)) {
       return { already: false, blocked: true };
     }
     const now = new Date();
