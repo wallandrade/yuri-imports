@@ -18,7 +18,9 @@ import {
   appendPaymentProof,
   applySerializedEdits,
   chargeEventsToBroadcast,
+  cappedIncomingAmount,
   chargeStatusLeavePaidBlocked,
+  legacyChargeCallbackMayApply,
   differenceChargeMayPropagate,
   editRaisesCoveredPrice,
   manualChargeMayMarkPaid,
@@ -573,6 +575,22 @@ test("pedido sem diferença de edição segue o fluxo da main", () => {
   assert.equal(openEditBalance({
     editDifferenceOpen: false, status: "paid", total: 200, paidAmount: 50, subtotal: 200 }), 0);
   assert.equal(paidAmountForConfirmedPix({ gatewayAmount: 180, orderTotal: 180, existingPaidAmount: null }), "180.00");
+  assert.equal(paidAmountForConfirmedPix({ gatewayAmount: 99999, orderTotal: 180, existingPaidAmount: null }), "180.00");
+  assert.equal(cappedIncomingAmount({ gatewayAmount: 99999, ceiling: 50 }), 50);
+  assert.equal(cappedIncomingAmount({ gatewayAmount: null, ceiling: 50 }), 50);
+  assert.equal(cappedIncomingAmount({ gatewayAmount: 30, ceiling: 50 }), 30);
+  const inflated = planDifferenceChargeApply({
+    alreadyApplied: false,
+    chargeAmount: 50,
+    gatewayAmount: 99999,
+    order: { status: "awaiting_payment", total: 150, paidAmount: 100, subtotal: 150, editDifferenceOpen: true },
+  });
+  assert.equal(inflated.addedAmount, 50);
+  assert.equal(inflated.paidAmount, 150);
+  assert.equal(legacyChargeCallbackMayApply({ tokenValid: false, chargeStatus: "awaiting_payment", hasOrder: false }), false);
+  assert.equal(legacyChargeCallbackMayApply({ tokenValid: true, chargeStatus: "paid", hasOrder: false }), false);
+  assert.equal(legacyChargeCallbackMayApply({ tokenValid: true, chargeStatus: "awaiting_payment", hasOrder: true, orderStatus: "paid" }), false);
+  assert.equal(legacyChargeCallbackMayApply({ tokenValid: true, chargeStatus: "awaiting_payment", hasOrder: true, orderStatus: "awaiting_payment" }), true);
   assert.equal(recognizedOrderReceipt({ status: "paid", total: 180, paidAmount: 180, subtotal: 180 }), 180);
   assert.equal(isOpenShippingListOrder({
     editDifferenceOpen: false, status: "paid", enviado: false, total: 180, paidAmount: 180 }), true);
@@ -921,6 +939,20 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusCharge, /manualChargeMayMarkPaid/);
   assert.match(statusCharge, /chargeStatusLeavePaidBlocked/);
   assert.match(statusCharge, /applyConfirmedDifferenceCharge/);
+  assert.match(statusCharge, /ne\(customChargesTable\.status, "paid"\)/);
+  assert.match(statusCharge, /409/);
+  const callback = slice(charges, 'router.post("/custom-charges/callback/:token/:chargeId"', "\nrouter.");
+  assert.ok(callback.indexOf("hasValidDirectToken") < callback.indexOf("applyConfirmedDifferenceCharge"));
+  assert.match(callback, /status\(401\)/);
+  assert.match(callback, /gatewayAmount: null/);
+  assert.equal(callback.includes("body.amount"), false);
+  assert.match(callback, /legacyChargeCallbackMayApply/);
+  const preconfirm = readFileSync(path.join(root, "payment-preconfirm.ts"), "utf8");
+  const approve = slice(preconfirm, "async function review", "async function ");
+  assert.ok(approve.indexOf('.for("update")') < approve.indexOf("reconcileManualPaidAmount"));
+  assert.match(approve, /editDifferenceOpen: plan.editDifferenceOpen/);
+  assert.match(approve, /manualPaidAuditDetail/);
+  assert.match(approve, /scope\.username/);
   const proofCharge = slice(charges, 'router.patch("/admin/custom-charges/:id/proof"', "\nrouter.");
   assert.match(proofCharge, /propagated: false/);
   assert.match(proofCharge, /applyConfirmedDifferenceCharge/);
@@ -930,6 +962,9 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.ok(webhooks.indexOf("applyConfirmedDifferenceCharge") < webhooks.lastIndexOf("charge_paid"));
   const shopee = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "shopee-route.ts"), "utf8");
   assert.match(shopee, /openEditBalance/);
+  const markSent = slice(shopee, "export async function markOrderEnviadoWithoutInventory", "const shopeeRouteInboundStore");
+  assert.ok(markSent.indexOf('.for("update")') < markSent.indexOf("openEditBalance"));
+  assert.match(markSent, /db\.transaction/);
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("consumePromoStockForPaidOrder"));
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("order_paid"));
   const editTx = slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines");

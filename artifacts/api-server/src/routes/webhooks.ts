@@ -87,7 +87,7 @@ function hasValidWebhookSecret(req: Request): boolean {
   return safeTokenEquals(WEBHOOK_SHARED_SECRET, readWebhookSecret(req));
 }
 
-function hasValidDirectToken(token: string | undefined): boolean {
+export function hasValidDirectToken(token: string | undefined): boolean {
   return safeTokenEquals(WEBHOOK_DIRECT_TOKEN, String(token || "").trim());
 }
 

@@ -83,7 +83,7 @@ export function amountStillToCollect(input: OrderCoverInput): number {
   return due > 0.01 ? due : 0;
 }
 
-/** Valor que o webhook grava em paidAmount: o PIX que entrou, não o preço bruto. */
+/** Valor que o webhook grava em paidAmount: o PIX que entrou, no máximo o total do pedido. */
 export function paidAmountForConfirmedPix(input: {
   gatewayAmount?: number | string | null;
   orderTotal?: number | string | null;
@@ -91,10 +91,38 @@ export function paidAmountForConfirmedPix(input: {
 }): string | null {
   if (roundOrderMoney(input.existingPaidAmount) > 0) return null;
   const fromGateway = roundOrderMoney(input.gatewayAmount);
-  if (fromGateway > 0.01) return fromGateway.toFixed(2);
   const fromOrder = roundOrderMoney(input.orderTotal);
+  if (fromGateway > 0.01) {
+    const capped = fromOrder > 0.01 ? Math.min(fromGateway, fromOrder) : fromGateway;
+    return roundOrderMoney(capped).toFixed(2);
+  }
   if (fromOrder > 0.01) return fromOrder.toFixed(2);
   return null;
+}
+
+/** Com valor do gateway, soma no máximo o teto. Sem valor confiável, usa o teto. */
+export function cappedIncomingAmount(input: {
+  gatewayAmount?: number | string | null;
+  ceiling: number | string | null | undefined;
+}): number {
+  const ceiling = roundOrderMoney(input.ceiling);
+  const gateway = roundOrderMoney(input.gatewayAmount);
+  if (!(gateway > 0.01)) return ceiling;
+  if (!(ceiling > 0.01)) return gateway;
+  return roundOrderMoney(Math.min(gateway, ceiling));
+}
+
+/** Callback legado só confirma cobrança e pedido que ainda esperam pagamento. */
+export function legacyChargeCallbackMayApply(input: {
+  tokenValid: boolean;
+  chargeStatus: string;
+  hasOrder: boolean;
+  orderStatus?: string | null;
+}): boolean {
+  if (!input.tokenValid) return false;
+  if (String(input.chargeStatus || "").trim().toLowerCase() !== "awaiting_payment") return false;
+  if (!input.hasOrder) return true;
+  return String(input.orderStatus || "").trim().toLowerCase() === "awaiting_payment";
 }
 
 /** A devolução não entrou na carteira: a edição não pode ficar pela metade. */
@@ -392,8 +420,10 @@ export function planDifferenceChargeApply(input: {
       editDifferenceOpen: marker,
     };
   }
-  const gateway = roundOrderMoney(input.gatewayAmount);
-  const addedAmount = gateway > 0.01 ? gateway : roundOrderMoney(input.chargeAmount);
+  const addedAmount = cappedIncomingAmount({
+    gatewayAmount: input.gatewayAmount,
+    ceiling: input.chargeAmount,
+  });
   const settled = statusAfterDifferencePix(input.order, addedAmount);
   return {
     applied: true,

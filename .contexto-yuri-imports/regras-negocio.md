@@ -1,6 +1,6 @@
 # Regras de negócio — Yuri Import
 
-> **Última atualização:** 2026-12-13
+> **Última atualização:** 2026-12-14
 
 Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no app/domínio frequentemente **Yury**). Não especula features futuras.
 
@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-14 | Callback legado não aceita valor do corpo | O token da URL é conferido em tempo constante. Token inválido não muda nada. A soma usa no máximo o valor da cobrança, e só com cobrança e pedido em `awaiting_payment`. Status que não é pago não sobrescreve uma cobrança recém-paga. A Shopee lê a diferença com o pedido travado. Aprovar a pré-confirmação desliga o marcador quando a cobertura alcança o preço e registra quem e o valor | Webhook confiável continua confirmando, com teto no valor esperado |
 | 2026-12-13 | Comprovante entra com a linha travada | A galeria da cobrança e a do pedido são lidas dentro do `FOR UPDATE` e o arquivo novo é acrescentado. Dois envios ao mesmo tempo não se apagam | O comprovante antigo continua na lista |
 | 2026-12-13 | Cobrança já paga ainda guarda comprovante e PIX | O arquivo e o primeiro `transactionId` gravam sem somar no pedido. Um `transactionId` diferente fica no log e não substitui o antigo. A resposta de sucesso do comprovante só sai depois que a linha foi gravada | Sem marcador, o primeiro comprovante do pedido continua concluindo |
 | 2026-12-13 | Cobrança já paga não propaga de novo | Só a troca de não paga para paga, com UPDATE condicional, soma no pedido. Cobrança antiga paga não dispara comissão nem webhook. Shopee retida não grava o ID e fica na fila. O aviso charge_paid sai depois do commit | Sem diferença, a Shopee continua marcando enviado |
@@ -592,7 +593,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 ## Cobranças customizadas
 
-- `custom_charges`: links de pagamento / PIX avulso; status e webhooks alinhados ao fluxo de pedidos. Cobrança já paga ainda grava comprovante novo e o primeiro `transactionId`. Não soma de novo, não dispara comissão nem webhook de pago. `transactionId` diferente do que já está gravado só vai para o log. O comprovante, da cobrança ou do pedido, lê a galeria com a linha travada e acrescenta o arquivo. Dois envios ao mesmo tempo ficam os dois. A resposta de sucesso só sai depois de gravar a linha. O admin limitado só anexa o arquivo.
+- `custom_charges`: links de pagamento / PIX avulso; status e webhooks alinhados ao fluxo de pedidos. Cobrança já paga ainda grava comprovante novo e o primeiro `transactionId`. Não soma de novo, não dispara comissão nem webhook de pago. `transactionId` diferente do que já está gravado só vai para o log. O comprovante, da cobrança ou do pedido, lê a galeria com a linha travada e acrescenta o arquivo. Dois envios ao mesmo tempo ficam os dois. A resposta de sucesso só sai depois de gravar a linha. O admin limitado só anexa o arquivo. O callback legado exige o token da URL. Não usa o valor do corpo: soma no máximo o valor da cobrança, e só se a cobrança e o pedido ainda estão em `awaiting_payment`. Trocar o status de uma cobrança paga responde 409.
 
 ## Rifas
 
