@@ -2269,6 +2269,10 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
         if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0, fromStatus };
         const openDue = reconciled.confirmedDifference > 0.01;
+        const cardFields: Record<string, unknown> = {};
+        if (cardInstallmentsActual !== undefined) cardFields.cardInstallmentsActual = Number(cardInstallmentsActual);
+        if (cardInstallmentValue !== undefined) cardFields.cardInstallmentValue = String(cardInstallmentValue);
+        if (cardTotalActual !== undefined) cardFields.cardTotalActual = String(cardTotalActual);
         let rowsAffected = 0;
         let effects = false;
         if (!lockedWasPaid) {
@@ -2276,6 +2280,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
             status,
             editDifferenceOpen: reconciled.editDifferenceOpen,
             updatedAt: new Date(),
+            ...cardFields,
           };
           if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
           const updateResult = await tx.update(ordersTable).set(patch).where(and(
@@ -2284,6 +2289,17 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
           ));
           rowsAffected = mysqlAffectedRows(updateResult);
           effects = rowsAffected === 1;
+        } else if (fromStatus === "paid" && nextStatus === "completed") {
+          const updateResult = await tx.update(ordersTable).set({
+            status: "completed",
+            updatedAt: new Date(),
+            ...cardFields,
+          }).where(and(
+            buildAdminOrderWhere(id, adminScope),
+            eq(ordersTable.status, "paid"),
+          ));
+          rowsAffected = mysqlAffectedRows(updateResult);
+          effects = false;
         } else if (openDue && isPrimaryAdmin && reconciled.paidAmount != null) {
           const updateResult = await tx.update(ordersTable).set({
             paidAmount: String(reconciled.paidAmount),

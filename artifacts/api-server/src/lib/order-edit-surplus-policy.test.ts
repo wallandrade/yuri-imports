@@ -1063,6 +1063,23 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusRoute, /manualPaidAuditDetail/);
   assert.match(statusRoute, /notInArray\(ordersTable\.status, \["paid", "completed"\]\)/);
   assert.match(statusRoute, /eq\(ordersTable\.status, locked\.status\)/);
+  const firstPaid = statusRoute.slice(statusRoute.indexOf("const cardFields"), statusRoute.indexOf('fromStatus === "paid" && nextStatus === "completed"'));
+  assert.match(firstPaid, /cardInstallmentsActual/);
+  assert.match(firstPaid, /cardInstallmentValue/);
+  assert.match(firstPaid, /cardTotalActual/);
+  assert.match(firstPaid, /\.\.\.cardFields/);
+  const paidToCompleted = statusRoute.slice(
+    statusRoute.indexOf('fromStatus === "paid" && nextStatus === "completed"'),
+    statusRoute.indexOf("openDue && isPrimaryAdmin"),
+  );
+  assert.match(paidToCompleted, /eq\(ordersTable\.status, "paid"\)/);
+  assert.match(paidToCompleted, /status: "completed"/);
+  assert.match(paidToCompleted, /\.\.\.cardFields/);
+  assert.equal(paidToCompleted.includes("paidAmount"), false);
+  assert.match(paidToCompleted, /effects = false/);
+  assert.equal(paidToCompleted.includes("incrementCouponUse"), false);
+  assert.equal(paidToCompleted.includes("ensureOrderCommission"), false);
+  assert.equal(paidToCompleted.includes("consumePromoStockForPaidOrder"), false);
   assert.match(statusRoute, /A diferença continua aberta/);
   assert.match(statusRoute, /paidCommit\.effects/);
   assert.match(statusRoute, /mysqlAffectedRows\(updateResult\)/);
