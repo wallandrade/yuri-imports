@@ -60,14 +60,6 @@ function orderEditCreditParts(order: object | null | undefined): { wallet: numbe
   };
 }
 
-/** Já pago menos o que já foi para a carteira ou ficou na loja. Sem pago, usa o total do pedido. */
-function editPrepaidReference(order: { paidAmount?: number | null; total?: number | null }): number {
-  const paid = Number(order.paidAmount || 0);
-  if (!(paid > 0)) return Number(order.total || 0);
-  const { wallet, withheld } = orderEditCreditParts(order);
-  return Math.max(0, paid - wallet - withheld);
-}
-
 function daysSince(date: string | Date | undefined | null): number {
   if (!date) return 0;
   const d = typeof date === "string" ? new Date(date) : date;
@@ -397,6 +389,7 @@ function SendQueueCard<T extends {
   createdAt?: string | null;
   clientName?: string | null;
   total?: number | string | null;
+  editDifferenceOpen: boolean | number | null;
 }>({
   title,
   icon,
@@ -949,6 +942,7 @@ import { Button } from "@/components/ui/button";
 import { DeliveryCorrectionModal, type DeliveryCorrectionNotice } from "@/components/DeliveryCorrectionModal";
 import { AnimatePresence, motion } from "framer-motion";
 import { canSavePromoEnd, isPromoEndScheduleIncomplete, promoEndsAtFromParts, splitPromoEndsAt } from "@/lib/promo-ends-at";
+import { prepareAdminProofDataUrl } from "@/lib/admin-proof-file";
 import { DEFAULT_PHARMA_GREEN, normalizeThemeColor } from "@/lib/store-theme";
 import {
   SITE_PASSWORD_ACTIVE_LABEL,
@@ -1044,6 +1038,8 @@ import { AdminOrdersChargesSearchShell } from "@/components/AdminOrdersChargesSe
 import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
+import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs, previewOrderEditSettlement } from "@/lib/order-edit-proofs";
+import { remainingOrderPayable } from "@/lib/order-store-credit-money";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 
@@ -1080,13 +1076,16 @@ function orderCustomerStoreCreditBalance(order: { customerStoreCreditBalance?: n
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-function remainingOrderPayableForWallet(order: { status?: string | null; total?: number | null; paidAmount?: number | null } | null | undefined): number {
-  const status = normalizeOrderStatus(order?.status);
-  if (status === "paid" || status === "completed" || isCancelledOrderStatus(status)) return 0;
-  const total = Number(order?.total || 0);
-  const paid = Number(order?.paidAmount || 0);
-  const remaining = Math.round((Math.max(0, total - paid) + Number.EPSILON) * 100) / 100;
-  return remaining > 0.01 ? remaining : 0;
+function remainingOrderPayableForWallet(order: {
+  status?: string | null;
+  total?: number | null;
+  paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
+  storeCreditUsed?: number | null;
+} | null | undefined): number {
+  if (!order) return 0;
+  return remainingOrderPayable(order);
 }
 
 function sameWalletCustomer(
@@ -3967,10 +3966,10 @@ export default function Admin() {
   const handleProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 5MB."); return; }
-    const reader = new FileReader();
-    reader.onload = (ev) => setProofFile(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    void prepareAdminProofDataUrl(file).then((url) => setProofFile(url)).catch((err: unknown) => {
+      toast.error(err instanceof Error ? err.message : "Comprovante inválido.");
+      e.target.value = "";
+    });
   };
 
   const submitProof = async () => {
@@ -4006,10 +4005,10 @@ export default function Admin() {
   const handleChargeProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 5MB."); return; }
-    const reader = new FileReader();
-    reader.onload = (ev) => setChargeProofFile(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    void prepareAdminProofDataUrl(file).then((url) => setChargeProofFile(url)).catch((err: unknown) => {
+      toast.error(err instanceof Error ? err.message : "Comprovante inválido.");
+      e.target.value = "";
+    });
   };
 
   const submitChargeProof = async () => {
@@ -4346,6 +4345,30 @@ export default function Admin() {
     finally { setKycStatusUpdating(null); }
   };
 
+  const sendOrderSurplus = async (orderId: string, mode: "send" | "outside") => {
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${orderId}/surplus-return`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json().catch(() => ({})) as { message?: string; order?: AdminOrder; amount?: number };
+      if (!res.ok) {
+        toast.error(data.message || "Não foi possível devolver a sobra.");
+        return;
+      }
+      if (data.order) {
+        setOrders((prev) => prev.map((order) => order.id === orderId ? { ...order, ...data.order } : order));
+        setEditOrderModal((current) => current && current.id === orderId ? { ...current, ...data.order } : current);
+      }
+      toast.success(mode === "send"
+        ? `Sobra de ${formatCurrency(Number(data.amount || 0))} enviada para a carteira.`
+        : "Sobra marcada como devolvida por fora.");
+    } catch {
+      toast.error("Não foi possível devolver a sobra.");
+    }
+  };
+
   const saveEditOrder = async () => {
     if (!editOrderModal || editItems.length === 0) { toast.error("Adicione ao menos um produto."); return; }
     for (const item of editItems) {
@@ -4416,53 +4439,49 @@ export default function Admin() {
         order: AdminOrder;
         walletCredit?: { credited?: number; skipped?: string | null };
       };
-      setOrders((prev) => prev.map((o) => o.id === editOrderModal.id ? { ...data.order, proofUrls: o.proofUrls } : o));
-      const creditedWallet = Number(data.walletCredit?.credited || 0);
-      if (creditedWallet > 0.01) {
-        toast.success(`Pedido editado. ${formatCurrency(creditedWallet)} creditado na carteira do cliente.`);
-      } else if (data.walletCredit?.skipped === "no_account") {
-        toast.success("Pedido editado. Cliente sem conta — a redução não foi para a carteira.");
-      } else if (data.walletCredit?.skipped === "admin_skipped") {
-        toast.success("Pedido editado. O saldo não foi para a carteira do cliente.");
-      } else if (data.walletCredit?.skipped === "credit_error") {
-        toast.success("Pedido editado. Não foi possível creditar a carteira agora — use o ajuste na aba Seguro.");
+      setOrders((prev) => prev.map((o) => {
+        if (o.id !== editOrderModal.id) return o;
+        const previousCount = mergeOrderPaymentProofs(o, {}).proofUrls.length;
+        let proofs = mergeOrderPaymentProofs(o, data.order);
+        if (orderEditRequiresResubmittedProofs({ previousProofCount: previousCount, nextProofCount: proofs.proofUrls.length })) {
+          proofs = mergeOrderPaymentProofs(o, o);
+        }
+        return { ...data.order, proofUrl: proofs.proofUrl, proofUrls: proofs.proofUrls };
+      }));
+      const pending = Number(data.order?.surplusPendingReturn || 0);
+      if (pending > 0.01) {
+        toast.success(`Pedido editado. Sobra de ${formatCurrency(pending)} ficou pendente para devolver.`);
       } else {
         toast.success("Pedido editado com sucesso!");
       }
-      const paidAmount = (data.order.paidAmount ?? editOrderModal.paidAmount) ?? null;
       const isPixOrder = editOrderModal.paymentMethod === "pix" || editOrderModal.paymentMethod === "whatsapp_pix";
-
-      if (paidAmount != null && paidAmount > 0) {
-        const effectivePaid = editPrepaidReference({
-          ...editOrderModal,
-          ...data.order,
-          paidAmount,
-          total: editOrderModal.total ?? 0,
+      const settlement = previewOrderEditSettlement({
+        newTotal: total,
+        keepInStore: skipEditWalletCredit,
+        paidAmount: editOrderModal.paidAmount,
+        orderTotal: originalTotal,
+        status: editOrderModal.status,
+        storeCreditUsed: editOrderModal.storeCreditUsed,
+        storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
+        storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+        surplusPendingReturn: editOrderModal.surplusPendingReturn,
+        subtotal: editOrderModal.subtotal,
+        shippingCost: editOrderModal.shippingCost,
+        insuranceAmount: editOrderModal.insuranceAmount,
+        discountAmount: editOrderModal.discountAmount,
+      });
+      const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
+      const neverPaid = editOrderModal.status === "pending" && !hasProof && settlement.covered <= 0.01;
+      if (settlement.replacesPendingPix && isPixOrder) {
+        setDiffOrder({ order: nextOrderSnapshot, diff: settlement.amountToCollect, isPaid: false });
+        setDiffPixResult(null);
+      } else if (settlement.increase > 0.01 && isPixOrder) {
+        setDiffOrder({
+          order: nextOrderSnapshot,
+          diff: neverPaid ? total : settlement.increase,
+          isPaid: !neverPaid,
         });
-        const diff = total - effectivePaid;
-        if (diff > 0.01) {
-          setDiffOrder({ order: nextOrderSnapshot, diff, isPaid: true });
-          setDiffPixResult(null);
-        }
-      } else {
-        // No paidAmount recorded — determine if the order was ever paid
-        const diff = total - Number(originalTotal || 0);
-        // "Never paid" = still in initial pending state with no proof of payment at all.
-        // awaiting_payment means a previous diff PIX was generated but not yet confirmed —
-        // the original payment already happened, so we still only charge the difference.
-        const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
-        const neverPaid = editOrderModal.status === "pending" && !hasProof;
-        if (diff > 0.01 && isPixOrder) {
-          if (neverPaid) {
-            // Truly unpaid PIX order → generate PIX for the full new total
-            setDiffOrder({ order: nextOrderSnapshot, diff: total, isPaid: false });
-          } else {
-            // Order was at some point paid (or diff is pending) → PIX only for the difference
-            setDiffOrder({ order: nextOrderSnapshot, diff, isPaid: true });
-          }
-          setDiffPixResult(null);
-        }
-        // Unpaid card order: just save, no PIX needed
+        setDiffPixResult(null);
       }
       setEditOrderModal(null);
     } catch { toast.error("Erro ao salvar edição."); }
@@ -6032,6 +6051,10 @@ export default function Admin() {
             sellerStaff={sellerStaff}
             sellers={sellers}
             onEditOrder={openEditOrder}
+            onOpenDifference={(order, diff) => {
+              setDiffOrder({ order, diff, isPaid: true });
+              setDiffPixResult(null);
+            }}
             onOpenKycModal={openKycModal}
             onSetOrderEnviado={(id, enviado) => {
               setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, enviado, ...(enviado ? { aguardandoEstoque: false } : {}) } : o)));
@@ -9219,8 +9242,26 @@ export default function Admin() {
                     const total = Math.max(0, subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount - (editDiscount || 0));
                     const hasPaidAmount = (editOrderModal.paidAmount ?? 0) > 0;
                     const { wallet: alreadyInWallet, withheld: alreadyWithheld } = orderEditCreditParts(editOrderModal);
-                    const refValue = editPrepaidReference(editOrderModal);
-                    const diff = total - refValue;
+                    const settlement = previewOrderEditSettlement({
+                      newTotal: total,
+                      keepInStore: skipEditWalletCredit,
+                      paidAmount: editOrderModal.paidAmount,
+                      orderTotal: editOrderModal.total,
+                      status: editOrderModal.status,
+                      storeCreditUsed: editOrderModal.storeCreditUsed,
+                      storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
+                      storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+                      surplusPendingReturn: editOrderModal.surplusPendingReturn,
+                      subtotal: editOrderModal.subtotal,
+                      shippingCost: editOrderModal.shippingCost,
+                      insuranceAmount: editOrderModal.insuranceAmount,
+                      discountAmount: editOrderModal.discountAmount,
+                    });
+                    const diff = settlement.increase > 0.01
+                      ? settlement.increase
+                      : settlement.pendingReturn > 0.01
+                        ? -settlement.pendingReturn
+                        : 0;
                     return (
                       <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
                         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>
@@ -9244,32 +9285,29 @@ export default function Admin() {
                             <span>Ficou na loja</span><span>{formatCurrency(alreadyWithheld)}</span>
                           </div>
                         )}
+                        {settlement.replacesPendingPix && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-blue-800 bg-blue-50">
+                            <span>Novo PIX (substitui o pendente)</span>
+                            <span>{formatCurrency(settlement.amountToCollect)}</span>
+                          </div>
+                        )}
                         {Math.abs(diff) > 0.01 && (
-                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : skipEditWalletCredit ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
-                            <span>{diff > 0 ? (hasPaidAmount ? "PIX de diferença" : "Acréscimo") : (skipEditWalletCredit ? "Não vai para a carteira" : "Vai para a carteira")}</span>
+                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : "text-stone-700 bg-stone-100"}`}>
+                            <span>{diff > 0 ? (settlement.covered > 0.01 ? "PIX de diferença" : "Acréscimo") : "Sobra a devolver"}</span>
                             <span>{diff > 0 ? "+" : ""}{formatCurrency(diff)}</span>
                           </div>
                         )}
                         {diff < -0.01 && (
-                          <label className="flex items-start gap-2 pt-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              className="mt-0.5 rounded border-border"
-                              checked={skipEditWalletCredit}
-                              onChange={(e) => setSkipEditWalletCredit(e.target.checked)}
-                            />
-                            <span className="text-xs text-foreground leading-snug">
-                              Não enviar saldo para a carteira do cliente
-                            </span>
-                          </label>
-                        )}
-                        {diff < -0.01 && (
-                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
+                          <p className="text-[11px] flex items-start gap-1 pt-1 text-stone-600">
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            {skipEditWalletCredit
-                              ? "Ao salvar, este saldo fica na loja e não entra na carteira do cliente."
-                              : "Ao salvar, a redução entra na carteira se o cliente tiver conta na loja."}
+                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora.
                           </p>
+                        )}
+                        {Number(editOrderModal.surplusPendingReturn || 0) > 0.01 && isPrimary && (
+                          <div className="flex gap-2 pt-2">
+                            <Button type="button" size="sm" variant="outline" onClick={() => { void sendOrderSurplus(editOrderModal.id, "send"); }}>Enviar sobra para a carteira</Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => { void sendOrderSurplus(editOrderModal.id, "outside"); }}>Devolvido por fora</Button>
+                          </div>
                         )}
                       </div>
                     );
@@ -9305,6 +9343,7 @@ export default function Admin() {
                       <p className="text-sm text-orange-700 mb-1">Diferença a cobrar</p>
                       <p className="text-3xl font-bold text-orange-800">{formatCurrency(diffOrder.diff)}</p>
                       <p className="text-xs text-orange-600 mt-1">Pedido #{getOrderReference(diffOrder.order)} · {diffOrder.order.clientName}</p>
+                      <p className="text-xs text-orange-700 mt-2">Fechar esta tela não apaga a diferença. O botão Cobrar diferença no pedido abre de novo.</p>
                     </div>
                   ) : (
                     <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-center">
@@ -11633,7 +11672,7 @@ function OrdersPanel({
   gatewayFeeMin,
   orders, statusUpdating, storeCreditApplying, applyCustomerStoreCredit, expandedOrder, setExpandedOrder,
   updateOrderStatus, setProofModal, setProofViewer, openWhatsApp,
-  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenKycModal,
+  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenDifference, onOpenKycModal,
   onSetOrderEnviado, onSetOrderPatched, availableWhatsappGroups,   onSetReshipmentStatus, onRemoveOrder,
   shippingQueueMap, onRefreshInventory, onRefreshOrders,
   emptyMessage,
@@ -11673,6 +11712,7 @@ function OrdersPanel({
   sellerStaff?: boolean;
   sellers: SavedSellerItem[];
   onEditOrder: (order: AdminOrder) => void;
+  onOpenDifference: (order: AdminOrder, diff: number) => void;
   onOpenKycModal: (orderId: string) => void;
   onSetOrderEnviado: (id: string, enviado: boolean) => void;
   onSetOrderPatched: (order: AdminOrder) => void;
@@ -15274,6 +15314,12 @@ function OrdersPanel({
                   <Button size="sm" variant="outline" className="gap-1.5 text-violet-600 border-violet-200 hover:bg-violet-50"
                     onClick={() => onEditOrder(order)}>
                     <Pencil className="w-3.5 h-3.5" />Editar Pedido
+                  </Button>
+                )}
+                {!sellerStaff && openOrderEditBalance(order) > 0.01 && (
+                  <Button size="sm" variant="outline" className="gap-1.5 text-orange-800 border-orange-300 hover:bg-orange-50"
+                    onClick={() => onOpenDifference(order, openOrderEditBalance(order))}>
+                    Cobrar diferença {formatCurrency(openOrderEditBalance(order))}
                   </Button>
                 )}
                 {isPrimary && (

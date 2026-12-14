@@ -47,6 +47,8 @@ export type AdminOrder = {
   storeCreditUsed?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  surplusPendingReturn?: number | null;
+  editDifferenceOpen: boolean | null;
   customerStoreCreditBalance?: number | null;
   total?: number | null;
   status?: string | null;
