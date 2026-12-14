@@ -282,6 +282,8 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
       }
 
       if (existing[0]) {
+        // O status do pedido não é lido nesta rota. A soma só acontece dentro da
+        // transação, com a cobrança e o pedido travados, e o UPDATE exige awaiting_payment.
         const applied = await applyConfirmedDifferenceCharge({
           chargeId,
           gatewayAmount: null,

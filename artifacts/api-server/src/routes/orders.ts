@@ -118,7 +118,7 @@ import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-lo
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
 import { creditOrderEditSurplus, resolveCustomerUserIdForOrder } from "../lib/order-edit-surplus";
-import { planSurplusPayout } from "../lib/order-edit-surplus-policy";
+import { planSurplusPayout, surplusPayoutReturnPatch } from "../lib/order-edit-surplus-policy";
 import { applyStoreCredit } from "../lib/store-credits";
 import { lockOrderForWallet, type StoreCreditTx } from "../lib/store-credits";
 import {
@@ -2268,27 +2268,28 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         const order = coverFromStatusRow(locked);
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
         if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0, fromStatus };
-        const paidNow = locked.paidAmount != null ? Number(locked.paidAmount) : null;
-        const moneyChanged = reconciled.confirmedDifference > 0.01
-          || (reconciled.paidAmount != null && Math.abs(reconciled.paidAmount - roundOrderMoney(paidNow)) > 0.01)
-          || Boolean(locked.editDifferenceOpen) !== reconciled.editDifferenceOpen;
-        const patch: Record<string, unknown> = {
-          editDifferenceOpen: reconciled.editDifferenceOpen,
-          updatedAt: new Date(),
-        };
-        if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
+        const openDue = reconciled.confirmedDifference > 0.01;
         let rowsAffected = 0;
         let effects = false;
         if (!lockedWasPaid) {
-          patch.status = status;
+          const patch: Record<string, unknown> = {
+            status,
+            editDifferenceOpen: reconciled.editDifferenceOpen,
+            updatedAt: new Date(),
+          };
+          if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
           const updateResult = await tx.update(ordersTable).set(patch).where(and(
             buildAdminOrderWhere(id, adminScope),
             notInArray(ordersTable.status, ["paid", "completed"]),
           ));
           rowsAffected = mysqlAffectedRows(updateResult);
           effects = rowsAffected === 1;
-        } else if (isPrimaryAdmin && moneyChanged) {
-          const updateResult = await tx.update(ordersTable).set(patch).where(and(
+        } else if (openDue && isPrimaryAdmin && reconciled.paidAmount != null) {
+          const updateResult = await tx.update(ordersTable).set({
+            paidAmount: String(reconciled.paidAmount),
+            editDifferenceOpen: false,
+            updatedAt: new Date(),
+          }).where(and(
             buildAdminOrderWhere(id, adminScope),
             eq(ordersTable.status, locked.status),
           ));
@@ -2298,7 +2299,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
           blocked: false as const,
           rowsAffected,
           effects,
-          moneyChanged,
+          moneyChanged: openDue && rowsAffected !== 1,
           wasAlreadyPaid: lockedWasPaid,
           couponCode: effects ? (locked.couponCode || null) : null,
           clientName: locked.clientName,
@@ -3299,13 +3300,16 @@ router.post("/admin/orders/:id/surplus-return", requireAdminAuth, forbidSellerSt
           accumulate: true,
         }, tx);
       }
-      const fromEdit = roundOrderMoney(locked.storeCreditFromEdit);
-      const withheld = roundOrderMoney(locked.storeCreditWithheldFromEdit);
+      const returned = surplusPayoutReturnPatch({
+        mode,
+        amount: plan.amount,
+        storeCreditFromEdit: roundOrderMoney(locked.storeCreditFromEdit),
+        storeCreditWithheldFromEdit: roundOrderMoney(locked.storeCreditWithheldFromEdit),
+      });
       const wrote = await tx.update(ordersTable).set({
         surplusPendingReturn: plan.pendingAfter.toFixed(2),
-        ...(mode === "send"
-          ? { storeCreditFromEdit: roundOrderMoney(fromEdit + plan.amount).toFixed(2) }
-          : { storeCreditWithheldFromEdit: roundOrderMoney(withheld + plan.amount).toFixed(2) }),
+        storeCreditFromEdit: returned.storeCreditFromEdit.toFixed(2),
+        storeCreditWithheldFromEdit: returned.storeCreditWithheldFromEdit.toFixed(2),
         updatedAt: new Date(),
       }).where(and(
         eq(ordersTable.id, id),

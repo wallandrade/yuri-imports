@@ -68,13 +68,64 @@ export function creditAlreadyNettedFromTotal(input: OrderCoverInput): boolean {
  * Cobertura, sempre: PIX real − o que já saiu + crédito aplicado.
  * Pedido pago antigo, sem PIX gravado e sem crédito, continua quitado no preço bruto.
  */
+/** PIX + crédito aplicado, antes de descontar o que já saiu. */
+export function inflowBeforeReturns(input: OrderCoverInput): number {
+  const paid = roundOrderMoney(input.paidAmount);
+  const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
+  if (paid <= 0 && applied <= 0) {
+    if (!isLegacySettledStatus(input.status)) return 0;
+    const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
+    return roundOrderMoney(base);
+  }
+  return roundOrderMoney(paid + applied);
+}
+
+/** O que já foi devolvido ou enviado. A sobra ainda pendente não entra aqui. */
+export function alreadySettledReturn(input: OrderCoverInput): number {
+  return roundOrderMoney(
+    Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
+    + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit))
+    + Math.max(0, roundOrderMoney(input.shopeeRouteReturned)),
+  );
+}
+
+/**
+ * Sobra que ainda pode ficar pendente.
+ * max(0, cobertura bruta − preço − tudo já devolvido ou enviado).
+ */
+export function pendingSurplusTarget(input: OrderCoverInput & { price: number }): number {
+  const gap = roundOrderMoney(inflowBeforeReturns(input) - roundOrderMoney(input.price) - alreadySettledReturn(input));
+  return gap > 0.01 ? gap : 0;
+}
+
+/** Envio da sobra grava o valor como devolvido. A fila zera; a cobertura continua descontando. */
+export function surplusPayoutReturnPatch(input: {
+  mode: "send" | "outside";
+  amount: number;
+  storeCreditFromEdit: number;
+  storeCreditWithheldFromEdit: number;
+}): { storeCreditFromEdit: number; storeCreditWithheldFromEdit: number } {
+  const amount = roundOrderMoney(input.amount);
+  const fromEdit = roundOrderMoney(input.storeCreditFromEdit);
+  const withheld = roundOrderMoney(input.storeCreditWithheldFromEdit);
+  if (input.mode === "send") {
+    return { storeCreditFromEdit: roundOrderMoney(fromEdit + amount), storeCreditWithheldFromEdit: withheld };
+  }
+  return { storeCreditFromEdit: fromEdit, storeCreditWithheldFromEdit: roundOrderMoney(withheld + amount) };
+}
+
+/** Pedido já pago, sem diferença aberta: marcar pago de novo não mexe no valor. */
+export function repeatPaidConfirmIsNoop(input: {
+  status: unknown;
+  confirmedDifference: number;
+}): boolean {
+  return isConfirmedPaidOrderStatus(input.status) && roundOrderMoney(input.confirmedDifference) <= 0.01;
+}
+
 export function coveredOrderAmount(input: OrderCoverInput): number {
   const paid = roundOrderMoney(input.paidAmount);
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
-  const returned = Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
-    + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit))
-    + Math.max(0, roundOrderMoney(input.shopeeRouteReturned))
-    + Math.max(0, roundOrderMoney(input.surplusPendingReturn));
+  const returned = alreadySettledReturn(input) + Math.max(0, roundOrderMoney(input.surplusPendingReturn));
   if (paid <= 0 && applied <= 0 && returned <= 0) {
     if (!isLegacySettledStatus(input.status)) return 0;
     const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
@@ -261,7 +312,8 @@ export function planOrderEditSurplusDisposition(input: OrderCoverInput & {
   skipWallet?: boolean;
 }): OrderEditSurplusDisposition {
   const adjustment = orderEditCoverageAdjustment(input);
-  const pendingIncrease = roundOrderMoney(adjustment.creditReturned + adjustment.paidSurplus);
+  const target = pendingSurplusTarget({ ...input, price: roundOrderMoney(input.newTotal) });
+  const pendingIncrease = roundOrderMoney(Math.max(0, target - roundOrderMoney(input.surplusPendingReturn)));
   return {
     covered: adjustment.covered,
     walletCredit: 0,
@@ -385,13 +437,19 @@ export function paidAmountThatCoversPrice(order: OrderCoverInput): number {
   return roundOrderMoney(roundOrderMoney(order.paidAmount) + amountStillToCollect(order));
 }
 
-/** Marcar pago no admin. Sem diferença, o paidAmount sobe até o total, como na main. */
+/**
+ * Marcar pago no admin.
+ * Diferença aberta: o limitado trava; o principal sobe paidAmount só o que falta.
+ * Já pago ou concluído, sem diferença: o valor fica como está. Nada de max(paid, total).
+ * A primeira confirmação, ainda fora de pago, grava o total quando ainda não há paidAmount.
+ */
 export function reconcileManualPaidAmount(input: {
   isPrimary: boolean;
   order: EditDifferenceOrder;
 }): { blocked: boolean; paidAmount: number | null; editDifferenceOpen: boolean; confirmedDifference: number } {
   const due = openEditBalance(input.order);
   const marker = hasEditDifferenceMarker(input.order.editDifferenceOpen);
+  const paid = roundOrderMoney(input.order.paidAmount);
   if (due > 0.01 && !input.isPrimary) {
     return { blocked: true, paidAmount: null, editDifferenceOpen: marker, confirmedDifference: 0 };
   }
@@ -399,7 +457,14 @@ export function reconcileManualPaidAmount(input: {
     const paidAmount = paidAmountThatCoversPrice(input.order);
     return { blocked: false, paidAmount, editDifferenceOpen: false, confirmedDifference: due };
   }
-  const paid = roundOrderMoney(input.order.paidAmount);
+  if (isConfirmedPaidOrderStatus(input.order.status)) {
+    return {
+      blocked: false,
+      paidAmount: paid > 0.01 ? paid : null,
+      editDifferenceOpen: false,
+      confirmedDifference: 0,
+    };
+  }
   const total = roundOrderMoney(input.order.total);
   const next = roundOrderMoney(Math.max(paid, total));
   return {
@@ -781,7 +846,11 @@ export function shouldFillMissingPaidAmount(input: {
   return roundOrderMoney(input.paidAmount) <= 0 && input.isPaidStatus;
 }
 
-/** Valor que a rota Shopee já devolveu. Sem a data do crédito, é zero. */
+/**
+ * Valor fixo que a rota Shopee já devolveu.
+ * Conta sempre: com a fila ligada, depois do envio da sobra, ou só com a data antiga.
+ * Não usa o total atual, que encolhe numa edição.
+ */
 export function shopeeRouteReturnedAmount(input: {
   shopeeWalletCreditedAt?: Date | string | null;
   shopeeSurplusQueuedAt?: Date | string | null;
@@ -789,7 +858,6 @@ export function shopeeRouteReturnedAmount(input: {
   total?: number | string | null;
   paidAmount?: number | string | null;
 }): number {
-  if (input.shopeeSurplusQueuedAt != null && input.shopeeSurplusQueuedAt !== "") return 0;
   const stored = roundOrderMoney(input.shopeeReturnedAmount);
   if (stored > 0.01) return stored;
   if (input.shopeeWalletCreditedAt == null || input.shopeeWalletCreditedAt === "") return 0;

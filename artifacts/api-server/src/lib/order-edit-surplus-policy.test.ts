@@ -26,7 +26,10 @@ import {
   manualChargeMayMarkPaid,
   planDifferenceChargeApply,
   planSettledChargeMetadata,
+  pendingSurplusTarget,
   planSurplusPayout,
+  repeatPaidConfirmIsNoop,
+  surplusPayoutReturnPatch,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -762,6 +765,43 @@ test("crédito Shopee já devolvido não entra de novo na edição para baixo", 
   assert.equal(without.pendingIncrease, 30);
   assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: null, total: 100, paidAmount: 100 }), 0);
   assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: "2026-12-14", shopeeReturnedAmount: 100, total: 40, paidAmount: 100 }), 100);
+  assert.equal(shopeeRouteReturnedAmount({
+    shopeeSurplusQueuedAt: "2026-12-14",
+    shopeeReturnedAmount: 100,
+    total: 40,
+    paidAmount: 100,
+  }), 100);
+  assert.equal(pendingSurplusTarget({
+    status: "paid",
+    paidAmount: 100,
+    shopeeRouteReturned: 100,
+    price: 40,
+  }), 0);
+  const sent = surplusPayoutReturnPatch({
+    mode: "send",
+    amount: 30,
+    storeCreditFromEdit: 0,
+    storeCreditWithheldFromEdit: 0,
+  });
+  assert.equal(sent.storeCreditFromEdit, 30);
+  assert.equal(pendingSurplusTarget({
+    status: "paid",
+    paidAmount: 100,
+    storeCreditFromEdit: sent.storeCreditFromEdit,
+    price: 50,
+  }), 20);
+  const afterSend = planOrderEditSurplusDisposition({
+    status: "paid",
+    total: 100,
+    paidAmount: 100,
+    subtotal: 100,
+    storeCreditFromEdit: 30,
+    surplusPendingReturn: 0,
+    newTotal: 50,
+    editDifferenceOpen: false,
+  });
+  assert.equal(afterSend.pendingIncrease, 20);
+  assert.equal(afterSend.walletCredit, 0);
   const afterEdit = planOrderEditSurplusDisposition({
     status: "paid",
     total: 40,
@@ -781,6 +821,7 @@ test("crédito Shopee já devolvido não entra de novo na edição para baixo", 
       subtotal: 40,
       editDifferenceOpen: false,
       shopeeWalletCreditedAt: "2026-12-14",
+      shopeeSurplusQueuedAt: "2026-12-14",
       shopeeReturnedAmount: 100,
       surplusPendingReturn: 0,
     },
@@ -891,6 +932,38 @@ test("vendedor limitado de 200 para 1000 não zera a diferença", () => {
     isPrimary: false,
     order: { status: "pending", total: 200, paidAmount: null, editDifferenceOpen: false },
   }).paidAmount, 200);
+});
+
+test("marcar pago de novo sem diferença não reescreve paidAmount", () => {
+  const settled = {
+    status: "completed" as const,
+    total: 100,
+    paidAmount: 70,
+    storeCreditUsed: 30,
+    subtotal: 100,
+    editDifferenceOpen: false,
+  };
+  const primary = reconcileManualPaidAmount({ isPrimary: true, order: settled });
+  const limited = reconcileManualPaidAmount({ isPrimary: false, order: settled });
+  assert.equal(primary.blocked, false);
+  assert.equal(primary.paidAmount, 70);
+  assert.equal(primary.confirmedDifference, 0);
+  assert.equal(limited.blocked, false);
+  assert.equal(limited.paidAmount, 70);
+  assert.equal(repeatPaidConfirmIsNoop({ status: "completed", confirmedDifference: 0 }), true);
+  assert.equal(repeatPaidConfirmIsNoop({ status: "completed", confirmedDifference: 30 }), false);
+  const open = {
+    status: "completed" as const,
+    total: 100,
+    paidAmount: 70,
+    subtotal: 100,
+    editDifferenceOpen: true,
+  };
+  assert.equal(reconcileManualPaidAmount({ isPrimary: false, order: open }).blocked, true);
+  const confirmed = reconcileManualPaidAmount({ isPrimary: true, order: open });
+  assert.equal(confirmed.blocked, false);
+  assert.equal(confirmed.paidAmount, 100);
+  assert.equal(confirmed.confirmedDifference, 30);
 });
 
 test("PIX da diferença usa a cobertura e não deixa a trava presa", () => {
@@ -1018,6 +1091,8 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(callback, /gatewayAmount: null/);
   assert.equal(callback.includes("body.amount"), false);
   assert.match(callback, /onlyIfAwaitingPayment: true/);
+  assert.equal(callback.slice(0, callback.indexOf("applyConfirmedDifferenceCharge")).includes("ordersTable"), false);
+  assert.match(callback, /O status do pedido não é lido nesta rota/);
   const applySource = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "difference-charge-apply.ts"), "utf8");
   const lockedApply = applySource.slice(applySource.indexOf("onlyIfAwaitingPayment"));
   assert.ok(lockedApply.indexOf('.for("update")') < lockedApply.indexOf("legacyChargeCallbackMayApply"));

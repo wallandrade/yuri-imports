@@ -402,7 +402,6 @@ export async function creditShopeeRouteWallet(order: ShopeeRouteOrderRow, req: R
   }
   const queued = await db.transaction(async (tx) => {
     const [locked] = await tx.select({
-      surplusPendingReturn: ordersTable.surplusPendingReturn,
       shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
       shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
       total: ordersTable.total,
@@ -411,11 +410,9 @@ export async function creditShopeeRouteWallet(order: ShopeeRouteOrderRow, req: R
     if (!locked) return { wrote: 0, amount };
     if (locked.shopeeSurplusQueuedAt || locked.shopeeWalletCreditedAt) return { wrote: 0, amount };
     const fixed = shopeeCreditAmount(locked.total, locked.paidAmount);
-    const pending = roundOrderMoney(Number(locked.surplusPendingReturn || 0) + fixed);
     const wrote = await tx.update(ordersTable).set({
       shopeeSurplusQueuedAt: new Date(),
       shopeeReturnedAmount: fixed.toFixed(2),
-      surplusPendingReturn: pending.toFixed(2),
       updatedAt: new Date(),
     }).where(and(
       eq(ordersTable.id, order.id),
@@ -429,7 +426,7 @@ export async function creditShopeeRouteWallet(order: ShopeeRouteOrderRow, req: R
     const availableCredit = await getStoreCreditBalance(userId);
     return { ok: true, already: true, amount: queued.amount, userId, availableCredit, order: saved };
   }
-  recordAdminActivity(req, order.id, "shopee_wallet_credit", `Sobra de ${formatBrl(queued.amount)} ficou pendente`);
+  recordAdminActivity(req, order.id, "shopee_wallet_credit", `Devolução de ${formatBrl(queued.amount)} ficou registrada`);
   const availableCredit = await getStoreCreditBalance(userId);
   return { ok: true, already: false, amount: queued.amount, userId, availableCredit, order: saved };
 }
