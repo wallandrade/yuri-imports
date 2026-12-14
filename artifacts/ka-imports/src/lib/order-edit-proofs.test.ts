@@ -167,6 +167,23 @@ test("a caixa marcada segura o crédito já aplicado e a prévia não manda nada
   assert.equal(creditOnly.covered, 100);
   assert.equal(creditOnly.toWallet, 0);
   assert.equal(creditOnly.increase, 0);
+  const alreadyPending = previewOrderEditSettlement({
+    newTotal: 80,
+    orderTotal: 100,
+    paidAmount: 100,
+    surplusPendingReturn: 20,
+    status: "paid",
+    keepInStore: false,
+  });
+  assert.equal(alreadyPending.pendingReturn, 0);
+  assert.equal(alreadyPending.increase, 0);
+  assert.equal(openOrderEditBalance({
+    status: "paid",
+    total: 100,
+    paidAmount: 100,
+    surplusPendingReturn: 30,
+    editDifferenceOpen: true,
+  }), 30);
 });
 
 test("remover produto mantém os dois comprovantes mesmo se a API devolver só um", () => {

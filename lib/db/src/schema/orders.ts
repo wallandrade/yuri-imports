@@ -49,6 +49,8 @@ export const ordersTable = mysqlTable("orders", {
   surplusPendingReturn: decimal("surplus_pending_return", { precision: 10, scale: 2 }).notNull().default("0.00"),
   /** A rota Shopee já guardou a sobra como pendente. Não é crédito na carteira. */
   shopeeSurplusQueuedAt: timestamp("shopee_surplus_queued_at"),
+  /** Valor devolvido pela rota Shopee no momento em que foi registrado. Não segue o total editado. */
+  shopeeReturnedAmount: decimal("shopee_returned_amount", { precision: 10, scale: 2 }),
   /** 1 só quando uma edição subiu o preço de um pedido que já tinha cobertura. Pedido aguardando o primeiro pagamento fica 0. */
   editDifferenceOpen: boolean("edit_difference_open").notNull().default(false),
   total: decimal("total", { precision: 10, scale: 2 }).notNull(),

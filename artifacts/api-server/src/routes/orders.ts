@@ -2207,6 +2207,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     let paidFromStatus = currentStatus;
     type PaidCommit = {
       rowsAffected: number;
+      effects: boolean;
       wasAlreadyPaid: boolean;
       couponCode: string | null;
       clientName: string | null;
@@ -2267,21 +2268,43 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         const order = coverFromStatusRow(locked);
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
         if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0, fromStatus };
-        const patch: Record<string, unknown> = { ...updates, editDifferenceOpen: reconciled.editDifferenceOpen };
+        const paidNow = locked.paidAmount != null ? Number(locked.paidAmount) : null;
+        const moneyChanged = reconciled.confirmedDifference > 0.01
+          || (reconciled.paidAmount != null && Math.abs(reconciled.paidAmount - roundOrderMoney(paidNow)) > 0.01)
+          || Boolean(locked.editDifferenceOpen) !== reconciled.editDifferenceOpen;
+        const patch: Record<string, unknown> = {
+          editDifferenceOpen: reconciled.editDifferenceOpen,
+          updatedAt: new Date(),
+        };
         if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
-        const updateResult = await tx.update(ordersTable).set(patch).where(and(
-          buildAdminOrderWhere(id, adminScope),
-          notInArray(ordersTable.status, ["paid", "completed"]),
-        ));
+        let rowsAffected = 0;
+        let effects = false;
+        if (!lockedWasPaid) {
+          patch.status = status;
+          const updateResult = await tx.update(ordersTable).set(patch).where(and(
+            buildAdminOrderWhere(id, adminScope),
+            notInArray(ordersTable.status, ["paid", "completed"]),
+          ));
+          rowsAffected = mysqlAffectedRows(updateResult);
+          effects = rowsAffected === 1;
+        } else if (isPrimaryAdmin && moneyChanged) {
+          const updateResult = await tx.update(ordersTable).set(patch).where(and(
+            buildAdminOrderWhere(id, adminScope),
+            eq(ordersTable.status, locked.status),
+          ));
+          rowsAffected = mysqlAffectedRows(updateResult);
+        }
         return {
           blocked: false as const,
-          rowsAffected: mysqlAffectedRows(updateResult),
+          rowsAffected,
+          effects,
+          moneyChanged,
           wasAlreadyPaid: lockedWasPaid,
-          couponCode: lockedWasPaid ? null : (locked.couponCode || null),
+          couponCode: effects ? (locked.couponCode || null) : null,
           clientName: locked.clientName,
           total: locked.total,
           shippingType: locked.shippingType,
-          confirmedDifference: reconciled.confirmedDifference,
+          confirmedDifference: rowsAffected === 1 ? reconciled.confirmedDifference : 0,
           fromStatus,
         };
       });
@@ -2291,6 +2314,13 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       }
       if (decided.blocked) {
         res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
+        return;
+      }
+      if (decided.moneyChanged && decided.rowsAffected !== 1) {
+        res.status(409).json({
+          error: "OPEN_BALANCE",
+          message: "A diferença continua aberta. Não foi possível confirmar o pagamento.",
+        });
         return;
       }
       if (decided.rowsAffected !== 1) {
@@ -2312,7 +2342,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       await incrementCouponUse(paidCommit.couponCode);
     }
 
-    if (paidCommit && paidCommit.rowsAffected === 1) {
+    if (paidCommit && paidCommit.effects) {
       await ensureOrderCommission(id);
       if (!paidCommit.wasAlreadyPaid) await consumePromoStockForPaidOrder(id);
       const orderShippingType = String(paidCommit.shippingType ?? "");
@@ -3110,6 +3140,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
               editDifferenceOpen: locked.editDifferenceOpen,
               shopeeWalletCreditedAt: locked.shopeeWalletCreditedAt,
               shopeeSurplusQueuedAt: locked.shopeeSurplusQueuedAt,
+              shopeeReturnedAmount: locked.shopeeReturnedAmount != null ? Number(locked.shopeeReturnedAmount) : null,
               surplusPendingReturn: locked.surplusPendingReturn != null ? Number(locked.surplusPendingReturn) : 0,
             },
           });

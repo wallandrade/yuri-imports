@@ -563,6 +563,7 @@ export type LockedEditRow = EditDifferenceOrder & {
   proofUrls?: string[] | string | null;
   shopeeWalletCreditedAt?: Date | string | null;
   shopeeSurplusQueuedAt?: Date | string | null;
+  shopeeReturnedAmount?: number | string | null;
 };
 
 /** Plano de dinheiro a partir da linha já travada. Duas edições seguidas não creditam a mesma sobra. */
@@ -574,7 +575,10 @@ export function recomputeLockedOrderEdit(input: {
 }) {
   const row = input.row;
   const paidAmount = row.paidAmount != null ? roundOrderMoney(row.paidAmount) : null;
-  const shopeeRouteReturned = shopeeRouteReturnedAmount(row);
+  const shopeeRouteReturned = shopeeRouteReturnedAmount({
+    ...row,
+    shopeeReturnedAmount: row.shopeeReturnedAmount,
+  });
   const editPlan = planSellerOrderItemEdit({
     actor: input.actor,
     currentStatus: String(row.status || ""),
@@ -753,7 +757,10 @@ export function pendingNetEditSettlement(input: OrderCoverInput & {
     newTotal: input.merchandiseTotal,
   });
   const amountToCollect = roundOrderMoney(Math.max(0, roundOrderMoney(input.merchandiseTotal) - plan.nextStoreCreditUsed));
-  const storedTotal = amountToCollect <= 0.01 ? plan.nextStoreCreditUsed : amountToCollect;
+  const merchandise = roundOrderMoney(input.merchandiseTotal);
+  const storedTotal = amountToCollect <= 0.01
+    ? merchandise
+    : amountToCollect;
   const previousDue = roundOrderMoney(input.total);
   return {
     storedTotal,
@@ -778,13 +785,14 @@ export function shouldFillMissingPaidAmount(input: {
 export function shopeeRouteReturnedAmount(input: {
   shopeeWalletCreditedAt?: Date | string | null;
   shopeeSurplusQueuedAt?: Date | string | null;
+  shopeeReturnedAmount?: number | string | null;
   total?: number | string | null;
   paidAmount?: number | string | null;
 }): number {
   if (input.shopeeSurplusQueuedAt != null && input.shopeeSurplusQueuedAt !== "") return 0;
+  const stored = roundOrderMoney(input.shopeeReturnedAmount);
+  if (stored > 0.01) return stored;
   if (input.shopeeWalletCreditedAt == null || input.shopeeWalletCreditedAt === "") return 0;
-  const total = roundOrderMoney(input.total);
-  if (total > 0.01) return total;
   const paid = roundOrderMoney(input.paidAmount);
   return paid > 0.01 ? paid : 0;
 }

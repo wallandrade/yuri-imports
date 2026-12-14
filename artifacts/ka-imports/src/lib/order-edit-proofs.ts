@@ -60,6 +60,7 @@ export function previewOrderEditSettlement(input: {
   storeCreditUsed?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
+  surplusPendingReturn?: number | null;
   subtotal?: number | null;
   shippingCost?: number | null;
   insuranceAmount?: number | null;
@@ -82,6 +83,7 @@ export function previewOrderEditSettlement(input: {
     storeCreditUsed: input.storeCreditUsed,
     storeCreditFromEdit: input.storeCreditFromEdit,
     storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
+    surplusPendingReturn: input.surplusPendingReturn,
     status: input.status,
     total: orderTotal,
     subtotal: input.subtotal,
@@ -113,6 +115,7 @@ export function previewOrderEditSettlement(input: {
       storeCreditUsed: input.storeCreditUsed,
       storeCreditFromEdit: input.storeCreditFromEdit,
       storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
+      surplusPendingReturn: input.surplusPendingReturn,
       status: input.status,
       total: merchandise,
       legacyCoveredTotal: orderTotal,
@@ -134,6 +137,7 @@ export function openOrderEditBalance(input: {
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
+  surplusPendingReturn?: number | null;
   editDifferenceOpen: boolean | number | string | null;
 }): number {
   return openEditBalance(input);

@@ -429,8 +429,7 @@ test("falha na carteira não deixa total 0 com o crédito antigo", () => {
     status: "pending",
   });
   assert.equal(blocked?.amountToCollect, 0);
-  assert.ok((blocked?.storedTotal ?? 0) !== 0 || (blocked?.storedTotal ?? 0) === 30);
-  assert.notEqual(blocked?.storedTotal, 0);
+  assert.equal(blocked?.storedTotal, 30);
 });
 
 test("PIX pendente com saldo editado troca o PIX e não soma outra cobrança", () => {
@@ -762,7 +761,34 @@ test("crédito Shopee já devolvido não entra de novo na edição para baixo", 
   assert.equal(without.walletCredit, 0);
   assert.equal(without.pendingIncrease, 30);
   assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: null, total: 100, paidAmount: 100 }), 0);
-  assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: "2026-12-14", total: 100, paidAmount: 100 }), 100);
+  assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: "2026-12-14", shopeeReturnedAmount: 100, total: 40, paidAmount: 100 }), 100);
+  const afterEdit = planOrderEditSurplusDisposition({
+    status: "paid",
+    total: 40,
+    paidAmount: 100,
+    subtotal: 40,
+    shopeeRouteReturned: 100,
+    editDifferenceOpen: false,
+    newTotal: 40,
+  });
+  assert.equal(afterEdit.pendingIncrease, 0);
+  assert.equal(afterEdit.walletCredit, 0);
+  const twice = applySerializedEdits({
+    start: {
+      status: "paid",
+      total: 40,
+      paidAmount: 100,
+      subtotal: 40,
+      editDifferenceOpen: false,
+      shopeeWalletCreditedAt: "2026-12-14",
+      shopeeReturnedAmount: 100,
+      surplusPendingReturn: 0,
+    },
+    merchandiseTotal: 40,
+    times: 2,
+  });
+  assert.equal(twice.pending, 0);
+  assert.equal(twice.credited, 0);
 });
 
 test("dois envios concorrentes na mesma cobrança guardam os dois arquivos", async () => {
@@ -963,6 +989,9 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusRoute, /lockOrderForWallet/);
   assert.match(statusRoute, /manualPaidAuditDetail/);
   assert.match(statusRoute, /notInArray\(ordersTable\.status, \["paid", "completed"\]\)/);
+  assert.match(statusRoute, /eq\(ordersTable\.status, locked\.status\)/);
+  assert.match(statusRoute, /A diferença continua aberta/);
+  assert.match(statusRoute, /paidCommit\.effects/);
   assert.match(statusRoute, /mysqlAffectedRows\(updateResult\)/);
   const paidEffects = statusRoute.slice(statusRoute.indexOf("paidCommit = decided"));
   assert.ok(paidEffects.indexOf("incrementCouponUse") > 0);
@@ -992,6 +1021,8 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   const applySource = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "difference-charge-apply.ts"), "utf8");
   const lockedApply = applySource.slice(applySource.indexOf("onlyIfAwaitingPayment"));
   assert.ok(lockedApply.indexOf('.for("update")') < lockedApply.indexOf("legacyChargeCallbackMayApply"));
+  assert.equal(lockedApply.includes("orderStatus: null"), false);
+  assert.match(lockedApply, /orderStatus: order\.status/);
   assert.match(lockedApply, /eq\(ordersTable\.status, "awaiting_payment"\)/);
   assert.match(orders, /surplus-return/);
   assert.match(orders, /planSurplusPayout/);
@@ -1013,6 +1044,9 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.ok(webhooks.indexOf("applyConfirmedDifferenceCharge") < webhooks.lastIndexOf("charge_paid"));
   const shopee = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "shopee-route.ts"), "utf8");
   assert.match(shopee, /openEditBalance/);
+  const creditShopee = shopee.slice(shopee.indexOf("export async function creditShopeeRouteWallet"));
+  assert.ok(creditShopee.indexOf('.for("update")') < creditShopee.indexOf("shopeeReturnedAmount:"));
+  assert.match(creditShopee, /isNull\(ordersTable.shopeeSurplusQueuedAt\)/);
   const markSent = slice(shopee, "export async function markOrderEnviadoWithoutInventory", "const shopeeRouteInboundStore");
   assert.ok(markSent.indexOf('.for("update")') < markSent.indexOf("openEditBalance"));
   assert.match(markSent, /db\.transaction/);
@@ -1031,6 +1065,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   const schema = readFileSync(path.resolve(path.dirname(root), "runtime-schema.ts"), "utf8");
   assert.match(schema, /mysqlErrno\(err\) === 1060/);
   assert.match(schema, /edit_difference_open/);
+  assert.match(schema, /shopee_returned_amount/);
   assert.match(schema, /order_balance_applied/);
   const publicCharge = slice(charges, 'router.post("/custom-charges"', "\nrouter.");
   assert.match(publicCharge, /acceptedPublicSellerCode/);

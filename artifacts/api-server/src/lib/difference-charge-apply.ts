@@ -182,14 +182,6 @@ export async function applyConfirmedDifferenceCharge(input: {
         orderId: charge.orderId,
       };
     }
-    if (input.onlyIfAwaitingPayment && !legacyChargeCallbackMayApply({
-      tokenValid: true,
-      chargeStatus: charge.status,
-      hasOrder: Boolean(charge.orderId),
-      orderStatus: null,
-    })) {
-      throw new Error("CHARGE_STATUS_CHANGED");
-    }
     if (!charge.orderId) {
       return {
         ...NOT_APPLIED,

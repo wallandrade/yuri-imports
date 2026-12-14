@@ -49,6 +49,7 @@ export type ShopeeRouteOrderRow = {
   shopeeWalletCreditedAt: Date | null;
   shopeeSurplusQueuedAt: Date | null;
   surplusPendingReturn: string | number | null;
+  shopeeReturnedAmount: string | number | null;
 };
 
 type AdminScope = {
@@ -76,6 +77,7 @@ const orderColumns = {
   shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
   shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
   surplusPendingReturn: ordersTable.surplusPendingReturn,
+  shopeeReturnedAmount: ordersTable.shopeeReturnedAmount,
 };
 
 function adminOrderWhere(orderId: string, scope: AdminScope) {
@@ -398,19 +400,36 @@ export async function creditShopeeRouteWallet(order: ShopeeRouteOrderRow, req: R
     const availableCredit = await getStoreCreditBalance(userId);
     return { ok: true, already: true, amount, userId, availableCredit, order };
   }
-  const now = new Date();
-  const pending = roundOrderMoney(Number(order.surplusPendingReturn || 0) + amount);
-  const wrote = await db.update(ordersTable).set({
-    shopeeSurplusQueuedAt: now,
-    surplusPendingReturn: pending.toFixed(2),
-    updatedAt: now,
-  }).where(and(eq(ordersTable.id, order.id), isNull(ordersTable.shopeeSurplusQueuedAt), isNull(ordersTable.shopeeWalletCreditedAt)));
+  const queued = await db.transaction(async (tx) => {
+    const [locked] = await tx.select({
+      surplusPendingReturn: ordersTable.surplusPendingReturn,
+      shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
+      shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
+      total: ordersTable.total,
+      paidAmount: ordersTable.paidAmount,
+    }).from(ordersTable).where(eq(ordersTable.id, order.id)).for("update").limit(1);
+    if (!locked) return { wrote: 0, amount };
+    if (locked.shopeeSurplusQueuedAt || locked.shopeeWalletCreditedAt) return { wrote: 0, amount };
+    const fixed = shopeeCreditAmount(locked.total, locked.paidAmount);
+    const pending = roundOrderMoney(Number(locked.surplusPendingReturn || 0) + fixed);
+    const wrote = await tx.update(ordersTable).set({
+      shopeeSurplusQueuedAt: new Date(),
+      shopeeReturnedAmount: fixed.toFixed(2),
+      surplusPendingReturn: pending.toFixed(2),
+      updatedAt: new Date(),
+    }).where(and(
+      eq(ordersTable.id, order.id),
+      isNull(ordersTable.shopeeSurplusQueuedAt),
+      isNull(ordersTable.shopeeWalletCreditedAt),
+    ));
+    return { wrote: mysqlAffectedRows(wrote), amount: fixed };
+  });
   const saved = (await reloadOrder(order.id)) || order;
-  if (mysqlAffectedRows(wrote) !== 1) {
+  if (queued.wrote !== 1) {
     const availableCredit = await getStoreCreditBalance(userId);
-    return { ok: true, already: true, amount, userId, availableCredit, order: saved };
+    return { ok: true, already: true, amount: queued.amount, userId, availableCredit, order: saved };
   }
-  recordAdminActivity(req, order.id, "shopee_wallet_credit", `Sobra de ${formatBrl(amount)} ficou pendente`);
+  recordAdminActivity(req, order.id, "shopee_wallet_credit", `Sobra de ${formatBrl(queued.amount)} ficou pendente`);
   const availableCredit = await getStoreCreditBalance(userId);
-  return { ok: true, already: false, amount, userId, availableCredit, order: saved };
+  return { ok: true, already: false, amount: queued.amount, userId, availableCredit, order: saved };
 }
