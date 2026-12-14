@@ -45,6 +45,10 @@ export const ordersTable = mysqlTable("orders", {
   storeCreditFromEdit: decimal("store_credit_from_edit", { precision: 10, scale: 2 }),
   /** Soma de reducao que o admin escolheu nao enviar a carteira. Entra no prepaid efetivo para nao creditar depois. */
   storeCreditWithheldFromEdit: decimal("store_credit_withheld_from_edit", { precision: 10, scale: 2 }),
+  /** Sobra calculada na edição, ainda não enviada à carteira nem marcada como devolvida por fora. */
+  surplusPendingReturn: decimal("surplus_pending_return", { precision: 10, scale: 2 }).notNull().default("0.00"),
+  /** A rota Shopee já guardou a sobra como pendente. Não é crédito na carteira. */
+  shopeeSurplusQueuedAt: timestamp("shopee_surplus_queued_at"),
   /** 1 só quando uma edição subiu o preço de um pedido que já tinha cobertura. Pedido aguardando o primeiro pagamento fica 0. */
   editDifferenceOpen: boolean("edit_difference_open").notNull().default(false),
   total: decimal("total", { precision: 10, scale: 2 }).notNull(),

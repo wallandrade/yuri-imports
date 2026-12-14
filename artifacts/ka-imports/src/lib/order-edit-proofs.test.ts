@@ -111,7 +111,8 @@ test("prévia do crédito mede pelo valor coberto, não pelo total antigo", () =
   });
   assert.equal(raised.covered, 100);
   assert.equal(raised.increase, 0);
-  assert.equal(raised.toWallet, 10);
+  assert.equal(raised.toWallet, 0);
+  assert.equal(raised.pendingReturn, 10);
   const gap = previewOrderEditSettlement({
     newTotal: 150,
     orderTotal: 100,
@@ -143,7 +144,8 @@ test("a caixa marcada segura o crédito já aplicado e a prévia não manda nada
     keepInStore: false,
   });
   assert.equal(open.covered, 150);
-  assert.equal(open.toWallet, 30);
+  assert.equal(open.toWallet, 0);
+  assert.equal(open.pendingReturn, 30);
   assert.equal(open.keptInStore, 0);
   const kept = previewOrderEditSettlement({
     newTotal: 120,
@@ -153,7 +155,8 @@ test("a caixa marcada segura o crédito já aplicado e a prévia não manda nada
     keepInStore: true,
   });
   assert.equal(kept.toWallet, 0);
-  assert.equal(kept.keptInStore, 30);
+  assert.equal(kept.pendingReturn, 30);
+  assert.equal(kept.keptInStore, 0);
   const creditOnly = previewOrderEditSettlement({
     newTotal: 100,
     paidAmount: null,

@@ -118,6 +118,8 @@ import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-lo
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
 import { creditOrderEditSurplus, resolveCustomerUserIdForOrder } from "../lib/order-edit-surplus";
+import { planSurplusPayout } from "../lib/order-edit-surplus-policy";
+import { applyStoreCredit } from "../lib/store-credits";
 import { lockOrderForWallet, type StoreCreditTx } from "../lib/store-credits";
 import {
   extraQuantityForItem,
@@ -3062,23 +3064,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       updates.paidAmount = String(recordedPaidAmount);
     }
 
-    const creditEmail = nextClientEmail !== undefined ? nextClientEmail : current[0].clientEmail;
-    const creditDocument = nextClientDocument !== undefined ? nextClientDocument : current[0].clientDocument;
-    const willCredit = orderEditWillCreditWallet(newStatus, surplusPlan.walletCredit, skipWalletCredit === true);
-    const creditUserId = willCredit
-      ? await resolveCustomerUserIdForOrder({
-        userId: current[0].userId,
-        clientEmail: creditEmail,
-        clientDocument: creditDocument,
-      })
-      : String(current[0].userId || "").trim() || null;
-    if (willCredit && !creditUserId) {
-      res.status(409).json({
-        error: "WALLET_CREDIT_FAILED",
-        message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
-      });
-      return;
-    }
+    let settledEmail = current[0].clientEmail;
+    let settledDocument = current[0].clientDocument;
+    const willCredit = false;
+    const creditUserId = String(current[0].userId || "").trim() || null;
 
     let walletCredit: Awaited<ReturnType<typeof creditOrderEditSurplus>> = {
       credited: 0,
@@ -3096,6 +3085,8 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           await lockOrderForWallet(tx, id);
           const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
           if (!locked) throw new Error("ORDER_NOT_FOUND");
+          settledEmail = locked.clientEmail;
+          settledDocument = locked.clientDocument;
           lockedPlan = recomputeLockedOrderEdit({
             merchandiseTotal: total,
             skipWallet: skipWalletCredit === true,
@@ -3118,13 +3109,17 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
               proofUrls: locked.proofUrls,
               editDifferenceOpen: locked.editDifferenceOpen,
               shopeeWalletCreditedAt: locked.shopeeWalletCreditedAt,
+              shopeeSurplusQueuedAt: locked.shopeeSurplusQueuedAt,
+              surplusPendingReturn: locked.surplusPendingReturn != null ? Number(locked.surplusPendingReturn) : 0,
             },
           });
           settledStatus = lockedPlan.status;
+          const pendingNext = roundOrderMoney(roundOrderMoney(locked.surplusPendingReturn) + lockedPlan.surplus.pendingIncrease);
           const orderPatch = {
             ...updates,
             total: String(lockedPlan.storedTotal),
             status: lockedPlan.status,
+            ...(lockedPlan.surplus.pendingIncrease > 0.01 ? { surplusPendingReturn: pendingNext.toFixed(2) } : {}),
           };
           if (lockedPlan.recordPaidAmount != null) {
             orderPatch.paidAmount = lockedPlan.recordPaidAmount.toFixed(2);
@@ -3140,8 +3135,8 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           return creditOrderEditSurplus({
             id,
             userId: creditUserId,
-            clientEmail: creditEmail,
-            clientDocument: creditDocument,
+            clientEmail: settledEmail,
+            clientDocument: settledDocument,
             storeCreditFromEdit: ready.storeCreditFromEdit,
             storeCreditWithheldFromEdit: ready.storeCreditWithheldFromEdit,
             storeCreditUsed: ready.storeCreditUsed,
@@ -3232,6 +3227,87 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
   } catch (err) {
     console.error("Edit order error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao editar pedido." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/orders/:id/surplus-return  (admin principal)
+// Envia a sobra pendente para a carteira ou marca como devolvida por fora.
+// ---------------------------------------------------------------------------
+router.post("/admin/orders/:id/surplus-return", requireAdminAuth, forbidSellerStaff, async (req, res) => {
+  try {
+    const scope = getAdminScope(req);
+    if (!scope?.isPrimary) {
+      res.status(403).json({ error: "PRIMARY_REQUIRED", message: "Só o admin principal pode devolver a sobra." });
+      return;
+    }
+    let id = req.params.id;
+    if (Array.isArray(id)) id = id[0];
+    const body = (req.body || {}) as { mode?: string; amount?: number };
+    const mode = body.mode === "outside" ? "outside" : "send";
+    const outcome = await db.transaction(async (tx) => {
+      await lockOrderForWallet(tx, id);
+      const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
+      if (!locked) return { error: "NOT_FOUND" as const };
+      const plan = planSurplusPayout({ pending: locked.surplusPendingReturn, amount: body.amount });
+      if (!plan.ok) return { error: "NO_SURPLUS" as const };
+      let userId: string | null = null;
+      if (mode === "send") {
+        userId = await resolveCustomerUserIdForOrder({
+          userId: locked.userId,
+          clientEmail: locked.clientEmail,
+          clientDocument: locked.clientDocument,
+        }, tx);
+        if (!userId) return { error: "NO_ACCOUNT" as const };
+        await applyStoreCredit({
+          userId,
+          amount: plan.amount,
+          type: "order_edit_surplus",
+          orderId: id,
+          note: `Sobra devolvida do pedido ${id}`,
+          accumulate: true,
+        }, tx);
+      }
+      const fromEdit = roundOrderMoney(locked.storeCreditFromEdit);
+      const withheld = roundOrderMoney(locked.storeCreditWithheldFromEdit);
+      const wrote = await tx.update(ordersTable).set({
+        surplusPendingReturn: plan.pendingAfter.toFixed(2),
+        ...(mode === "send"
+          ? { storeCreditFromEdit: roundOrderMoney(fromEdit + plan.amount).toFixed(2) }
+          : { storeCreditWithheldFromEdit: roundOrderMoney(withheld + plan.amount).toFixed(2) }),
+        updatedAt: new Date(),
+      }).where(and(
+        eq(ordersTable.id, id),
+        eq(ordersTable.surplusPendingReturn, locked.surplusPendingReturn ?? "0.00"),
+      ));
+      if (mysqlAffectedRows(wrote) !== 1) throw new Error("SURPLUS_RACE");
+      return { error: null, amount: plan.amount, pendingAfter: plan.pendingAfter, userId };
+    });
+    if (outcome.error === "NOT_FOUND") {
+      res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
+      return;
+    }
+    if (outcome.error === "NO_ACCOUNT") {
+      res.status(409).json({ error: "NO_ACCOUNT", message: "Este pedido não tem conta de cliente para receber a sobra." });
+      return;
+    }
+    if (outcome.error) {
+      res.status(409).json({ error: "NO_SURPLUS", message: "Não há sobra pendente nesse valor." });
+      return;
+    }
+    const who = scope.username;
+    recordAdminActivity(
+      req,
+      id,
+      "surplus_return",
+      mode === "send" ? "Enviou a sobra para a carteira" : "Marcou a sobra como devolvida por fora",
+      `R$ ${outcome.amount.toFixed(2)} por ${who}`,
+    );
+    const [saved] = await db.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
+    res.json({ ok: true, amount: outcome.amount, pending: outcome.pendingAfter, order: saved ? mapOrder(saved) : null });
+  } catch (err) {
+    console.error("Surplus return error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Não foi possível devolver a sobra." });
   }
 });
 
@@ -3538,6 +3614,7 @@ function mapOrder(o: typeof ordersTable.$inferSelect) {
     storeCreditFromEdit: o.storeCreditFromEdit ? Number(o.storeCreditFromEdit) : 0,
     storeCreditWithheldFromEdit: o.storeCreditWithheldFromEdit ? Number(o.storeCreditWithheldFromEdit) : 0,
     editDifferenceOpen: Boolean(o.editDifferenceOpen),
+    surplusPendingReturn: o.surplusPendingReturn != null ? Number(o.surplusPendingReturn) : 0,
     total:               Number(o.total),
     status:              o.status,
     paymentMethod:       o.paymentMethod || "pix",

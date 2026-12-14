@@ -258,6 +258,8 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
     { name: "store_credit_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_from_edit DECIMAL(10,2) NULL" },
     { name: "store_credit_withheld_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_withheld_from_edit DECIMAL(10,2) NULL" },
     { name: "edit_difference_open", sql: "ALTER TABLE orders ADD COLUMN edit_difference_open TINYINT(1) NOT NULL DEFAULT 0" },
+    { name: "surplus_pending_return", sql: "ALTER TABLE orders ADD COLUMN surplus_pending_return DECIMAL(10,2) NOT NULL DEFAULT 0.00" },
+    { name: "shopee_surplus_queued_at", sql: "ALTER TABLE orders ADD COLUMN shopee_surplus_queued_at TIMESTAMP NULL" },
     {
       name: "observation_visible_to_customer",
       sql: "ALTER TABLE orders ADD COLUMN observation_visible_to_customer TINYINT(1) NOT NULL DEFAULT 0",
@@ -290,8 +292,9 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
 
   for (const definition of definitions) {
     if (!(await columnExists("orders", definition.name, databaseName))) {
-      if (definition.name === "edit_difference_open") await addColumnIgnoreDuplicate(definition.sql);
-      else await pool.query(definition.sql);
+      if (definition.name === "edit_difference_open" || definition.name === "surplus_pending_return" || definition.name === "shopee_surplus_queued_at") {
+        await addColumnIgnoreDuplicate(definition.sql);
+      } else await pool.query(definition.sql);
     }
   }
 

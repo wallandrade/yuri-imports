@@ -281,24 +281,12 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
         return;
       }
 
-      const parent = existing[0].orderId
-        ? (await db.select({ status: ordersTable.status }).from(ordersTable).where(eq(ordersTable.id, existing[0].orderId)).limit(1))[0]
-        : null;
-      if (!legacyChargeCallbackMayApply({
-        tokenValid: true,
-        chargeStatus: existing[0].status,
-        hasOrder: Boolean(existing[0].orderId),
-        orderStatus: parent?.status ?? null,
-      })) {
-        res.json({ ok: true, ignored: true, reason: "status" });
-        return;
-      }
-
       if (existing[0]) {
         const applied = await applyConfirmedDifferenceCharge({
           chargeId,
           gatewayAmount: null,
           incomingTransactionId: body.transactionId,
+          onlyIfAwaitingPayment: true,
         });
         if (applied.chargeBecamePaid) {
           broadcastNotification({ type: "charge_paid", data: { id: chargeId } });

@@ -1,7 +1,7 @@
 import { customChargesTable, db, ordersTable } from "@workspace/db";
 import { and, eq, ne } from "drizzle-orm";
 import { affectedRowsOf } from "./pix-settlement";
-import { appendPaymentProof, differenceChargeMayPropagate, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
+import { appendPaymentProof, differenceChargeMayPropagate, legacyChargeCallbackMayApply, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
 
 export type DifferenceChargeApplyResult = {
   found: boolean;
@@ -99,6 +99,8 @@ export async function applyConfirmedDifferenceCharge(input: {
   gatewayAmount?: number | null;
   incomingTransactionId?: string | null;
   proofUrl?: string | null;
+  /** Callback legado: cobrança e pedido precisam seguir em awaiting_payment na linha travada. */
+  onlyIfAwaitingPayment?: boolean;
 }): Promise<DifferenceChargeApplyResult> {
   return db.transaction(async (tx) => {
     const [charge] = await tx
@@ -144,6 +146,19 @@ export async function applyConfirmedDifferenceCharge(input: {
         orderId: charge.orderId,
       };
     }
+    if (input.onlyIfAwaitingPayment) {
+      const lockedOrder = charge.orderId
+        ? (await tx.select().from(ordersTable).where(eq(ordersTable.id, charge.orderId)).for("update").limit(1))[0]
+        : null;
+      if (!legacyChargeCallbackMayApply({
+        tokenValid: true,
+        chargeStatus: charge.status,
+        hasOrder: Boolean(charge.orderId),
+        orderStatus: lockedOrder?.status ?? null,
+      })) {
+        return { ...NOT_APPLIED, found: true, duplicate: true, orderId: charge.orderId };
+      }
+    }
     const claimed = await tx.update(customChargesTable).set({
       status: "paid",
       orderBalanceApplied: true,
@@ -151,7 +166,9 @@ export async function applyConfirmedDifferenceCharge(input: {
       updatedAt: new Date(),
     }).where(and(
       eq(customChargesTable.id, charge.id),
-      ne(customChargesTable.status, "paid"),
+      input.onlyIfAwaitingPayment
+        ? eq(customChargesTable.status, "awaiting_payment")
+        : ne(customChargesTable.status, "paid"),
       eq(customChargesTable.orderBalanceApplied, false),
     ));
     if (affectedRowsOf(claimed) !== 1) {
@@ -164,6 +181,14 @@ export async function applyConfirmedDifferenceCharge(input: {
         proofUrls: Boolean(metadata.proofUrl) && wrote ? merged?.proofUrls ?? null : null,
         orderId: charge.orderId,
       };
+    }
+    if (input.onlyIfAwaitingPayment && !legacyChargeCallbackMayApply({
+      tokenValid: true,
+      chargeStatus: charge.status,
+      hasOrder: Boolean(charge.orderId),
+      orderStatus: null,
+    })) {
+      throw new Error("CHARGE_STATUS_CHANGED");
     }
     if (!charge.orderId) {
       return {
@@ -191,18 +216,31 @@ export async function applyConfirmedDifferenceCharge(input: {
         orderId: charge.orderId,
       };
     }
+    if (input.onlyIfAwaitingPayment && !legacyChargeCallbackMayApply({
+      tokenValid: true,
+      chargeStatus: charge.status,
+      hasOrder: true,
+      orderStatus: order.status,
+    })) {
+      throw new Error("ORDER_STATUS_CHANGED");
+    }
     const plan = planDifferenceChargeApply({
       alreadyApplied: false,
       chargeAmount: Number(charge.amount ?? 0),
       gatewayAmount: input.gatewayAmount,
       order: moneyFromOrder(order),
     });
-    await tx.update(ordersTable).set({
+    const orderWrote = await tx.update(ordersTable).set({
       status: plan.status,
       paidAmount: plan.paidAmount.toFixed(2),
       editDifferenceOpen: plan.editDifferenceOpen,
       updatedAt: new Date(),
-    }).where(eq(ordersTable.id, order.id));
+    }).where(input.onlyIfAwaitingPayment
+      ? and(eq(ordersTable.id, order.id), eq(ordersTable.status, "awaiting_payment"))
+      : eq(ordersTable.id, order.id));
+    if (input.onlyIfAwaitingPayment && affectedRowsOf(orderWrote) !== 1) {
+      throw new Error("ORDER_STATUS_CHANGED");
+    }
     return {
       found: true,
       duplicate: false,

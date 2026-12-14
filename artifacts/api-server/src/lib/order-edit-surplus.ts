@@ -11,7 +11,7 @@ import {
   surplusOrderPatch,
   type OrderEditSurplusDisposition,
 } from "./order-edit-surplus-policy";
-import { applyStoreCredit, type StoreCreditTx } from "./store-credits";
+import { type StoreCreditTx } from "./store-credits";
 
 export type OrderEditWalletCreditResult = {
   credited: number;
@@ -117,20 +117,8 @@ export async function creditOrderEditSurplus(order: {
     return { credited: 0, skipped: "no_account", balance: null, userId: null };
   }
 
-  let credited = 0;
-  let balance: number | null = null;
-  if (plan.walletCredit > 0.01 && userId) {
-    const result = await applyStoreCredit({
-      userId,
-      amount: plan.walletCredit,
-      type: "order_edit_surplus",
-      orderId: order.id,
-      note: `Sobra da edicao do pedido ${order.id}`,
-      accumulate: true,
-    }, order.tx);
-    credited = Math.abs(result.applied);
-    balance = result.balance;
-  }
+  const credited = 0;
+  const balance: number | null = null;
 
   const appliedPatch = surplusOrderPatch({
     plan,

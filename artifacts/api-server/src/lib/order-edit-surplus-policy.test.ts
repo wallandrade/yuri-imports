@@ -26,6 +26,7 @@ import {
   manualChargeMayMarkPaid,
   planDifferenceChargeApply,
   planSettledChargeMetadata,
+  planSurplusPayout,
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
@@ -236,9 +237,9 @@ test("pedido misto de PIX e crédito não cria saldo e a caixa segura a reduçã
     paidAmount: 70,
     storeCreditUsed: 30,
   });
-  assert.equal(open.walletCredit, 20);
-  assert.equal(open.nextStoreCreditUsed, 10);
-  assert.equal(open.fromEditIncrease, 0);
+  assert.equal(open.walletCredit, 0);
+  assert.equal(open.pendingIncrease, 20);
+  assert.equal(open.nextStoreCreditUsed, 30);
   const kept = planOrderEditSurplusDisposition({
     newTotal: 80,
     paidAmount: 70,
@@ -246,8 +247,7 @@ test("pedido misto de PIX e crédito não cria saldo e a caixa segura a reduçã
     skipWallet: true,
   });
   assert.equal(kept.walletCredit, 0);
-  assert.equal(kept.nextStoreCreditUsed, 10);
-  assert.equal(kept.withheldIncrease, 0);
+  assert.equal(kept.pendingIncrease, 20);
   const keptPix = planOrderEditSurplusDisposition({
     newTotal: 50,
     paidAmount: 70,
@@ -255,8 +255,8 @@ test("pedido misto de PIX e crédito não cria saldo e a caixa segura a reduçã
     skipWallet: true,
   });
   assert.equal(keptPix.walletCredit, 0);
-  assert.equal(keptPix.nextStoreCreditUsed, 0);
-  assert.equal(keptPix.withheldIncrease, 20);
+  assert.equal(keptPix.pendingIncrease, 50);
+  assert.equal(keptPix.withheldIncrease, 0);
 });
 
 const TWO_PROOFS = [
@@ -538,14 +538,14 @@ test("concluído com total ainda coberto não volta para pago", () => {
 test("pedido pago legado sem paidAmount devolve a sobra uma vez", () => {
   const start = { status: "paid", total: 440, paidAmount: null, storeCreditUsed: 0, editDifferenceOpen: false };
   const twice = applySerializedEdits({ start, merchandiseTotal: 350, times: 2 });
-  assert.equal(twice.credited, 90);
-  assert.equal(twice.storeCreditFromEdit, 90);
+  assert.equal(twice.credited, 0);
+  assert.equal(twice.pending, 90);
+  assert.equal(twice.storeCreditFromEdit, 0);
   assert.equal(twice.paidAmount, 440);
-  assert.equal(twice.storeCreditWithheldFromEdit, 0);
   const kept = applySerializedEdits({ start, merchandiseTotal: 350, times: 2, skipWallet: true });
   assert.equal(kept.credited, 0);
+  assert.equal(kept.pending, 90);
   assert.equal(kept.storeCreditFromEdit, 0);
-  assert.equal(kept.storeCreditWithheldFromEdit, 90);
   assert.equal(kept.paidAmount, 440);
 });
 
@@ -668,7 +668,7 @@ test("cobrança de diferença soma uma vez e o limitado não marca paga", () => 
   assert.match(applySource, /affectedRowsOf\(claimed\) !== 1/);
   const settled = applySource.slice(
     applySource.indexOf("if (!differenceChargeMayPropagate"),
-    applySource.indexOf("const claimed"),
+    applySource.indexOf("if (input.onlyIfAwaitingPayment)"),
   );
   assert.match(settled, /saveMetadata\(\)/);
   assert.equal(settled.includes("ordersTable"), false);
@@ -735,6 +735,17 @@ test("comprovante e PIX em cobrança já paga gravam o arquivo e não somam", ()
   assert.ok(direct.indexOf("if (applied.duplicate || !applied.applied)") < direct.indexOf("ensureOrderCommission"));
 });
 
+test("admin principal envia a sobra uma vez e o limitado não passa da regra", () => {
+  const first = planSurplusPayout({ pending: 90 });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.equal(first.amount, 90);
+  assert.equal(first.pendingAfter, 0);
+  assert.equal(planSurplusPayout({ pending: first.pendingAfter }).ok, false);
+  assert.equal(planSurplusPayout({ pending: 90, amount: 200 }).ok, false);
+  assert.equal(manualChargeMayMarkPaid(false), false);
+});
+
 test("crédito Shopee já devolvido não entra de novo na edição para baixo", () => {
   const order = {
     status: "paid",
@@ -746,8 +757,10 @@ test("crédito Shopee já devolvido não entra de novo na edição para baixo", 
   };
   const withCredit = planOrderEditSurplusDisposition({ ...order, newTotal: 70 });
   assert.equal(withCredit.walletCredit, 0);
+  assert.equal(withCredit.pendingIncrease, 0);
   const without = planOrderEditSurplusDisposition({ ...order, shopeeRouteReturned: 0, newTotal: 70 });
-  assert.equal(without.walletCredit, 30);
+  assert.equal(without.walletCredit, 0);
+  assert.equal(without.pendingIncrease, 30);
   assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: null, total: 100, paidAmount: 100 }), 0);
   assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: "2026-12-14", total: 100, paidAmount: 100 }), 100);
 });
@@ -881,11 +894,12 @@ test("duas edições 440 para 350 creditam 90 uma vez", async () => {
     merchandiseTotal: 350,
     times: 2,
   });
-  assert.equal(twice.credited, 90);
-  assert.equal(twice.storeCreditFromEdit, 90);
+  assert.equal(twice.credited, 0);
+  assert.equal(twice.pending, 90);
+  assert.equal(twice.storeCreditFromEdit, 0);
   assert.equal(twice.total, 350);
 
-  let row = { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440, editDifferenceOpen: false as boolean | number | string | null };
+  let row = { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440, editDifferenceOpen: false as boolean | number | string | null, surplusPendingReturn: 0 };
   let locked = false;
   const waiters: Array<() => void> = [];
   async function withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -912,15 +926,16 @@ test("duas edições 440 para 350 creditam 90 uma vez", async () => {
         ...row,
         total: fresh.storedTotal,
         status: fresh.status,
-        storeCreditFromEdit: roundOrderMoney((row.storeCreditFromEdit || 0) + fresh.surplus.fromEditIncrease),
+        surplusPendingReturn: roundOrderMoney(roundOrderMoney(row.surplusPendingReturn) + fresh.surplus.pendingIncrease),
         storeCreditUsed: fresh.surplus.nextStoreCreditUsed,
       };
-      return fresh.surplus.walletCredit;
+      return fresh.surplus.pendingIncrease;
     });
   }
   const [first, second] = await Promise.all([edit(), edit()]);
   assert.equal(roundOrderMoney(first + second), 90);
-  assert.equal(row.storeCreditFromEdit, 90);
+  assert.equal(roundOrderMoney(row.surplusPendingReturn), 90);
+  assert.equal(row.storeCreditFromEdit, 0);
 });
 
 test("rotas de envio recusam diferença aberta e o webhook da transportadora não", () => {
@@ -973,7 +988,16 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(callback, /status\(401\)/);
   assert.match(callback, /gatewayAmount: null/);
   assert.equal(callback.includes("body.amount"), false);
-  assert.match(callback, /legacyChargeCallbackMayApply/);
+  assert.match(callback, /onlyIfAwaitingPayment: true/);
+  const applySource = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "difference-charge-apply.ts"), "utf8");
+  const lockedApply = applySource.slice(applySource.indexOf("onlyIfAwaitingPayment"));
+  assert.ok(lockedApply.indexOf('.for("update")') < lockedApply.indexOf("legacyChargeCallbackMayApply"));
+  assert.match(lockedApply, /eq\(ordersTable\.status, "awaiting_payment"\)/);
+  assert.match(orders, /surplus-return/);
+  assert.match(orders, /planSurplusPayout/);
+  assert.match(orders, /PRIMARY_REQUIRED/);
+  assert.equal(slice(orders, 'router.post("/admin/orders/:id/surplus-return"', "\nrouter.").includes("req.body.clientEmail"), false);
+  assert.match(readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "order-edit-surplus.ts"), "utf8"), /const credited = 0/);
   const preconfirm = readFileSync(path.join(root, "payment-preconfirm.ts"), "utf8");
   const approve = slice(preconfirm, "async function review", "async function ");
   assert.ok(approve.indexOf('.for("update")') < approve.indexOf("reconcileManualPaidAmount"));

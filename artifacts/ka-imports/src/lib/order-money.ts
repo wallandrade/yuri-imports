@@ -32,6 +32,8 @@ export type OrderCoverInput = {
   editDifferenceOpen?: boolean | number | string | null;
   /** Crédito da rota Shopee já lançado na carteira. Conta como valor que já saiu. */
   shopeeRouteReturned?: number | string | null;
+  /** Sobra ainda pendente de devolução. Conta como valor que já saiu da cobertura. */
+  surplusPendingReturn?: number | string | null;
 };
 
 function isLegacySettledStatus(status: string | null | undefined): boolean {
@@ -72,7 +74,8 @@ export function coveredOrderAmount(input: OrderCoverInput): number {
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
   const returned = Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
     + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit))
-    + Math.max(0, roundOrderMoney(input.shopeeRouteReturned));
+    + Math.max(0, roundOrderMoney(input.shopeeRouteReturned))
+    + Math.max(0, roundOrderMoney(input.surplusPendingReturn));
   if (paid <= 0 && applied <= 0 && returned <= 0) {
     if (!isLegacySettledStatus(input.status)) return 0;
     const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
@@ -239,40 +242,49 @@ export function computeOrderEditSurplus(input: OrderCoverInput & { newTotal: num
 
 export type OrderEditSurplusDisposition = {
   covered: number;
-  /** O que entra na carteira. Com a caixa marcada, fica zero. */
+  /** A edição não credita carteira. Fica zero. */
   walletCredit: number;
   nextStoreCreditUsed: number;
-  /** Sobra do PIX que fica na loja. */
+  /** Sobra do PIX que fica na loja. A edição não usa mais este caminho. */
   withheldIncrease: number;
-  /** Sobra do PIX que foi para a carteira. */
+  /** Sobra do PIX que foi para a carteira. A edição não usa mais este caminho. */
   fromEditIncrease: number;
+  /** Sobra que fica pendente para o admin principal devolver. */
+  pendingIncrease: number;
 };
 
 /**
- * A caixa "não enviar saldo" retém o crédito já aplicado e a sobra do PIX.
- * Sem a caixa, os dois vão para a carteira. Nenhum dos dois nasce de paidAmount vazio.
+ * A sobra nunca entra na carteira sozinha. Fica pendente no pedido.
+ * O crédito já aplicado continua na cobertura. A caixa antiga não muda isso.
  */
 export function planOrderEditSurplusDisposition(input: OrderCoverInput & {
   newTotal: number;
   skipWallet?: boolean;
 }): OrderEditSurplusDisposition {
   const adjustment = orderEditCoverageAdjustment(input);
-  if (input.skipWallet) {
-    return {
-      covered: adjustment.covered,
-      walletCredit: 0,
-      nextStoreCreditUsed: adjustment.nextStoreCreditUsed,
-      withheldIncrease: adjustment.paidSurplus,
-      fromEditIncrease: 0,
-    };
-  }
+  const pendingIncrease = roundOrderMoney(adjustment.creditReturned + adjustment.paidSurplus);
   return {
     covered: adjustment.covered,
-    walletCredit: roundOrderMoney(adjustment.creditReturned + adjustment.paidSurplus),
-    nextStoreCreditUsed: adjustment.nextStoreCreditUsed,
+    walletCredit: 0,
+    nextStoreCreditUsed: Math.max(0, roundOrderMoney(input.storeCreditUsed)),
     withheldIncrease: 0,
-    fromEditIncrease: adjustment.paidSurplus,
+    fromEditIncrease: 0,
+    pendingIncrease: pendingIncrease > 0.01 ? pendingIncrease : 0,
   };
+}
+
+/** Quanto da sobra pendente esta ação pode usar. O valor vem do pedido, não do corpo. */
+export function planSurplusPayout(input: {
+  pending: number | string | null | undefined;
+  amount?: number | string | null;
+}): { ok: true; amount: number; pendingAfter: number } | { ok: false; reason: "none" | "too_much" } {
+  const pending = roundOrderMoney(input.pending);
+  if (pending <= 0.01) return { ok: false, reason: "none" };
+  const requested = input.amount == null || input.amount === ""
+    ? pending
+    : roundOrderMoney(input.amount);
+  if (requested <= 0.01 || requested > pending + 0.001) return { ok: false, reason: "too_much" };
+  return { ok: true, amount: requested, pendingAfter: roundOrderMoney(pending - requested) };
 }
 
 export function nextStatusAfterOrderEdit(input: {
@@ -551,6 +563,7 @@ export type LockedEditRow = EditDifferenceOrder & {
   proofUrl?: string | null;
   proofUrls?: string[] | string | null;
   shopeeWalletCreditedAt?: Date | string | null;
+  shopeeSurplusQueuedAt?: Date | string | null;
 };
 
 /** Plano de dinheiro a partir da linha já travada. Duas edições seguidas não creditam a mesma sobra. */
@@ -606,6 +619,7 @@ export function recomputeLockedOrderEdit(input: {
     legacyCoveredTotal: row.total,
     skipWallet: input.skipWallet,
     shopeeRouteReturned,
+    surplusPendingReturn: row.surplusPendingReturn,
   });
   const status = netEdit?.status || editPlan.status;
   const editDifferenceOpen = nextEditDifferenceOpen({
@@ -680,13 +694,13 @@ export function applySerializedEdits(input: {
   skipWallet?: boolean;
 }): {
   credited: number;
+  pending: number;
   storeCreditFromEdit: number;
   storeCreditWithheldFromEdit: number;
   total: number;
   paidAmount: number | null;
 } {
   let row = { ...input.start };
-  let credited = 0;
   const skipWallet = input.skipWallet === true;
   for (let i = 0; i < input.times; i += 1) {
     const fresh = recomputeLockedOrderEdit({
@@ -695,28 +709,18 @@ export function applySerializedEdits(input: {
       actor: { role: "admin", isPrimary: true },
       row,
     });
-    const applied = fresh.surplus.walletCredit;
-    credited = roundOrderMoney(credited + applied);
-    const patch = surplusOrderPatch({
-      plan: fresh.surplus,
-      credited: applied,
-      storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
-      storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
-      storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
-      skipWallet,
-    });
     row = {
       ...row,
       total: fresh.storedTotal,
       status: fresh.status,
       paidAmount: fresh.recordPaidAmount ?? fresh.paidAmount,
-      storeCreditFromEdit: patch.storeCreditFromEdit ?? roundOrderMoney(row.storeCreditFromEdit),
-      storeCreditWithheldFromEdit: patch.storeCreditWithheldFromEdit ?? roundOrderMoney(row.storeCreditWithheldFromEdit),
-      storeCreditUsed: patch.storeCreditUsed ?? fresh.surplus.nextStoreCreditUsed,
+      surplusPendingReturn: roundOrderMoney(roundOrderMoney(row.surplusPendingReturn) + fresh.surplus.pendingIncrease),
+      storeCreditUsed: fresh.surplus.nextStoreCreditUsed,
     };
   }
   return {
-    credited,
+    credited: 0,
+    pending: roundOrderMoney(row.surplusPendingReturn),
     storeCreditFromEdit: roundOrderMoney(row.storeCreditFromEdit),
     storeCreditWithheldFromEdit: roundOrderMoney(row.storeCreditWithheldFromEdit),
     total: roundOrderMoney(row.total),
@@ -774,9 +778,11 @@ export function shouldFillMissingPaidAmount(input: {
 /** Valor que a rota Shopee já devolveu. Sem a data do crédito, é zero. */
 export function shopeeRouteReturnedAmount(input: {
   shopeeWalletCreditedAt?: Date | string | null;
+  shopeeSurplusQueuedAt?: Date | string | null;
   total?: number | string | null;
   paidAmount?: number | string | null;
 }): number {
+  if (input.shopeeSurplusQueuedAt != null && input.shopeeSurplusQueuedAt !== "") return 0;
   if (input.shopeeWalletCreditedAt == null || input.shopeeWalletCreditedAt === "") return 0;
   const total = roundOrderMoney(input.total);
   if (total > 0.01) return total;

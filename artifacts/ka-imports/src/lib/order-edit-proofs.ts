@@ -68,6 +68,8 @@ export function previewOrderEditSettlement(input: {
   covered: number;
   toWallet: number;
   keptInStore: number;
+  /** Sobra que fica pendente. Não entra na carteira ao salvar. */
+  pendingReturn: number;
   increase: number;
   /** PIX pendente é trocado por este valor. Não soma com o PIX antigo. */
   replacesPendingPix: boolean;
@@ -121,10 +123,7 @@ export function previewOrderEditSettlement(input: {
     replacesPendingPix: Boolean(netEdit?.replacesPendingPix),
     amountToCollect,
   };
-  if (input.keepInStore) {
-    return { ...base, toWallet: 0, keptInStore: surplus };
-  }
-  return { ...base, toWallet: surplus, keptInStore: 0 };
+  return { ...base, toWallet: 0, keptInStore: 0, pendingReturn: surplus };
 }
 
 /** Diferença ainda não paga. Usa o mesmo valor coberto da API. */

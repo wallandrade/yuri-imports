@@ -4345,6 +4345,30 @@ export default function Admin() {
     finally { setKycStatusUpdating(null); }
   };
 
+  const sendOrderSurplus = async (orderId: string, mode: "send" | "outside") => {
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${orderId}/surplus-return`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json().catch(() => ({})) as { message?: string; order?: AdminOrder; amount?: number };
+      if (!res.ok) {
+        toast.error(data.message || "Não foi possível devolver a sobra.");
+        return;
+      }
+      if (data.order) {
+        setOrders((prev) => prev.map((order) => order.id === orderId ? { ...order, ...data.order } : order));
+        setEditOrderModal((current) => current && current.id === orderId ? { ...current, ...data.order } : current);
+      }
+      toast.success(mode === "send"
+        ? `Sobra de ${formatCurrency(Number(data.amount || 0))} enviada para a carteira.`
+        : "Sobra marcada como devolvida por fora.");
+    } catch {
+      toast.error("Não foi possível devolver a sobra.");
+    }
+  };
+
   const saveEditOrder = async () => {
     if (!editOrderModal || editItems.length === 0) { toast.error("Adicione ao menos um produto."); return; }
     for (const item of editItems) {
@@ -4424,15 +4448,9 @@ export default function Admin() {
         }
         return { ...data.order, proofUrl: proofs.proofUrl, proofUrls: proofs.proofUrls };
       }));
-      const creditedWallet = Number(data.walletCredit?.credited || 0);
-      if (creditedWallet > 0.01) {
-        toast.success(`Pedido editado. ${formatCurrency(creditedWallet)} creditado na carteira do cliente.`);
-      } else if (data.walletCredit?.skipped === "no_account") {
-        toast.success("Pedido editado. Cliente sem conta — a redução não foi para a carteira.");
-      } else if (data.walletCredit?.skipped === "admin_skipped") {
-        toast.success("Pedido editado. O saldo não foi para a carteira do cliente.");
-      } else if (data.walletCredit?.skipped === "credit_error") {
-        toast.success("Pedido editado. Não foi possível creditar a carteira agora — use o ajuste na aba Seguro.");
+      const pending = Number(data.order?.surplusPendingReturn || 0);
+      if (pending > 0.01) {
+        toast.success(`Pedido editado. Sobra de ${formatCurrency(pending)} ficou pendente para devolver.`);
       } else {
         toast.success("Pedido editado com sucesso!");
       }
@@ -9239,11 +9257,9 @@ export default function Admin() {
                     });
                     const diff = settlement.increase > 0.01
                       ? settlement.increase
-                      : settlement.toWallet > 0.01
-                        ? -settlement.toWallet
-                        : settlement.keptInStore > 0.01
-                          ? -settlement.keptInStore
-                          : 0;
+                      : settlement.pendingReturn > 0.01
+                        ? -settlement.pendingReturn
+                        : 0;
                     return (
                       <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
                         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>
@@ -9274,31 +9290,22 @@ export default function Admin() {
                           </div>
                         )}
                         {Math.abs(diff) > 0.01 && (
-                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : skipEditWalletCredit ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
-                            <span>{diff > 0 ? (settlement.covered > 0.01 ? "PIX de diferença" : "Acréscimo") : (skipEditWalletCredit ? "Não vai para a carteira" : "Vai para a carteira")}</span>
+                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : "text-stone-700 bg-stone-100"}`}>
+                            <span>{diff > 0 ? (settlement.covered > 0.01 ? "PIX de diferença" : "Acréscimo") : "Sobra a devolver"}</span>
                             <span>{diff > 0 ? "+" : ""}{formatCurrency(diff)}</span>
                           </div>
                         )}
                         {diff < -0.01 && (
-                          <label className="flex items-start gap-2 pt-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              className="mt-0.5 rounded border-border"
-                              checked={skipEditWalletCredit}
-                              onChange={(e) => setSkipEditWalletCredit(e.target.checked)}
-                            />
-                            <span className="text-xs text-foreground leading-snug">
-                              Não enviar saldo para a carteira do cliente
-                            </span>
-                          </label>
-                        )}
-                        {diff < -0.01 && (
-                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
+                          <p className="text-[11px] flex items-start gap-1 pt-1 text-stone-600">
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            {skipEditWalletCredit
-                              ? "Ao salvar, este saldo fica na loja e não entra na carteira do cliente."
-                              : "Ao salvar, a redução entra na carteira se o cliente tiver conta na loja."}
+                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora.
                           </p>
+                        )}
+                        {Number(editOrderModal.surplusPendingReturn || 0) > 0.01 && isPrimary && (
+                          <div className="flex gap-2 pt-2">
+                            <Button type="button" size="sm" variant="outline" onClick={() => { void sendOrderSurplus(editOrderModal.id, "send"); }}>Enviar sobra para a carteira</Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => { void sendOrderSurplus(editOrderModal.id, "outside"); }}>Devolvido por fora</Button>
+                          </div>
                         )}
                       </div>
                     );
