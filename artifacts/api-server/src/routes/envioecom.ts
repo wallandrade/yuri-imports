@@ -1040,7 +1040,7 @@ router.post("/admin/envioecom/orders/:id/create", requireAdminAuth, forbidSeller
     }
 
     const { order } = loaded;
-    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -1418,7 +1418,7 @@ router.post("/admin/envioecom/orders/:id/labels", requireAdminAuth, forbidSeller
     }
 
     const { order } = loaded;
-    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -1765,7 +1765,7 @@ router.post("/admin/envioecom/orders/:id/sync", requireAdminAuth, forbidSellerSt
     }
 
     const { order } = loaded;
-    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }

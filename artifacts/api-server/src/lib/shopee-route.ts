@@ -247,7 +247,7 @@ export async function markOrderEnviadoWithoutInventory(orderId: string): Promise
       shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
     }).from(ordersTable).where(eq(ordersTable.id, orderId)).for("update").limit(1);
     if (!order) return { already: true };
-    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
       return { already: false, blocked: true };
     }
     const now = new Date();

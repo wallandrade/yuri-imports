@@ -501,7 +501,7 @@ router.post("/admin/superfrete/orders/:id/create", requireAdminAuth, forbidSelle
       return;
     }
     const { order } = loaded;
-    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order, "books")) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -634,7 +634,7 @@ router.post("/admin/superfrete/orders/:id/labels", requireAdminAuth, forbidSelle
       res.status(loaded.error === "NOT_FOUND" ? 404 : 403).json({ error: loaded.error, message: "Pedido não encontrado." });
       return;
     }
-    if (openEditBalance(coverageInputFromOrderRow(loaded.order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(loaded.order, "books")) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -681,7 +681,7 @@ router.post("/admin/superfrete/orders/:id/sync", requireAdminAuth, forbidSellerS
       res.status(loaded.error === "NOT_FOUND" ? 404 : 403).json({ error: loaded.error, message: "Pedido não encontrado." });
       return;
     }
-    if (openEditBalance(coverageInputFromOrderRow(loaded.order)) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(loaded.order, "books")) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }

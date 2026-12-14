@@ -209,7 +209,7 @@ export function isOpenShippingListOrder(input: {
     superfreteStatus?: string | null;
   }>;
 }): boolean {
-  if (openEditBalance(coverageInputFromOrderRow(input)) > 0) return false;
+  if (openEditBalance(coverageInputFromOrderRow(input, "books")) > 0) return false;
   const reshipmentStatus = String(input.reshipmentStatus || "").trim().toLowerCase();
   if (reshipmentStatus && !CLOSED_SEND_CARD_RESHIPMENT.has(reshipmentStatus)) return true;
   if (isCancelledShippingOrderStatus(input.status)) return false;

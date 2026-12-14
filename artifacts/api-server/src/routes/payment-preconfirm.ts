@@ -415,7 +415,7 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       }
       const plan = reconcileManualPaidAmount({
         isPrimary: true,
-        order: coverageInputFromOrderRow(locked),
+        order: coverageInputFromOrderRow(locked, "edit-difference"),
       });
       if (plan.blocked) {
         await tx.update(orderPaymentPreconfirmsTable).set({

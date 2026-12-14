@@ -53,7 +53,7 @@ function metadataColumns(plan: ReturnType<typeof planSettledChargeMetadata>): {
 }
 
 function moneyFromOrder(order: typeof ordersTable.$inferSelect) {
-  return coverageInputFromOrderRow(order);
+  return coverageInputFromOrderRow(order, "edit-difference");
 }
 
 /** Grava só o comprovante, lendo a galeria com a cobrança travada. */

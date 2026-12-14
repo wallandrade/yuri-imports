@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOpenShippingListOrder } from "./order-shipments-logic";
+import { remainingOrderPayable } from "./order-store-credit-policy";
 import {
   amountStillToCollect,
   computeOrderEditSurplus,
@@ -977,7 +978,7 @@ test("concluir com sobra pendente e Shopee não infla a cobertura nem apaga a di
     surplusPendingReturn: 40,
     shopeeReturnedAmount: 30,
     shopeeWalletCreditedAt: "2026-12-14",
-  });
+  }, "edit-difference");
   assert.equal(order.surplusPendingReturn, 40);
   assert.equal(order.shopeeRouteReturned, 30);
   assert.equal(openEditBalance(order), 70);
@@ -994,10 +995,35 @@ test("concluir com sobra pendente e Shopee não infla a cobertura nem apaga a di
       subtotal: 150,
       paidAmount: 150,
       editDifferenceOpen: true,
-    }),
+    }, "edit-difference"),
   });
   assert.equal(blind.confirmedDifference, 0);
   assert.equal(blind.paidAmount, 150);
+});
+
+test("pedido quitado com Shopee não abre abate e o DRE não muda", () => {
+  const row = {
+    status: "paid" as const,
+    total: 200,
+    subtotal: 200,
+    paidAmount: 200,
+    editDifferenceOpen: false,
+    shopeeReturnedAmount: 200,
+    shopeeWalletCreditedAt: "2026-12-14",
+  };
+  const previous = recognizedOrderReceipt({
+    status: "paid",
+    total: 200,
+    subtotal: 200,
+    paidAmount: 200,
+    editDifferenceOpen: false,
+  });
+  assert.equal(recognizedOrderReceipt(row), previous);
+  assert.equal(previous, 200);
+  const books = coverageInputFromOrderRow({ ...row, surplusPendingReturn: 80 }, "books");
+  assert.equal(books.shopeeRouteReturned, 0);
+  assert.equal(books.surplusPendingReturn, 0);
+  assert.equal(remainingOrderPayable(books), 0);
 });
 
 test("PIX da diferença usa a cobertura e não deixa a trava presa", () => {
@@ -1092,7 +1118,8 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   }
   const statusRoute = slice(orders, 'router.patch("/admin/orders/:id/status"', "\nrouter.");
   assert.match(statusRoute, /reconcileManualPaidAmount/);
-  assert.match(statusRoute, /coverageInputFromOrderRow/);
+  assert.match(statusRoute, /coverageInputFromOrderRow\(locked, "edit-difference"\)/);
+  assert.match(orders, /remainingOrderPayable\(coverageInputFromOrderRow\(order, "books"\)\)/);
   assert.match(statusRoute, /surplusPendingReturn: ordersTable.surplusPendingReturn/);
   assert.match(statusRoute, /shopeeReturnedAmount: ordersTable.shopeeReturnedAmount/);
   assert.match(statusRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
@@ -1216,7 +1243,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(editTx, /plan: ready\.surplus/);
   assert.match(editTx, /editDifferenceOpen/);
   assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
-  assert.match(slice(orders, "loadPinnedUnshippedOrders", "return [...pinned, ...splitPinned]"), /coverageInputFromOrderRow\(row\)/);
+  assert.match(slice(orders, "loadPinnedUnshippedOrders", "return [...pinned, ...splitPinned]"), /coverageInputFromOrderRow\(row, "books"\)/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /openEditBalance/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/sync"', "\nrouter."), /openEditBalance/);
   assert.match(slice(superfrete, 'router.post("/admin/superfrete/orders/:id/labels"', "\nrouter."), /openEditBalance/);

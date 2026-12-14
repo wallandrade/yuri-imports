@@ -123,13 +123,12 @@ export function repeatPaidConfirmIsNoop(input: {
 }
 
 export function coveredOrderAmount(input: OrderCoverInput): number {
-  const row = coverageInputFromOrderRow(input);
-  const paid = roundOrderMoney(row.paidAmount);
-  const applied = Math.max(0, roundOrderMoney(row.storeCreditUsed));
-  const returned = alreadySettledReturn(row) + Math.max(0, roundOrderMoney(row.surplusPendingReturn));
+  const paid = roundOrderMoney(input.paidAmount);
+  const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
+  const returned = alreadySettledReturn(input) + Math.max(0, roundOrderMoney(input.surplusPendingReturn));
   if (paid <= 0 && applied <= 0 && returned <= 0) {
-    if (!isLegacySettledStatus(row.status)) return 0;
-    const base = row.legacyCoveredTotal != null ? row.legacyCoveredTotal : grossOrderPrice(row);
+    if (!isLegacySettledStatus(input.status)) return 0;
+    const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
     return roundOrderMoney(base);
   }
   return roundOrderMoney(Math.max(0, paid - returned + applied));
@@ -887,11 +886,17 @@ export type OrderCoverageRow = {
   legacyCoveredTotal?: number | string | null;
 };
 
-/** Monta a entrada da cobertura com todos os campos. Shopee sai do valor gravado, não do total. */
-export function coverageInputFromOrderRow(row: OrderCoverageRow): EditDifferenceOrder {
-  const shopeeRouteReturned = row.shopeeRouteReturned != null
-    ? row.shopeeRouteReturned
-    : shopeeRouteReturnedAmount(row);
+/**
+ * books: abate, DRE, fila e pedido sem diferença. Não desconta sobra nem Shopee.
+ * edit-difference: só quando o marcador está ligado, na decisão de quitar ou concluir.
+ */
+export type CoverageUse = "books" | "edit-difference";
+
+export function coverageInputFromOrderRow(row: OrderCoverageRow, use: CoverageUse): EditDifferenceOrder {
+  const countReturns = use === "edit-difference" && hasEditDifferenceMarker(row.editDifferenceOpen);
+  const shopeeRouteReturned = countReturns
+    ? (row.shopeeRouteReturned != null ? row.shopeeRouteReturned : shopeeRouteReturnedAmount(row))
+    : 0;
   return {
     status: row.status,
     total: row.total,
@@ -904,7 +909,7 @@ export function coverageInputFromOrderRow(row: OrderCoverageRow): EditDifference
     insuranceAmount: row.insuranceAmount,
     discountAmount: row.discountAmount,
     editDifferenceOpen: row.editDifferenceOpen ?? false,
-    surplusPendingReturn: row.surplusPendingReturn,
+    surplusPendingReturn: countReturns ? row.surplusPendingReturn : 0,
     shopeeRouteReturned,
     legacyCoveredTotal: row.legacyCoveredTotal,
   };
