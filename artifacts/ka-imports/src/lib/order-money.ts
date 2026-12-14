@@ -124,12 +124,13 @@ export function repeatPaidConfirmIsNoop(input: {
 }
 
 export function coveredOrderAmount(input: OrderCoverInput): number {
-  const paid = roundOrderMoney(input.paidAmount);
-  const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
-  const returned = alreadySettledReturn(input) + Math.max(0, roundOrderMoney(input.surplusPendingReturn));
+  const row = coverageInputFromOrderRow(input);
+  const paid = roundOrderMoney(row.paidAmount);
+  const applied = Math.max(0, roundOrderMoney(row.storeCreditUsed));
+  const returned = alreadySettledReturn(row) + Math.max(0, roundOrderMoney(row.surplusPendingReturn));
   if (paid <= 0 && applied <= 0 && returned <= 0) {
-    if (!isLegacySettledStatus(input.status)) return 0;
-    const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
+    if (!isLegacySettledStatus(row.status)) return 0;
+    const base = row.legacyCoveredTotal != null ? row.legacyCoveredTotal : grossOrderPrice(row);
     return roundOrderMoney(base);
   }
   return roundOrderMoney(Math.max(0, paid - returned + applied));
@@ -864,6 +865,50 @@ export function shopeeRouteReturnedAmount(input: {
   if (input.shopeeWalletCreditedAt == null || input.shopeeWalletCreditedAt === "") return 0;
   const paid = roundOrderMoney(input.paidAmount);
   return paid > 0.01 ? paid : 0;
+}
+
+/** Linha do pedido, com os nomes das colunas. A cobertura não aceita um recorte. */
+export type OrderCoverageRow = {
+  status?: string | null;
+  total?: number | string | null;
+  paidAmount?: number | string | null;
+  storeCreditUsed?: number | string | null;
+  storeCreditFromEdit?: number | string | null;
+  storeCreditWithheldFromEdit?: number | string | null;
+  subtotal?: number | string | null;
+  shippingCost?: number | string | null;
+  insuranceAmount?: number | string | null;
+  discountAmount?: number | string | null;
+  editDifferenceOpen?: boolean | number | string | null;
+  surplusPendingReturn?: number | string | null;
+  shopeeRouteReturned?: number | string | null;
+  shopeeReturnedAmount?: number | string | null;
+  shopeeWalletCreditedAt?: Date | string | null;
+  shopeeSurplusQueuedAt?: Date | string | null;
+  legacyCoveredTotal?: number | string | null;
+};
+
+/** Monta a entrada da cobertura com todos os campos. Shopee sai do valor gravado, não do total. */
+export function coverageInputFromOrderRow(row: OrderCoverageRow): EditDifferenceOrder {
+  const shopeeRouteReturned = row.shopeeRouteReturned != null
+    ? row.shopeeRouteReturned
+    : shopeeRouteReturnedAmount(row);
+  return {
+    status: row.status,
+    total: row.total,
+    paidAmount: row.paidAmount,
+    storeCreditUsed: row.storeCreditUsed,
+    storeCreditFromEdit: row.storeCreditFromEdit,
+    storeCreditWithheldFromEdit: row.storeCreditWithheldFromEdit,
+    subtotal: row.subtotal,
+    shippingCost: row.shippingCost,
+    insuranceAmount: row.insuranceAmount,
+    discountAmount: row.discountAmount,
+    editDifferenceOpen: row.editDifferenceOpen ?? false,
+    surplusPendingReturn: row.surplusPendingReturn,
+    shopeeRouteReturned,
+    legacyCoveredTotal: row.legacyCoveredTotal,
+  };
 }
 
 export function isConfirmedPaidOrderStatus(status: unknown): boolean {

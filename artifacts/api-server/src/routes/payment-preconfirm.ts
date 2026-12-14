@@ -25,7 +25,7 @@ import { sendOutboundWebhook } from "../lib/outbound-webhook";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { queueReportanaOrderSync } from "../lib/reportana";
 import { recordAdminActivity } from "../lib/order-activity";
-import { manualPaidAuditDetail, reconcileManualPaidAmount } from "../lib/order-edit-surplus-policy";
+import { coverageInputFromOrderRow, manualPaidAuditDetail, reconcileManualPaidAmount } from "../lib/order-edit-surplus-policy";
 import {
   inspectPaymentProof,
   openPaymentProof,
@@ -400,6 +400,10 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
         insuranceAmount: ordersTable.insuranceAmount,
         discountAmount: ordersTable.discountAmount,
         editDifferenceOpen: ordersTable.editDifferenceOpen,
+        surplusPendingReturn: ordersTable.surplusPendingReturn,
+        shopeeReturnedAmount: ordersTable.shopeeReturnedAmount,
+        shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
+        shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
         proofUrl: ordersTable.proofUrl,
       }).from(ordersTable).where(eq(ordersTable.id, orderId)).for("update").limit(1);
       if (!locked || !isApprovalEligibleStatus(locked.status)) {
@@ -411,19 +415,7 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       }
       const plan = reconcileManualPaidAmount({
         isPrimary: true,
-        order: {
-          status: locked.status,
-          total: locked.total != null ? Number(locked.total) : null,
-          paidAmount: locked.paidAmount != null ? Number(locked.paidAmount) : null,
-          storeCreditUsed: locked.storeCreditUsed != null ? Number(locked.storeCreditUsed) : null,
-          storeCreditFromEdit: locked.storeCreditFromEdit != null ? Number(locked.storeCreditFromEdit) : null,
-          storeCreditWithheldFromEdit: locked.storeCreditWithheldFromEdit != null ? Number(locked.storeCreditWithheldFromEdit) : null,
-          subtotal: locked.subtotal != null ? Number(locked.subtotal) : null,
-          shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
-          insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
-          discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
-          editDifferenceOpen: locked.editDifferenceOpen,
-        },
+        order: coverageInputFromOrderRow(locked),
       });
       if (plan.blocked) {
         await tx.update(orderPaymentPreconfirmsTable).set({

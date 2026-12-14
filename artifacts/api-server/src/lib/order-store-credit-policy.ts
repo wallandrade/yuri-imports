@@ -3,6 +3,7 @@ import {
   creditAlreadyNettedFromTotal,
   grossOrderPrice,
   roundOrderMoney,
+  type OrderCoverInput,
 } from "./order-edit-surplus-policy";
 
 const PAID_STATUSES = new Set(["paid", "completed"]);
@@ -15,18 +16,7 @@ export function isOrderOpenForStoreCredit(status: string | null | undefined): bo
   return true;
 }
 
-export function remainingOrderPayable(input: {
-  status?: string | null;
-  total?: number | null;
-  paidAmount?: number | null;
-  storeCreditFromEdit?: number | null;
-  storeCreditWithheldFromEdit?: number | null;
-  storeCreditUsed?: number | null;
-  subtotal?: number | null;
-  shippingCost?: number | null;
-  insuranceAmount?: number | null;
-  discountAmount?: number | null;
-}): number {
+export function remainingOrderPayable(input: OrderCoverInput): number {
   const status = String(input.status || "").trim().toLowerCase();
   if (CANCELLED_STATUSES.has(status)) return 0;
   const hasCoverage = roundOrderMoney(input.paidAmount) > 0

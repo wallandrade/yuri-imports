@@ -4,7 +4,7 @@ import {
   isInTransitStatus,
   isLabelReadyStatus,
 } from "./envioecom";
-import { openEditBalance } from "./order-edit-surplus-policy";
+import { coverageInputFromOrderRow, openEditBalance } from "./order-edit-surplus-policy";
 import { isSuperfreteExcludedFromCopy, superfreteLeavesSendCard } from "./superfrete-status";
 
 export type InventoryPoolKind = "loja" | "motoboy" | "minas" | "santa_catarina";
@@ -209,7 +209,7 @@ export function isOpenShippingListOrder(input: {
     superfreteStatus?: string | null;
   }>;
 }): boolean {
-  if (openEditBalance(input) > 0) return false;
+  if (openEditBalance(coverageInputFromOrderRow(input)) > 0) return false;
   const reshipmentStatus = String(input.reshipmentStatus || "").trim().toLowerCase();
   if (reshipmentStatus && !CLOSED_SEND_CARD_RESHIPMENT.has(reshipmentStatus)) return true;
   if (isCancelledShippingOrderStatus(input.status)) return false;

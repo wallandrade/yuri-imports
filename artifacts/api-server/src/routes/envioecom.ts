@@ -3,7 +3,7 @@ import { and, desc, eq, gt, gte, inArray, isNotNull, ne, or, sql, type AnyColumn
 import { db, orderShipmentsTable, ordersTable } from "@workspace/db";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
-import { OPEN_BALANCE_HOLD_MESSAGE, openEditBalance } from "../lib/order-edit-surplus-policy";
+import { OPEN_BALANCE_HOLD_MESSAGE, coverageInputFromOrderRow, openEditBalance } from "../lib/order-edit-surplus-policy";
 import { broadcastNotification } from "./notifications";
 import { getCustomerSession, requireCustomerAuth } from "../middlewares/customer-auth";
 import { uploadBufferToR2 } from "../lib/r2";
@@ -1040,7 +1040,7 @@ router.post("/admin/envioecom/orders/:id/create", requireAdminAuth, forbidSeller
     }
 
     const { order } = loaded;
-    if (openEditBalance(order) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -1418,7 +1418,7 @@ router.post("/admin/envioecom/orders/:id/labels", requireAdminAuth, forbidSeller
     }
 
     const { order } = loaded;
-    if (openEditBalance(order) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }
@@ -1765,7 +1765,7 @@ router.post("/admin/envioecom/orders/:id/sync", requireAdminAuth, forbidSellerSt
     }
 
     const { order } = loaded;
-    if (openEditBalance(order) > 0) {
+    if (openEditBalance(coverageInputFromOrderRow(order)) > 0) {
       res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
       return;
     }

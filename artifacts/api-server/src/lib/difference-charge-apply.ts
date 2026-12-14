@@ -1,7 +1,7 @@
 import { customChargesTable, db, ordersTable } from "@workspace/db";
 import { and, eq, ne } from "drizzle-orm";
 import { affectedRowsOf } from "./pix-settlement";
-import { appendPaymentProof, differenceChargeMayPropagate, legacyChargeCallbackMayApply, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
+import { appendPaymentProof, coverageInputFromOrderRow, differenceChargeMayPropagate, legacyChargeCallbackMayApply, planDifferenceChargeApply, planSettledChargeMetadata } from "./order-edit-surplus-policy";
 
 export type DifferenceChargeApplyResult = {
   found: boolean;
@@ -53,19 +53,7 @@ function metadataColumns(plan: ReturnType<typeof planSettledChargeMetadata>): {
 }
 
 function moneyFromOrder(order: typeof ordersTable.$inferSelect) {
-  return {
-    status: order.status,
-    total: order.total != null ? Number(order.total) : null,
-    paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
-    storeCreditUsed: order.storeCreditUsed != null ? Number(order.storeCreditUsed) : null,
-    storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
-    storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
-    subtotal: order.subtotal != null ? Number(order.subtotal) : null,
-    shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
-    insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
-    discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
-    editDifferenceOpen: order.editDifferenceOpen,
-  };
+  return coverageInputFromOrderRow(order);
 }
 
 /** Grava só o comprovante, lendo a galeria com a cobrança travada. */
