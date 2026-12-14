@@ -4,6 +4,7 @@ import {
   applySerializedAbatements,
   isOrderOpenForStoreCredit,
   nextTotalsAfterStoreCreditApply,
+  storeCreditOutcomeAfterDebit,
   remainingOrderPayable,
   storeCreditAmountToApply,
 } from "./order-store-credit-policy";
@@ -235,6 +236,64 @@ test("abate da diferença de crédito cobra no máximo 50 e não reduz o total",
   assert.equal(applied.nextStoreCreditUsed, 150);
   assert.equal(applied.fullyCovered, true);
   assert.equal(applied.remainingAfter, 0);
+});
+
+test("abate com marcador só quita se cobrir a sobra", () => {
+  const before = {
+    status: "awaiting_payment",
+    total: 100,
+    subtotal: 100,
+    paidAmount: 70,
+    storeCreditUsed: 0,
+    editDifferenceOpen: true,
+    surplusPendingReturn: 40,
+  };
+  const short = nextTotalsAfterStoreCreditApply({
+    remaining: 70,
+    availableBalance: 30,
+    currentTotal: 100,
+    currentStoreCreditUsed: 0,
+    currentStatus: "awaiting_payment",
+    paidAmount: 70,
+    subtotal: 100,
+  });
+  const shortView = storeCreditOutcomeAfterDebit({ before, next: short });
+  assert.equal(short.fullyCovered, true);
+  assert.equal(shortView.fullyCovered, false);
+  assert.equal(shortView.nextStatus, "awaiting_payment");
+  assert.equal(shortView.clearMarker, false);
+  assert.equal(shortView.remainingAfter, 40);
+  const full = nextTotalsAfterStoreCreditApply({
+    remaining: 70,
+    availableBalance: 70,
+    currentTotal: 100,
+    currentStoreCreditUsed: 0,
+    currentStatus: "awaiting_payment",
+    paidAmount: 70,
+    subtotal: 100,
+  });
+  const fullView = storeCreditOutcomeAfterDebit({ before, next: full });
+  assert.equal(fullView.fullyCovered, true);
+  assert.equal(fullView.nextStatus, "paid");
+  assert.equal(fullView.clearMarker, true);
+  assert.equal(fullView.remainingAfter, 0);
+  const plain = nextTotalsAfterStoreCreditApply({
+    remaining: 30,
+    availableBalance: 30,
+    currentTotal: 100,
+    currentStoreCreditUsed: 0,
+    currentStatus: "awaiting_payment",
+    paidAmount: 70,
+    subtotal: 100,
+  });
+  const plainView = storeCreditOutcomeAfterDebit({
+    before: { ...before, editDifferenceOpen: false, surplusPendingReturn: 40 },
+    next: plain,
+  });
+  assert.equal(plainView.fullyCovered, plain.fullyCovered);
+  assert.equal(plainView.nextStatus, plain.nextStatus);
+  assert.equal(plainView.remainingAfter, plain.remainingAfter);
+  assert.equal(plain.fullyCovered, true);
 });
 
 test("pedido ja pago nao abre para abater", () => {

@@ -1168,6 +1168,8 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusRoute, /reconcileManualPaidAmount/);
   assert.match(statusRoute, /coverageInputFromOrderRow\(locked\)/);
   assert.match(orders, /remainingOrderPayable\(coverageInputFromOrderRow\(order\)\)/);
+  assert.match(orders, /storeCreditOutcomeAfterDebit/);
+  assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /next\.fullyCovered && !wasAlreadyPaid/);
   assert.match(statusRoute, /surplusPendingReturn: ordersTable.surplusPendingReturn/);
   assert.match(statusRoute, /shopeeReturnedAmount: ordersTable.shopeeReturnedAmount/);
   assert.match(statusRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);

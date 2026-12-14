@@ -134,7 +134,6 @@ import {
   coverageInputFromOrderRow,
   hasEditDifferenceMarker,
   shippingBlockedByOpenDifference,
-  storeCreditMayClearEditDifference,
   OPEN_BALANCE_HOLD_MESSAGE,
   openEditBalance,
   pendingNetEditSettlement,
@@ -158,6 +157,7 @@ import {
 } from "../lib/order-store-credit";
 import {
   nextTotalsAfterStoreCreditApply,
+  storeCreditOutcomeAfterDebit,
   remainingOrderPayable,
 } from "../lib/order-store-credit-policy";
 
@@ -1963,7 +1963,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
         tx,
       });
       if (debit.applied <= 0) return { ...debit, alreadyCovered: false as const };
-      const next = nextTotalsAfterStoreCreditApply({
+      const priced = nextTotalsAfterStoreCreditApply({
         remaining: freshRemaining,
         availableBalance: debit.applied,
         currentTotal: Number(locked.total),
@@ -1979,21 +1979,14 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
         insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
         discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
       });
+      const next = storeCreditOutcomeAfterDebit({ before: locked, next: priced });
       const updates: Record<string, unknown> = {
         total: next.nextTotal.toFixed(2),
         storeCreditUsed: next.nextStoreCreditUsed.toFixed(2),
         paymentMethod: next.nextPaymentMethod,
         status: next.nextStatus,
         updatedAt: new Date(),
-        ...(storeCreditMayClearEditDifference({
-          before: locked,
-          nextStoreCreditUsed: next.nextStoreCreditUsed,
-          nextPaidAmount: next.nextPaidAmount,
-          nextTotal: next.nextTotal,
-          nextStatus: next.nextStatus,
-        }) || (!hasEditDifferenceMarker(locked.editDifferenceOpen) && (next.fullyCovered || next.remainingAfter <= 0.01))
-          ? { editDifferenceOpen: false }
-          : {}),
+        ...(next.clearMarker ? { editDifferenceOpen: false } : {}),
       };
       if (!order.userId) updates.userId = userId;
       await tx.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));

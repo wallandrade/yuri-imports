@@ -63,6 +63,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-14 | Abate usa a mesma cobertura do marcador | Com diferença aberta, status, quitação, marcador e efeitos de pago saem da cobertura depois do débito. Se a sobra ainda falta, fica aguardando, sem comissão, estoque ou WhatsApp. Sem marcador, o abate não muda | Envio continua travado enquanto o marcador está ligado |
 | 2026-12-14 | Marcador do pedido decide a cobertura | `coverageInputFromOrderRow` desconta sobra e Shopee só se `edit_difference_open` está ligado. Com o marcador, não envia e não emite etiqueta. O abate só apaga o marcador se depois do débito a cobertura alcança o preço. Sem marcador, abate e DRE não mudam | Quem chama não escolhe mais o modo |
 | 2026-12-14 | Sobra e Shopee só na diferença aberta | `coverageInputFromOrderRow` tem modo `books` ou `edit-difference`. O desconto da sobra e da Shopee só entra com o marcador ligado, na quitação. Abate, DRE e fila não debitam pedido quitado por causa desse crédito | Concluir com diferença aberta continua usando o valor coberto de verdade |
 | 2026-12-14 | Cobertura da conclusão usa sobra e Shopee | Quem monta a cobertura a partir do pedido usa `coverageInputFromOrderRow`, com `surplus_pending_return` e o valor fixo da Shopee. Concluir com diferença não trata esse dinheiro como se ainda cobrisse o preço | Sem diferença, o atalho de concluído igual |

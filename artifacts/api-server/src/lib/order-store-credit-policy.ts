@@ -1,8 +1,11 @@
 import {
   amountStillToCollect,
+  coverageInputFromOrderRow,
   creditAlreadyNettedFromTotal,
   grossOrderPrice,
+  hasEditDifferenceMarker,
   roundOrderMoney,
+  type OrderCoverageRow,
   type OrderCoverInput,
 } from "./order-edit-surplus-policy";
 
@@ -137,6 +140,62 @@ export function nextTotalsAfterStoreCreditApply(input: {
   };
 }
 
+/**
+ * Um único resultado depois do débito.
+ * Com o marcador, status, quitação e o que falta saem da cobertura do pedido.
+ * Sem o marcador, fica o que nextTotals já calculava.
+ */
+export function storeCreditOutcomeAfterDebit(input: {
+  before: OrderCoverageRow;
+  next: {
+    toApply: number;
+    nextTotal: number;
+    nextPaidAmount: number;
+    nextStoreCreditUsed: number;
+    nextStatus: string;
+    nextPaymentMethod: string;
+    fullyCovered: boolean;
+    remainingAfter: number;
+  };
+}): {
+  toApply: number;
+  nextTotal: number;
+  nextPaidAmount: number;
+  nextStoreCreditUsed: number;
+  nextStatus: string;
+  nextPaymentMethod: string;
+  fullyCovered: boolean;
+  remainingAfter: number;
+  clearMarker: boolean;
+} {
+  if (!hasEditDifferenceMarker(input.before.editDifferenceOpen)) {
+    return {
+      ...input.next,
+      clearMarker: input.next.toApply > 0.01 && (input.next.fullyCovered || input.next.remainingAfter <= 0.01),
+    };
+  }
+  const after = coverageInputFromOrderRow({
+    ...input.before,
+    editDifferenceOpen: true,
+    storeCreditUsed: input.next.nextStoreCreditUsed,
+    paidAmount: input.next.nextPaidAmount,
+    total: input.next.nextTotal,
+  });
+  const remainingAfter = amountStillToCollect(after);
+  const fullyCovered = input.next.toApply > 0.01 && remainingAfter <= 0.01;
+  const current = String(input.before.status || "").trim().toLowerCase();
+  const nextStatus = fullyCovered
+    ? (current === "completed" ? "completed" : "paid")
+    : (current === "completed" ? "completed" : "awaiting_payment");
+  return {
+    ...input.next,
+    nextStatus,
+    fullyCovered,
+    remainingAfter,
+    clearMarker: fullyCovered,
+  };
+}
+
 /** Cada abate relê o que ainda falta. Duas chamadas não debitam a mesma diferença. */
 export function applySerializedAbatements(input: {
   times: number;
@@ -152,6 +211,11 @@ export function applySerializedAbatements(input: {
     shippingCost?: number | null;
     insuranceAmount?: number | null;
     discountAmount?: number | null;
+    editDifferenceOpen?: boolean | number | string | null;
+    surplusPendingReturn?: number | string | null;
+    shopeeReturnedAmount?: number | string | null;
+    shopeeWalletCreditedAt?: Date | string | null;
+    shopeeSurplusQueuedAt?: Date | string | null;
   };
 }): { debited: number; storeCreditUsed: number; wallet: number } {
   let row = { ...input.row };
@@ -159,7 +223,7 @@ export function applySerializedAbatements(input: {
   let debited = 0;
   for (let i = 0; i < input.times; i += 1) {
     const remaining = remainingOrderPayable(row);
-    const next = nextTotalsAfterStoreCreditApply({
+    const priced = nextTotalsAfterStoreCreditApply({
       remaining,
       availableBalance: wallet,
       currentTotal: roundOrderMoney(row.total),
@@ -173,6 +237,7 @@ export function applySerializedAbatements(input: {
       insuranceAmount: row.insuranceAmount,
       discountAmount: row.discountAmount,
     });
+    const next = storeCreditOutcomeAfterDebit({ before: row, next: priced });
     wallet = roundOrderMoney(wallet - next.toApply);
     debited = roundOrderMoney(debited + next.toApply);
     row = {
@@ -180,6 +245,7 @@ export function applySerializedAbatements(input: {
       total: next.nextTotal,
       storeCreditUsed: next.nextStoreCreditUsed,
       status: next.nextStatus,
+      editDifferenceOpen: next.clearMarker ? false : row.editDifferenceOpen,
     };
   }
   return { debited, storeCreditUsed: roundOrderMoney(row.storeCreditUsed), wallet };
