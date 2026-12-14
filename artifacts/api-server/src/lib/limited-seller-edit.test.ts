@@ -191,6 +191,49 @@ test("vendedor limitado: linha fora do catálogo fica com o preço gravado", asy
   }
 });
 
+test("tirar uma linha repetida não herda o preço da outra", () => {
+  const samePrice = classifyLimitedEditLines({
+    storedProducts: [
+      { id: "fora", name: "Antigo", price: 180, image: "https://loja.example/a.jpg" },
+      { id: "fora", name: "Antigo", price: 180, image: "https://loja.example/a.jpg" },
+    ],
+    incoming: [{ id: "fora", name: "Hack", price: 0.01 }],
+    catalogIds: new Set<string>(),
+  });
+  assert.equal(samePrice.ok, true);
+  if (!samePrice.ok) return;
+  assert.equal(samePrice.lines[0]?.source, "stored");
+  if (samePrice.lines[0]?.source !== "stored") return;
+  assert.equal(samePrice.lines[0].price, 180);
+  const different = classifyLimitedEditLines({
+    storedProducts: [
+      { id: "fora", name: "Primeira", price: 50 },
+      { id: "fora", name: "Segunda", price: 200 },
+    ],
+    incoming: [{ id: "fora", name: "Segunda", price: 200 }],
+    catalogIds: new Set<string>(),
+  });
+  assert.equal(different.ok, false);
+  if (different.ok) return;
+  assert.equal(different.status, 400);
+  assert.equal(different.error, "AMBIGUOUS_LINE");
+  const keptOrder = classifyLimitedEditLines({
+    storedProducts: [
+      { id: "fora", name: "Primeira", price: 50 },
+      { id: "fora", name: "Segunda", price: 200 },
+    ],
+    incoming: [
+      { id: "fora", price: 0.01 },
+      { id: "fora", price: 0.01 },
+    ],
+    catalogIds: new Set<string>(),
+  });
+  assert.equal(keptOrder.ok, true);
+  if (!keptOrder.ok) return;
+  assert.equal(keptOrder.lines[0]?.source === "stored" ? keptOrder.lines[0].price : 0, 50);
+  assert.equal(keptOrder.lines[1]?.source === "stored" ? keptOrder.lines[1].price : 0, 200);
+});
+
 test("produto esgotado continua no catálogo e não vira linha de preço do corpo", () => {
   const lines = classifyLimitedEditLines({
     storedProducts: [{ id: "esgotado", name: "Esgotado", price: 90 }],

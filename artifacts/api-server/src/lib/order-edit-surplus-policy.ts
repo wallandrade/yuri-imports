@@ -239,10 +239,16 @@ function readStoredEditLine(row: Record<string, unknown>): LimitedStoredEditLine
   };
 }
 
+function sameStoredEditLine(a: LimitedStoredEditLine, b: LimitedStoredEditLine): boolean {
+  return Math.abs(a.price - b.price) <= 0.01 && a.name === b.name && (a.image || null) === (b.image || null);
+}
+
 /**
  * Linha fora do catálogo para quem não é admin principal.
- * O preço, o nome e a imagem saem da linha gravada com o mesmo id e as mesmas variantes,
- * na mesma ordem do desconto. Sem essa linha, a edição responde 400.
+ * Com a mesma quantidade de linhas, o preço segue a ordem gravada.
+ * Se uma linha repetida sai e as que ficaram têm o mesmo preço, esse preço continua.
+ * Se os preços são diferentes, não dá para saber qual linha ficou: responde 400
+ * em vez de aplicar o preço da outra. Sem linha equivalente, também 400.
  * Preço, nome e imagem do corpo não entram. Produto que está no catálogo, mesmo esgotado, não passa aqui.
  */
 export function classifyLimitedEditLines(input: {
@@ -250,7 +256,7 @@ export function classifyLimitedEditLines(input: {
   incoming: Array<{ id?: unknown; selectedVariants?: unknown; name?: unknown; price?: unknown; image?: unknown }>;
   catalogIds: ReadonlySet<string>;
 }): { ok: true; lines: Array<{ source: "catalog" } | ({ source: "stored" } & LimitedStoredEditLine)> }
-  | { ok: false; status: 400; error: "UNKNOWN_PRODUCT"; message: string } {
+  | { ok: false; status: 400; error: "UNKNOWN_PRODUCT" | "AMBIGUOUS_LINE"; message: string } {
   const storedByKey = new Map<string, LimitedStoredEditLine[]>();
   if (Array.isArray(input.storedProducts)) {
     for (const item of input.storedProducts) {
@@ -264,19 +270,47 @@ export function classifyLimitedEditLines(input: {
       storedByKey.set(key, list);
     }
   }
+  const incomingKeys = input.incoming.map((item) => {
+    const id = String(item?.id || "").trim();
+    if (id && input.catalogIds.has(id)) return "";
+    return lineDiscountMatchKey(item?.id, item?.selectedVariants);
+  });
+  const incomingCounts = new Map<string, number>();
+  for (const key of incomingKeys) {
+    if (!key) continue;
+    incomingCounts.set(key, (incomingCounts.get(key) ?? 0) + 1);
+  }
   const cursor = new Map<string, number>();
   const lines: Array<{ source: "catalog" } | ({ source: "stored" } & LimitedStoredEditLine)> = [];
-  for (const item of input.incoming) {
+  for (let index = 0; index < input.incoming.length; index += 1) {
+    const item = input.incoming[index];
     const id = String(item?.id || "").trim();
     if (id && input.catalogIds.has(id)) {
       lines.push({ source: "catalog" });
       continue;
     }
-    const key = lineDiscountMatchKey(item?.id, item?.selectedVariants);
+    const key = incomingKeys[index] || "";
     const list = key ? storedByKey.get(key) ?? [] : [];
-    const index = cursor.get(key) ?? 0;
-    cursor.set(key, index + 1);
-    const stored = list[index];
+    const incomingCount = incomingCounts.get(key) ?? 0;
+    if (!key || incomingCount > list.length || list.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: "UNKNOWN_PRODUCT",
+        message: "Este item não está no catálogo nem neste pedido.",
+      };
+    }
+    if (incomingCount < list.length && !list.every((line) => sameStoredEditLine(line, list[0]!))) {
+      return {
+        ok: false,
+        status: 400,
+        error: "AMBIGUOUS_LINE",
+        message: "Há linhas repetidas deste item com preços diferentes. Só o admin principal pode tirar uma delas.",
+      };
+    }
+    const cursorIndex = cursor.get(key) ?? 0;
+    cursor.set(key, cursorIndex + 1);
+    const stored = incomingCount === list.length ? list[cursorIndex] : list[0];
     if (!stored) {
       return {
         ok: false,
