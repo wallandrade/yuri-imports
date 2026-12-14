@@ -205,6 +205,17 @@ test("tirar uma linha repetida não herda o preço da outra", () => {
   assert.equal(samePrice.lines[0]?.source, "stored");
   if (samePrice.lines[0]?.source !== "stored") return;
   assert.equal(samePrice.lines[0].price, 180);
+  const samePriceOtherSnapshot = classifyLimitedEditLines({
+    storedProducts: [
+      { id: "fora", name: "Nome A", price: 180, image: "https://loja.example/a.jpg" },
+      { id: "fora", name: "Nome B", price: 180, image: "https://loja.example/b.jpg" },
+    ],
+    incoming: [{ id: "fora", name: "Hack", price: 0.01, image: "https://evil.example/x.jpg" }],
+    catalogIds: new Set<string>(),
+  });
+  assert.equal(samePriceOtherSnapshot.ok, true);
+  if (!samePriceOtherSnapshot.ok) return;
+  assert.equal(samePriceOtherSnapshot.lines[0]?.source === "stored" ? samePriceOtherSnapshot.lines[0].price : 0, 180);
   const different = classifyLimitedEditLines({
     storedProducts: [
       { id: "fora", name: "Primeira", price: 50 },

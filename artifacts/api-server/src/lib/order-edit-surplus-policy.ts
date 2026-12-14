@@ -240,13 +240,13 @@ function readStoredEditLine(row: Record<string, unknown>): LimitedStoredEditLine
 }
 
 function sameStoredEditLine(a: LimitedStoredEditLine, b: LimitedStoredEditLine): boolean {
-  return Math.abs(a.price - b.price) <= 0.01 && a.name === b.name && (a.image || null) === (b.image || null);
+  return Math.abs(a.price - b.price) <= 0.01;
 }
 
 /**
  * Linha fora do catálogo para quem não é admin principal.
  * Com a mesma quantidade de linhas, o preço segue a ordem gravada.
- * Se uma linha repetida sai e as que ficaram têm o mesmo preço, esse preço continua.
+ * Se uma linha repetida sai e o preço é o mesmo, esse preço continua, mesmo com nome ou foto diferentes.
  * Se os preços são diferentes, não dá para saber qual linha ficou: responde 400
  * em vez de aplicar o preço da outra. Sem linha equivalente, também 400.
  * Preço, nome e imagem do corpo não entram. Produto que está no catálogo, mesmo esgotado, não passa aqui.
