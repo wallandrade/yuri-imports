@@ -4395,11 +4395,17 @@ export default function Admin() {
             fallbackSubtotal: subtotal,
           })
         : 0;
-      const discountAmount = editDiscount || 0;
+      const discountAmount = isPrimary ? (editDiscount || 0) : (editOrderModal.discountAmount || 0);
       const total = Math.max(0, subtotal + Number(shippingCost || 0) + insuranceAmount - discountAmount);
+      const productsToSave = isPrimary
+        ? editItems
+        : editItems.map((item) => {
+            const original = getOrderProducts(editOrderModal.products).find((product) => product.id === item.id);
+            return { ...item, lineDiscount: Math.max(0, Number(original?.lineDiscount) || 0) };
+          });
       const nextOrderSnapshot = {
         ...editOrderModal,
-        products: editItems,
+        products: productsToSave,
         subtotal,
         insuranceAmount,
         total,
@@ -4407,12 +4413,14 @@ export default function Admin() {
       const res = await adminFetch(`${BASE}/api/admin/orders/${editOrderModal.id}/edit`, {
         method: "PATCH", headers: authHeaders(),
         body: JSON.stringify({
-          products: editItems,
-          discountAmount: discountAmount,
+          products: productsToSave,
+          ...(isPrimary ? {
+            discountAmount,
+            clientEmail: editContact.email,
+            clientDocument: editContact.document,
+          } : {}),
           convertMotoboyToNormal: editConvertToNormal,
           clientPhone: editContact.phone,
-          clientEmail: editContact.email,
-          clientDocument: editContact.document,
           skipWalletCredit: skipEditWalletCredit,
           address: {
             cep: editAddress.cep,
@@ -9013,11 +9021,14 @@ export default function Admin() {
                                   step="0.01"
                                   value={item.lineDiscount ? item.lineDiscount : ""}
                                   placeholder="0,00"
+                                  disabled={!isPrimary}
+                                  readOnly={!isPrimary}
                                   onChange={(e) => {
+                                    if (!isPrimary) return;
                                     const next = e.target.value === "" ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
                                     setEditItems((prev) => prev.map((row, j) => j === idx ? { ...row, lineDiscount: next } : row));
                                   }}
-                                  className="h-7 w-24 px-2 rounded-md border border-border bg-white text-sm text-foreground outline-none focus:border-primary"
+                                  className="h-7 w-24 px-2 rounded-md border border-border bg-white text-sm text-foreground outline-none focus:border-primary disabled:opacity-60"
                                 />
                               </label>
                               {(item.lineDiscount || 0) > 0 && (
@@ -9128,18 +9139,23 @@ export default function Admin() {
                       />
                       <input
                         value={editContact.document}
-                        onChange={(e) => setEditContact((prev) => ({ ...prev, document: e.target.value }))}
+                        onChange={(e) => { if (isPrimary) setEditContact((prev) => ({ ...prev, document: e.target.value })); }}
                         placeholder="CPF / CNPJ"
                         inputMode="numeric"
-                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary"
+                        readOnly={!isPrimary}
+                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary read-only:opacity-70"
                       />
                       <input
                         value={editContact.email}
-                        onChange={(e) => setEditContact((prev) => ({ ...prev, email: e.target.value }))}
+                        onChange={(e) => { if (isPrimary) setEditContact((prev) => ({ ...prev, email: e.target.value })); }}
                         placeholder="E-mail"
                         type="email"
-                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary sm:col-span-2"
+                        readOnly={!isPrimary}
+                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary read-only:opacity-70 sm:col-span-2"
                       />
+                      {!isPrimary && (
+                        <p className="text-[11px] text-muted-foreground sm:col-span-2">E-mail e CPF só o admin principal altera. A sobra usa o cliente já gravado no pedido.</p>
+                      )}
                     </div>
                   </div>
 
@@ -9214,11 +9230,16 @@ export default function Admin() {
                     <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1">Cupom / Desconto</label>
                     <input
                       type="number"
-                      value={editDiscount}
-                      onChange={(e) => setEditDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                      value={isPrimary ? editDiscount : (editOrderModal.discountAmount || 0)}
+                      disabled={!isPrimary}
+                      readOnly={!isPrimary}
+                      onChange={(e) => { if (isPrimary) setEditDiscount(Math.max(0, parseFloat(e.target.value) || 0)); }}
                       placeholder="Valor do desconto"
-                      className="w-full h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary"
+                      className="w-full h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary disabled:opacity-60"
                     />
+                    {!isPrimary && (
+                      <p className="text-[11px] text-muted-foreground mt-1">Só o admin principal muda o desconto.</p>
+                    )}
                   </div>
 
                   {/* Totals preview */}
@@ -9300,7 +9321,7 @@ export default function Admin() {
                         {diff < -0.01 && (
                           <p className="text-[11px] flex items-start gap-1 pt-1 text-stone-600">
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora.
+                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora. O destino é o cliente já gravado, mesmo se o e-mail ou o CPF mudar.
                           </p>
                         )}
                         {Number(editOrderModal.surplusPendingReturn || 0) > 0.01 && isPrimary && (

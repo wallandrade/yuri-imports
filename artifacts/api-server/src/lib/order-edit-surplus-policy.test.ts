@@ -29,8 +29,13 @@ import {
   planDifferenceChargeApply,
   planSettledChargeMetadata,
   pendingSurplusTarget,
+  nextSurplusCreditFreeze,
+  orderEditLineDiscountSource,
   planSurplusPayout,
   repeatPaidConfirmIsNoop,
+  resolveOrderEditContactWrite,
+  resolveOrderEditDiscount,
+  surplusCreditTarget,
   surplusPayoutReturnPatch,
   openEditBalance,
   orderEditCoverageAdjustment,
@@ -1300,6 +1305,112 @@ test("duas edições 440 para 350 creditam 90 uma vez", async () => {
   assert.equal(row.storeCreditFromEdit, 0);
 });
 
+test("vendedor limitado não muda desconto, e-mail nem CPF, e a sobra não segue o corpo", () => {
+  assert.equal(resolveOrderEditDiscount({
+    isPrimary: false,
+    bodyDiscountPresent: true,
+    bodyDiscount: 80,
+    storedDiscount: 0,
+  }), 0);
+  const contact = resolveOrderEditContactWrite({
+    isPrimary: false,
+    bodyEmailPresent: true,
+    bodyDocumentPresent: true,
+    bodyEmail: "vendedor@loja.com",
+    bodyDocument: "98765432100",
+    storedEmail: "cliente@loja.com",
+    storedDocument: "12345678901",
+  });
+  assert.equal(contact.writeEmail, undefined);
+  assert.equal(contact.writeDocument, undefined);
+  assert.equal(contact.creditEmail, "cliente@loja.com");
+  assert.equal(contact.creditDocument, "12345678901");
+  assert.equal(orderEditLineDiscountSource({
+    isPrimary: false,
+    bodyLineDiscount: 50,
+    storedLineDiscount: 0,
+  }), 0);
+  const freeze = nextSurplusCreditFreeze({
+    pendingBefore: 0,
+    pendingAfter: 90,
+    frozen: { userId: null, email: null, document: null },
+    stored: { userId: null, email: contact.creditEmail, document: contact.creditDocument },
+  });
+  assert.equal(freeze?.email, "cliente@loja.com");
+  assert.equal(freeze?.document, "12345678901");
+  const payout = surplusCreditTarget({
+    frozen: freeze!,
+    stored: { userId: null, email: "vendedor@loja.com", document: "98765432100" },
+  });
+  assert.equal(payout.email, "cliente@loja.com");
+  assert.equal(payout.document, "12345678901");
+  assert.equal(planOrderEditSurplusDisposition({
+    newTotal: 350,
+    paidAmount: 440,
+    storeCreditFromEdit: 0,
+    skipWallet: false,
+  }).walletCredit, 0);
+});
+
+test("admin principal altera desconto e cadastro, e a sobra continua no cliente gravado", () => {
+  assert.equal(resolveOrderEditDiscount({
+    isPrimary: true,
+    bodyDiscountPresent: true,
+    bodyDiscount: 10,
+    storedDiscount: 0,
+  }), 10);
+  const contact = resolveOrderEditContactWrite({
+    isPrimary: true,
+    bodyEmailPresent: true,
+    bodyDocumentPresent: true,
+    bodyEmail: "novo@loja.com",
+    bodyDocument: "11122233344",
+    storedEmail: "cliente@loja.com",
+    storedDocument: "12345678901",
+  });
+  assert.equal(contact.writeEmail, "novo@loja.com");
+  assert.equal(contact.writeDocument, "11122233344");
+  assert.equal(contact.creditEmail, "cliente@loja.com");
+  const freeze = nextSurplusCreditFreeze({
+    pendingBefore: 0,
+    pendingAfter: 40,
+    frozen: { userId: null, email: null, document: null },
+    stored: { userId: "conta-cliente", email: contact.creditEmail, document: contact.creditDocument },
+  });
+  assert.equal(freeze?.userId, "conta-cliente");
+  assert.equal(freeze?.email, "cliente@loja.com");
+  const later = surplusCreditTarget({
+    frozen: freeze!,
+    stored: { userId: null, email: contact.writeEmail, document: contact.writeDocument },
+  });
+  assert.equal(later.email, "cliente@loja.com");
+  assert.equal(later.userId, "conta-cliente");
+  const alreadyPending = nextSurplusCreditFreeze({
+    pendingBefore: 40,
+    pendingAfter: 40,
+    frozen: { userId: null, email: null, document: null },
+    stored: { userId: null, email: "cliente@loja.com", document: "12345678901" },
+  });
+  assert.equal(alreadyPending?.email, "cliente@loja.com");
+  assert.equal(nextSurplusCreditFreeze({
+    pendingBefore: 40,
+    pendingAfter: 40,
+    frozen: { userId: null, email: "cliente@loja.com", document: null },
+    stored: { userId: null, email: "novo@loja.com", document: null },
+  }), null);
+  assert.equal(surplusCreditTarget({
+    frozen: { userId: null, email: "cliente@loja.com", document: null },
+    stored: { userId: null, email: "novo@loja.com", document: null },
+  }).email, "cliente@loja.com");
+  const cleared = nextSurplusCreditFreeze({
+    pendingBefore: 40,
+    pendingAfter: 0,
+    frozen: freeze!,
+    stored: { userId: "conta-cliente", email: "cliente@loja.com", document: "12345678901" },
+  });
+  assert.deepEqual(cleared, { userId: null, email: null, document: null });
+});
+
 test("rotas de envio recusam diferença aberta e o webhook da transportadora não", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../routes");
   const orders = readFileSync(path.join(root, "orders.ts"), "utf8");
@@ -1398,9 +1509,31 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(orders, /surplus-return/);
   assert.match(orders, /planSurplusPayout/);
   assert.match(orders, /PRIMARY_REQUIRED/);
-  assert.equal(slice(orders, 'router.post("/admin/orders/:id/surplus-return"', "\nrouter.").includes("req.body.clientEmail"), false);
-  assert.match(readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "order-edit-surplus.ts"), "utf8"), /const credited = 0/);
+  const surplusReturn = slice(orders, 'router.post("/admin/orders/:id/surplus-return"', "\nrouter.");
+  assert.equal(surplusReturn.includes("req.body.clientEmail"), false);
+  assert.equal(surplusReturn.includes("req.body.clientDocument"), false);
+  assert.match(surplusReturn, /surplusCreditTarget/);
+  assert.match(surplusReturn, /orderActivityTable/);
+  assert.match(surplusReturn, /scope\.username/);
+  const editRoute = slice(orders, 'router.patch("/admin/orders/:id/edit"', "\nrouter.");
+  assert.match(editRoute, /resolveOrderEditDiscount/);
+  assert.match(editRoute, /resolveOrderEditContactWrite/);
+  assert.match(editRoute, /orderEditLineDiscountSource/);
+  assert.match(editRoute, /nextSurplusCreditFreeze/);
+  assert.match(editRoute, /isPrimaryEditor/);
+  assert.match(editRoute, /eq\(ordersTable\.surplusPendingReturn, locked\.surplusPendingReturn/);
+  assert.match(editRoute, /SURPLUS_RACE/);
+  assert.equal(editRoute.includes("clientEmail: nextClientEmail"), false);
+  assert.equal(editRoute.includes("clientDocument: nextClientDocument"), false);
+  const surplusLib = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "order-edit-surplus.ts"), "utf8");
+  assert.match(surplusLib, /const credited = 0/);
+  assert.equal(surplusLib.includes("applyStoreCredit"), false);
+  const claim = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "claim-guest-orders.ts"), "utf8");
+  assert.equal(claim.includes("creditOrderEditSurplus"), false);
+  assert.equal(claim.includes("applyStoreCredit"), false);
+  assert.equal(webhooks.includes("order_edit_surplus"), false);
   const preconfirm = readFileSync(path.join(root, "payment-preconfirm.ts"), "utf8");
+  assert.equal(preconfirm.includes("order_edit_surplus"), false);
   const approve = slice(preconfirm, "async function review", "async function ");
   assert.ok(approve.indexOf('.for("update")') < approve.indexOf("reconcileManualPaidAmount"));
   assert.match(approve, /editDifferenceOpen: plan.editDifferenceOpen/);

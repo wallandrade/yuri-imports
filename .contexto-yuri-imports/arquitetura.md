@@ -1,6 +1,6 @@
 # Arquitetura — Yuri Import
 
-> **Última atualização:** 2026-12-06
+> **Última atualização:** 2026-12-14
 
 Stack, pastas e deploy **como existem no código**. Precedência: código > memória > tipagens.
 
@@ -8,6 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-14 | Colunas `orders.surplus_credit_user_id`, `surplus_credit_email`, `surplus_credit_document` | Nascem na subida (`ADD COLUMN`, erro 1060 ignorado). Guardam o cliente da sobra na hora em que ela nasce | Sem backfill. `surplus_pending_return` continua a fila. Sem `tenant_id` |
 | 2026-12-06 | `product_stock_reservations.client_ip` | O runtime cria a coluna e, se a tabela já existir, faz ALTER. O IP da reserva é `req.ip` | Sem `tenant_id`. PIX e a senha de baixa iguais |
 | 2026-12-06 | Coluna `products.show_page_stock` e tabela `product_stock_reservations` | O runtime cria a tabela e, se ela já existir, adiciona `settled_quantity` e `held_until_debit`. Pago fica sem prazo até a baixa. Não baixa depósito | `show_stock_quantity` continua só a quantidade crua. Sem `tenant_id`. PIX e a senha de baixa iguais |
 | 2026-11-28 | Comprovante da pré-confirmação no R2, sem coluna nova | `GET /api/admin/orders/:id/payment-preconfirm/proof`. O objeto fica em `uploads/payment-proofs/` de `clayton-assets`, cifrado. A referência continua em `order_payment_preconfirms.proof_url` | `orders.status` igual. Sem `tenant_id`. A URL pública das fotos de produto igual |

@@ -47,6 +47,10 @@ export const ordersTable = mysqlTable("orders", {
   storeCreditWithheldFromEdit: decimal("store_credit_withheld_from_edit", { precision: 10, scale: 2 }),
   /** Sobra calculada na edição, ainda não enviada à carteira nem marcada como devolvida por fora. */
   surplusPendingReturn: decimal("surplus_pending_return", { precision: 10, scale: 2 }).notNull().default("0.00"),
+  /** Cliente da sobra, congelado quando ela nasce. E-mail/CPF editados depois não mudam o destino. */
+  surplusCreditUserId: varchar("surplus_credit_user_id", { length: 255 }),
+  surplusCreditEmail: varchar("surplus_credit_email", { length: 255 }),
+  surplusCreditDocument: varchar("surplus_credit_document", { length: 255 }),
   /** A rota Shopee já guardou a sobra como pendente. Não é crédito na carteira. */
   shopeeSurplusQueuedAt: timestamp("shopee_surplus_queued_at"),
   /** Valor devolvido pela rota Shopee no momento em que foi registrado. Não segue o total editado. */

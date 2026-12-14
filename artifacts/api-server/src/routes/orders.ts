@@ -118,7 +118,6 @@ import { flashQuantityAllowed, isFlashCheckoutLine } from "../lib/flash-offer-lo
 import { resolveCheckoutInsurance, computeInsuranceSnapshotForPlan, parseInsurancePlan } from "../lib/checkout-insurance";
 import { getCheckoutInsuranceConfig } from "../lib/checkout-insurance-settings";
 import { creditOrderEditSurplus, resolveCustomerUserIdForOrder } from "../lib/order-edit-surplus";
-import { planSurplusPayout, surplusPayoutReturnPatch } from "../lib/order-edit-surplus-policy";
 import { applyStoreCredit } from "../lib/store-credits";
 import { lockOrderForWallet, type StoreCreditTx } from "../lib/store-credits";
 import {
@@ -135,10 +134,18 @@ import {
   hasEditDifferenceMarker,
   shippingBlockedByOpenDifference,
   OPEN_BALANCE_HOLD_MESSAGE,
+  nextSurplusCreditFreeze,
   openEditBalance,
+  orderEditLineDiscountSource,
   pendingNetEditSettlement,
   planOrderEditSurplusDisposition,
   planSellerOrderItemEdit,
+  planSurplusPayout,
+  resolveOrderEditContactWrite,
+  resolveOrderEditDiscount,
+  storedLineDiscountForProduct,
+  surplusCreditTarget,
+  surplusPayoutReturnPatch,
   proofConfirmedPaidAmount,
   manualPaidAuditDetail,
   proofUploadKeepsOpenDifference,
@@ -2800,6 +2807,8 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     const current = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!current[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
 
+    const editorScope = getAdminScope(req);
+    const isPrimaryEditor = Boolean(editorScope?.isPrimary);
     const currentTotal   = Number(current[0].total);
     const currentStatus  = current[0].status;
     const paidAmount     = current[0].paidAmount ? Number(current[0].paidAmount) : null;
@@ -2875,7 +2884,11 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         ? extraQuantityVsParent({ id: productId, quantity }, parentQtyById)
         : undefined;
       const billedQty = isChildReshipment ? Number(extraQuantity) || 0 : quantity;
-      const lineDiscount = clampLineDiscount(price, billedQty, item?.lineDiscount);
+      const lineDiscount = clampLineDiscount(price, billedQty, orderEditLineDiscountSource({
+        isPrimary: isPrimaryEditor,
+        bodyLineDiscount: item?.lineDiscount,
+        storedLineDiscount: storedLineDiscountForProduct(current[0].products, productId),
+      }));
       const variants = resolveOrderEditLineVariants({
         hasCatalog: Boolean(catalogProduct),
         catalogGroupsRaw: catalogProduct?.variantGroups,
@@ -2914,9 +2927,12 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       return sum + lineNetAmount(product.price, billedQty, product.lineDiscount);
     }, 0);
     const computedShippingCost = Math.max(0, Number(current[0].shippingCost) || 0);
-    const computedDiscountAmount = discountAmount !== undefined
-      ? Math.max(0, Number(discountAmount) || 0)
-      : Math.max(0, Number(current[0].discountAmount) || 0);
+    const computedDiscountAmount = resolveOrderEditDiscount({
+      isPrimary: isPrimaryEditor,
+      bodyDiscountPresent: discountAmount !== undefined,
+      bodyDiscount: discountAmount,
+      storedDiscount: current[0].discountAmount,
+    });
     const insuranceConfig = await getCheckoutInsuranceConfig();
     const storedPlan = parseInsurancePlan(current[0].insurancePlan, Boolean(current[0].includeInsurance));
     const computedInsurance = resolveCheckoutInsurance({
@@ -2953,7 +2969,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       recordedPaidAmount = currentTotal;
     }
 
-    const editorScope = getAdminScope(req);
     const editPlan = planSellerOrderItemEdit({
       actor: {
         role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
@@ -3015,12 +3030,21 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     const nextClientPhone = clientPhone !== undefined
       ? String(clientPhone || "").replace(/\D/g, "").trim() || null
       : undefined;
-    const nextClientEmail = clientEmail !== undefined
+    const normalizedBodyEmail = clientEmail !== undefined
       ? String(clientEmail || "").trim().toLowerCase() || null
-      : undefined;
-    const nextClientDocument = clientDocument !== undefined
+      : null;
+    const normalizedBodyDocument = clientDocument !== undefined
       ? String(clientDocument || "").replace(/\D/g, "").trim() || null
-      : undefined;
+      : null;
+    const contactPlan = resolveOrderEditContactWrite({
+      isPrimary: isPrimaryEditor,
+      bodyEmailPresent: clientEmail !== undefined,
+      bodyDocumentPresent: clientDocument !== undefined,
+      bodyEmail: normalizedBodyEmail,
+      bodyDocument: normalizedBodyDocument,
+      storedEmail: current[0].clientEmail,
+      storedDocument: current[0].clientDocument,
+    });
 
     if (nextClientPhone !== undefined && nextClientPhone !== null) {
       if (nextClientPhone.length < 10 || nextClientPhone.length > 13) {
@@ -3028,14 +3052,14 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         return;
       }
     }
-    if (nextClientEmail !== undefined && nextClientEmail !== null) {
-      if (!nextClientEmail.includes("@") || nextClientEmail.length < 5) {
+    if (contactPlan.writeEmail !== undefined && contactPlan.writeEmail !== null) {
+      if (!contactPlan.writeEmail.includes("@") || contactPlan.writeEmail.length < 5) {
         res.status(400).json({ error: "INVALID_EMAIL", message: "E-mail inválido." });
         return;
       }
     }
-    if (nextClientDocument !== undefined && nextClientDocument !== null) {
-      if (nextClientDocument.length !== 11 && nextClientDocument.length !== 14) {
+    if (contactPlan.writeDocument !== undefined && contactPlan.writeDocument !== null) {
+      if (contactPlan.writeDocument.length !== 11 && contactPlan.writeDocument.length !== 14) {
         res.status(400).json({
           error: "INVALID_DOCUMENT",
           message: "CPF/CNPJ inválido (informe 11 ou 14 dígitos).",
@@ -3055,7 +3079,6 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       insuranceAmount: String(computedInsuranceAmount),
       insuranceKeepAmount: String(insuranceSnapshot.keepAmount),
       insuranceCashbackAmount: String(insuranceSnapshot.cashbackAmount),
-      discountAmount: String(computedDiscountAmount),
       total: String(storedTotal),
       status: newStatus,
       updatedAt: new Date(),
@@ -3070,8 +3093,9 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     if (nextAddressCity !== undefined) updates.addressCity = nextAddressCity;
     if (nextAddressState !== undefined) updates.addressState = nextAddressState;
     if (typeof nextClientPhone === "string") updates.clientPhone = nextClientPhone;
-    if (typeof nextClientEmail === "string") updates.clientEmail = nextClientEmail;
-    if (typeof nextClientDocument === "string") updates.clientDocument = nextClientDocument;
+    if (isPrimaryEditor) updates.discountAmount = String(computedDiscountAmount);
+    if (typeof contactPlan.writeEmail === "string") updates.clientEmail = contactPlan.writeEmail;
+    if (typeof contactPlan.writeDocument === "string") updates.clientDocument = contactPlan.writeDocument;
     if (recordedPaidAmount != null && recordedPaidAmount > 0 && paidAmount == null) {
       updates.paidAmount = String(recordedPaidAmount);
     }
@@ -3099,8 +3123,15 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           if (!locked) throw new Error("ORDER_NOT_FOUND");
           settledEmail = locked.clientEmail;
           settledDocument = locked.clientDocument;
+          const lockedDiscount = resolveOrderEditDiscount({
+            isPrimary: isPrimaryEditor,
+            bodyDiscountPresent: discountAmount !== undefined,
+            bodyDiscount: discountAmount,
+            storedDiscount: locked.discountAmount,
+          });
+          const lockedMerchandise = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - lockedDiscount);
           lockedPlan = recomputeLockedOrderEdit({
-            merchandiseTotal: total,
+            merchandiseTotal: lockedMerchandise,
             skipWallet: skipWalletCredit === true,
             actor: {
               role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
@@ -3129,19 +3160,44 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           settledStatus = lockedPlan.status;
           const pendingAfter = roundOrderMoney(lockedPlan.surplus.pendingAfter);
           const pendingNow = roundOrderMoney(locked.surplusPendingReturn);
+          const freeze = nextSurplusCreditFreeze({
+            pendingBefore: locked.surplusPendingReturn,
+            pendingAfter,
+            frozen: {
+              userId: locked.surplusCreditUserId,
+              email: locked.surplusCreditEmail,
+              document: locked.surplusCreditDocument,
+            },
+            stored: {
+              userId: locked.userId,
+              email: locked.clientEmail,
+              document: locked.clientDocument,
+            },
+          });
           const orderPatch = {
             ...updates,
+            discountAmount: isPrimaryEditor ? lockedDiscount.toFixed(2) : updates.discountAmount,
             total: String(lockedPlan.storedTotal),
             status: lockedPlan.status,
-            ...(Math.abs(pendingAfter - pendingNow) > 0.01 ? { surplusPendingReturn: pendingAfter.toFixed(2) } : {}),
+            surplusPendingReturn: pendingAfter.toFixed(2),
           };
+          if (!isPrimaryEditor) delete orderPatch.discountAmount;
+          if (freeze) {
+            orderPatch.surplusCreditUserId = freeze.userId;
+            orderPatch.surplusCreditEmail = freeze.email;
+            orderPatch.surplusCreditDocument = freeze.document;
+          }
           if (lockedPlan.recordPaidAmount != null) {
             orderPatch.paidAmount = lockedPlan.recordPaidAmount.toFixed(2);
           } else {
             delete orderPatch.paidAmount;
           }
           orderPatch.editDifferenceOpen = lockedPlan.editDifferenceOpen;
-          await tx.update(ordersTable).set(orderPatch).where(buildAdminOrderWhere(id, adminScope));
+          const wrote = await tx.update(ordersTable).set(orderPatch).where(and(
+            buildAdminOrderWhere(id, adminScope),
+            eq(ordersTable.surplusPendingReturn, locked.surplusPendingReturn ?? "0.00"),
+          ));
+          if (mysqlAffectedRows(wrote) !== 1) throw new Error("SURPLUS_RACE");
           if (lockedPlan.surplus.pendingConsumed > 0.01) {
             await tx.insert(orderActivityTable).values({
               orderId: id,
@@ -3176,6 +3232,13 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         res.status(409).json({
           error: "WALLET_CREDIT_FAILED",
           message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
+        });
+        return;
+      }
+      if (err instanceof Error && err.message === "SURPLUS_RACE") {
+        res.status(409).json({
+          error: "SURPLUS_RACE",
+          message: "O pedido mudou. Atualize a tela e tente de novo.",
         });
         return;
       }
@@ -3275,12 +3338,24 @@ router.post("/admin/orders/:id/surplus-return", requireAdminAuth, forbidSellerSt
       if (!locked) return { error: "NOT_FOUND" as const };
       const plan = planSurplusPayout({ pending: locked.surplusPendingReturn, amount: body.amount });
       if (!plan.ok) return { error: "NO_SURPLUS" as const };
+      const target = surplusCreditTarget({
+        frozen: {
+          userId: locked.surplusCreditUserId,
+          email: locked.surplusCreditEmail,
+          document: locked.surplusCreditDocument,
+        },
+        stored: {
+          userId: locked.userId,
+          email: locked.clientEmail,
+          document: locked.clientDocument,
+        },
+      });
       let userId: string | null = null;
       if (mode === "send") {
         userId = await resolveCustomerUserIdForOrder({
-          userId: locked.userId,
-          clientEmail: locked.clientEmail,
-          clientDocument: locked.clientDocument,
+          userId: target.userId,
+          clientEmail: target.email,
+          clientDocument: target.document,
         }, tx);
         if (!userId) return { error: "NO_ACCOUNT" as const };
         await applyStoreCredit({
@@ -3298,16 +3373,40 @@ router.post("/admin/orders/:id/surplus-return", requireAdminAuth, forbidSellerSt
         storeCreditFromEdit: roundOrderMoney(locked.storeCreditFromEdit),
         storeCreditWithheldFromEdit: roundOrderMoney(locked.storeCreditWithheldFromEdit),
       });
+      const freeze = nextSurplusCreditFreeze({
+        pendingBefore: locked.surplusPendingReturn,
+        pendingAfter: plan.pendingAfter,
+        frozen: {
+          userId: locked.surplusCreditUserId,
+          email: locked.surplusCreditEmail,
+          document: locked.surplusCreditDocument,
+        },
+        stored: target,
+      });
+      const who = String(req.adminSession?.username || scope.username || "").trim() || "admin";
       const wrote = await tx.update(ordersTable).set({
         surplusPendingReturn: plan.pendingAfter.toFixed(2),
         storeCreditFromEdit: returned.storeCreditFromEdit.toFixed(2),
         storeCreditWithheldFromEdit: returned.storeCreditWithheldFromEdit.toFixed(2),
+        ...(freeze ? {
+          surplusCreditUserId: freeze.userId,
+          surplusCreditEmail: freeze.email,
+          surplusCreditDocument: freeze.document,
+        } : {}),
         updatedAt: new Date(),
       }).where(and(
         eq(ordersTable.id, id),
         eq(ordersTable.surplusPendingReturn, locked.surplusPendingReturn ?? "0.00"),
       ));
       if (mysqlAffectedRows(wrote) !== 1) throw new Error("SURPLUS_RACE");
+      await tx.insert(orderActivityTable).values({
+        orderId: id,
+        type: "surplus_return",
+        label: mode === "send" ? "Enviou a sobra para a carteira" : "Marcou a sobra como devolvida por fora",
+        actorType: "admin",
+        actorName: who,
+        detail: `R$ ${plan.amount.toFixed(2)} por ${who}. Destino: dados gravados do pedido, não o corpo da edição.`,
+      });
       return { error: null, amount: plan.amount, pendingAfter: plan.pendingAfter, userId };
     });
     if (outcome.error === "NOT_FOUND") {
@@ -3322,14 +3421,6 @@ router.post("/admin/orders/:id/surplus-return", requireAdminAuth, forbidSellerSt
       res.status(409).json({ error: "NO_SURPLUS", message: "Não há sobra pendente nesse valor." });
       return;
     }
-    const who = scope.username;
-    recordAdminActivity(
-      req,
-      id,
-      "surplus_return",
-      mode === "send" ? "Enviou a sobra para a carteira" : "Marcou a sobra como devolvida por fora",
-      `R$ ${outcome.amount.toFixed(2)} por ${who}`,
-    );
     const [saved] = await db.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
     res.json({ ok: true, amount: outcome.amount, pending: outcome.pendingAfter, order: saved ? mapOrder(saved) : null });
   } catch (err) {

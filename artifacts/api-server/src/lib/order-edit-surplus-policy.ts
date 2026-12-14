@@ -114,6 +114,135 @@ export function surplusPayoutReturnPatch(input: {
   return { storeCreditFromEdit: fromEdit, storeCreditWithheldFromEdit: roundOrderMoney(withheld + amount) };
 }
 
+export type SurplusCreditTarget = {
+  userId: string | null;
+  email: string | null;
+  document: string | null;
+};
+
+function cleanSurplusIdentity(value: string | null | undefined): string | null {
+  const text = String(value ?? "").trim();
+  return text || null;
+}
+
+function asSurplusTarget(input: SurplusCreditTarget): SurplusCreditTarget {
+  return {
+    userId: cleanSurplusIdentity(input.userId),
+    email: cleanSurplusIdentity(input.email),
+    document: cleanSurplusIdentity(input.document),
+  };
+}
+
+/** Há um destino congelado. E-mail novo do corpo não conta. */
+export function surplusTargetIsSet(target: SurplusCreditTarget): boolean {
+  const clean = asSurplusTarget(target);
+  return Boolean(clean.userId || clean.email || clean.document);
+}
+
+/**
+ * Destino da sobra. Nunca usa e-mail ou CPF do corpo.
+ * Se a sobra já congelou o cliente que estava no pedido, é esse.
+ * Senão, os dados gravados agora.
+ */
+export function surplusCreditTarget(input: {
+  frozen: SurplusCreditTarget;
+  stored: SurplusCreditTarget;
+}): SurplusCreditTarget {
+  if (surplusTargetIsSet(input.frozen)) return asSurplusTarget(input.frozen);
+  return asSurplusTarget(input.stored);
+}
+
+/**
+ * Enquanto houver sobra pendente e o destino ainda não foi gravado, congela o cliente
+ * que já estava no pedido, mesmo se a fila não aumentou nesta edição.
+ * Quando a fila zera, apaga o congelamento. Null = não mexer nas colunas.
+ * Troca cadastral de e-mail/CPF não entra aqui.
+ */
+export function nextSurplusCreditFreeze(input: {
+  pendingBefore: number | string | null | undefined;
+  pendingAfter: number | string | null | undefined;
+  frozen: SurplusCreditTarget;
+  stored: SurplusCreditTarget;
+}): SurplusCreditTarget | null {
+  const after = roundOrderMoney(input.pendingAfter);
+  if (after <= 0.01) {
+    if (!surplusTargetIsSet(input.frozen)) return null;
+    return { userId: null, email: null, document: null };
+  }
+  if (!surplusTargetIsSet(input.frozen)) {
+    return asSurplusTarget(input.stored);
+  }
+  return null;
+}
+
+/**
+ * Desconto do pedido vindo do corpo só vale para o admin principal.
+ * Vendedor limitado fica com o desconto já gravado.
+ */
+export function resolveOrderEditDiscount(input: {
+  isPrimary: boolean;
+  bodyDiscountPresent: boolean;
+  bodyDiscount?: number | string | null;
+  storedDiscount?: number | string | null;
+}): number {
+  const stored = roundOrderMoney(Math.max(0, roundOrderMoney(input.storedDiscount)));
+  if (!input.isPrimary || !input.bodyDiscountPresent) return stored;
+  return roundOrderMoney(Math.max(0, roundOrderMoney(input.bodyDiscount)));
+}
+
+/** Desconto da linha: o limitado não aumenta nem troca o que já estava no item. */
+export function orderEditLineDiscountSource(input: {
+  isPrimary: boolean;
+  bodyLineDiscount: unknown;
+  storedLineDiscount: unknown;
+}): unknown {
+  if (input.isPrimary) return input.bodyLineDiscount;
+  return input.storedLineDiscount ?? 0;
+}
+
+export function storedLineDiscountForProduct(products: unknown, productId: string): number {
+  const id = String(productId || "").trim();
+  if (!id || !Array.isArray(products)) return 0;
+  for (const item of products) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (String(row.id || "").trim() !== id) continue;
+    return roundOrderMoney(Math.max(0, roundOrderMoney(row.lineDiscount)));
+  }
+  return 0;
+}
+
+/**
+ * E-mail e CPF do corpo. O limitado não grava. O admin principal pode corrigir o cadastro.
+ * O destino do crédito é sempre o que já estava gravado, nunca o corpo.
+ */
+export function resolveOrderEditContactWrite(input: {
+  isPrimary: boolean;
+  bodyEmailPresent: boolean;
+  bodyDocumentPresent: boolean;
+  bodyEmail?: string | null;
+  bodyDocument?: string | null;
+  storedEmail?: string | null;
+  storedDocument?: string | null;
+}): {
+  writeEmail: string | null | undefined;
+  writeDocument: string | null | undefined;
+  creditEmail: string | null;
+  creditDocument: string | null;
+} {
+  const creditEmail = cleanSurplusIdentity(input.storedEmail);
+  const creditDocument = cleanSurplusIdentity(input.storedDocument);
+  if (!input.isPrimary) {
+    return { writeEmail: undefined, writeDocument: undefined, creditEmail, creditDocument };
+  }
+  return {
+    writeEmail: input.bodyEmailPresent ? cleanSurplusIdentity(input.bodyEmail) : undefined,
+    writeDocument: input.bodyDocumentPresent ? cleanSurplusIdentity(input.bodyDocument) : undefined,
+    creditEmail,
+    creditDocument,
+  };
+}
+
 /** Pedido já pago, sem diferença aberta: marcar pago de novo não mexe no valor. */
 export function repeatPaidConfirmIsNoop(input: {
   status: unknown;
