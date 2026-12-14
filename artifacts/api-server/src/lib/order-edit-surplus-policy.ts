@@ -29,6 +29,8 @@ export type OrderCoverInput = {
   legacyCoveredTotal?: number | string | null;
   /** Gravado na edição que subiu o preço de um pedido já coberto. */
   editDifferenceOpen?: boolean | number | string | null;
+  /** Crédito da rota Shopee já lançado na carteira. Conta como valor que já saiu. */
+  shopeeRouteReturned?: number | string | null;
 };
 
 function isLegacySettledStatus(status: string | null | undefined): boolean {
@@ -68,7 +70,8 @@ export function coveredOrderAmount(input: OrderCoverInput): number {
   const paid = roundOrderMoney(input.paidAmount);
   const applied = Math.max(0, roundOrderMoney(input.storeCreditUsed));
   const returned = Math.max(0, roundOrderMoney(input.storeCreditFromEdit))
-    + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit));
+    + Math.max(0, roundOrderMoney(input.storeCreditWithheldFromEdit))
+    + Math.max(0, roundOrderMoney(input.shopeeRouteReturned));
   if (paid <= 0 && applied <= 0 && returned <= 0) {
     if (!isLegacySettledStatus(input.status)) return 0;
     const base = input.legacyCoveredTotal != null ? input.legacyCoveredTotal : grossOrderPrice(input);
@@ -280,6 +283,7 @@ export function nextStatusAfterOrderEdit(input: {
   isPaidStatus: boolean;
   previousTotal: number;
   storeCreditUsed?: number | null;
+  shopeeRouteReturned?: number | null;
 }): string {
   const status = String(input.currentStatus || "").trim().toLowerCase();
   if (status === "cancelled" || status === "canceled" || status === "cancelado") {
@@ -545,6 +549,7 @@ export function statusAfterDifferencePix(order: OrderCoverInput, addedAmount: nu
 export type LockedEditRow = EditDifferenceOrder & {
   proofUrl?: string | null;
   proofUrls?: string[] | string | null;
+  shopeeWalletCreditedAt?: Date | string | null;
 };
 
 /** Plano de dinheiro a partir da linha já travada. Duas edições seguidas não creditam a mesma sobra. */
@@ -556,6 +561,7 @@ export function recomputeLockedOrderEdit(input: {
 }) {
   const row = input.row;
   const paidAmount = row.paidAmount != null ? roundOrderMoney(row.paidAmount) : null;
+  const shopeeRouteReturned = shopeeRouteReturnedAmount(row);
   const editPlan = planSellerOrderItemEdit({
     actor: input.actor,
     currentStatus: String(row.status || ""),
@@ -567,6 +573,7 @@ export function recomputeLockedOrderEdit(input: {
     storeCreditUsed: roundOrderMoney(row.storeCreditUsed),
     proofUrl: row.proofUrl,
     proofUrls: row.proofUrls,
+    shopeeRouteReturned,
   });
   const netEdit = pendingNetEditSettlement({
     merchandiseTotal: input.merchandiseTotal,
@@ -581,6 +588,7 @@ export function recomputeLockedOrderEdit(input: {
     insuranceAmount: row.insuranceAmount,
     discountAmount: row.discountAmount,
     skipWallet: input.skipWallet,
+    shopeeRouteReturned,
   });
   const surplus = planOrderEditSurplusDisposition({
     newTotal: input.merchandiseTotal,
@@ -596,12 +604,14 @@ export function recomputeLockedOrderEdit(input: {
     status: row.status,
     legacyCoveredTotal: row.total,
     skipWallet: input.skipWallet,
+    shopeeRouteReturned,
   });
   const status = netEdit?.status || editPlan.status;
   const editDifferenceOpen = nextEditDifferenceOpen({
     previous: {
       ...row,
       editDifferenceOpen: row.editDifferenceOpen,
+      shopeeRouteReturned,
     },
     merchandiseTotal: input.merchandiseTotal,
   });
@@ -760,6 +770,19 @@ export function shouldFillMissingPaidAmount(input: {
   return roundOrderMoney(input.paidAmount) <= 0 && input.isPaidStatus;
 }
 
+/** Valor que a rota Shopee já devolveu. Sem a data do crédito, é zero. */
+export function shopeeRouteReturnedAmount(input: {
+  shopeeWalletCreditedAt?: Date | string | null;
+  total?: number | string | null;
+  paidAmount?: number | string | null;
+}): number {
+  if (input.shopeeWalletCreditedAt == null || input.shopeeWalletCreditedAt === "") return 0;
+  const total = roundOrderMoney(input.total);
+  if (total > 0.01) return total;
+  const paid = roundOrderMoney(input.paidAmount);
+  return paid > 0.01 ? paid : 0;
+}
+
 export function isConfirmedPaidOrderStatus(status: unknown): boolean {
   const value = String(status || "").trim().toLowerCase();
   return value === "paid" || value === "completed";
@@ -833,6 +856,7 @@ export function planSellerOrderItemEdit(input: {
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
+  shopeeRouteReturned?: number | null;
   proofUrl?: string | null;
   proofUrls?: string[] | string | null;
 }): SellerItemEditPlan {
@@ -864,6 +888,7 @@ export function planSellerOrderItemEdit(input: {
     storeCreditFromEdit: input.storeCreditFromEdit,
     storeCreditWithheldFromEdit: input.storeCreditWithheldFromEdit,
     storeCreditUsed: input.storeCreditUsed,
+    shopeeRouteReturned: input.shopeeRouteReturned,
     isPaidStatus,
     previousTotal: input.previousTotal,
   });

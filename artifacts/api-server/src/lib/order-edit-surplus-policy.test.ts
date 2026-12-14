@@ -29,6 +29,7 @@ import {
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
+  shopeeRouteReturnedAmount,
   planSellerOrderItemEdit,
   proofConfirmedPaidAmount,
   proofUploadKeepsOpenDifference,
@@ -734,6 +735,23 @@ test("comprovante e PIX em cobrança já paga gravam o arquivo e não somam", ()
   assert.ok(direct.indexOf("if (applied.duplicate || !applied.applied)") < direct.indexOf("ensureOrderCommission"));
 });
 
+test("crédito Shopee já devolvido não entra de novo na edição para baixo", () => {
+  const order = {
+    status: "paid",
+    total: 100,
+    paidAmount: 100,
+    subtotal: 100,
+    editDifferenceOpen: false,
+    shopeeRouteReturned: 100,
+  };
+  const withCredit = planOrderEditSurplusDisposition({ ...order, newTotal: 70 });
+  assert.equal(withCredit.walletCredit, 0);
+  const without = planOrderEditSurplusDisposition({ ...order, shopeeRouteReturned: 0, newTotal: 70 });
+  assert.equal(without.walletCredit, 30);
+  assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: null, total: 100, paidAmount: 100 }), 0);
+  assert.equal(shopeeRouteReturnedAmount({ shopeeWalletCreditedAt: "2026-12-14", total: 100, paidAmount: 100 }), 100);
+});
+
 test("dois envios concorrentes na mesma cobrança guardam os dois arquivos", async () => {
   const antigo = "data:image/png;base64,antigo";
   const um = "data:image/png;base64,um";
@@ -929,6 +947,14 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusRoute, /editDifferenceOpen: ordersTable.editDifferenceOpen/);
   assert.match(statusRoute, /lockOrderForWallet/);
   assert.match(statusRoute, /manualPaidAuditDetail/);
+  assert.match(statusRoute, /notInArray\(ordersTable\.status, \["paid", "completed"\]\)/);
+  assert.match(statusRoute, /mysqlAffectedRows\(updateResult\)/);
+  const paidEffects = statusRoute.slice(statusRoute.indexOf("paidCommit = decided"));
+  assert.ok(paidEffects.indexOf("incrementCouponUse") > 0);
+  assert.ok(paidEffects.indexOf("consumePromoStockForPaidOrder") > 0);
+  assert.ok(paidEffects.indexOf("queueOrderPaidWhatsapp") > 0);
+  assert.match(paidEffects, /paidCommit\.wasAlreadyPaid/);
+  assert.match(paidEffects, /paidCommit\?\.couponCode/);
   const proofRoute = slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter.");
   assert.match(proofRoute, /proofConfirmedPaidAmount/);
   assert.match(proofRoute, /proofUploadKeepsOpenDifference/);
@@ -942,6 +968,7 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusCharge, /ne\(customChargesTable\.status, "paid"\)/);
   assert.match(statusCharge, /409/);
   const callback = slice(charges, 'router.post("/custom-charges/callback/:token/:chargeId"', "\nrouter.");
+  assert.ok(callback.indexOf("hasValidWebhookSecret") < callback.indexOf("applyConfirmedDifferenceCharge"));
   assert.ok(callback.indexOf("hasValidDirectToken") < callback.indexOf("applyConfirmedDifferenceCharge"));
   assert.match(callback, /status\(401\)/);
   assert.match(callback, /gatewayAmount: null/);
@@ -965,6 +992,25 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   const markSent = slice(shopee, "export async function markOrderEnviadoWithoutInventory", "const shopeeRouteInboundStore");
   assert.ok(markSent.indexOf('.for("update")') < markSent.indexOf("openEditBalance"));
   assert.match(markSent, /db\.transaction/);
+  const diffCharge = slice(orders, 'router.post("/admin/orders/:id/difference-charge"', "\nrouter.");
+  assert.match(diffCharge, /openEditBalance/);
+  assert.match(diffCharge, /409/);
+  assert.equal(diffCharge.includes("req.body as { amount"), false);
+  assert.match(diffCharge, /Não foi possível gerar o PIX da diferença/);
+  assert.ok(diffCharge.indexOf("console.error") < diffCharge.indexOf("Não foi possível gerar o PIX da diferença"));
+  const proofOrder = slice(orders, 'router.patch("/admin/orders/:id/proof"', "\nrouter.");
+  assert.match(proofOrder, /adminProofDataError/);
+  const auth = readFileSync(path.resolve(root, "admin-auth.ts"), "utf8");
+  assert.match(auth, /isPrimary: Boolean\(loaded\.user\.isPrimary\)/);
+  assert.match(auth, /!loaded\.user\.isPrimary/);
+  assert.equal(slice(auth, "export async function requirePrimaryAdmin", "export async function getSessionInfo").includes("sessionRows[0].isPrimary"), false);
+  const schema = readFileSync(path.resolve(path.dirname(root), "runtime-schema.ts"), "utf8");
+  assert.match(schema, /mysqlErrno\(err\) === 1060/);
+  assert.match(schema, /edit_difference_open/);
+  assert.match(schema, /order_balance_applied/);
+  const publicCharge = slice(charges, 'router.post("/custom-charges"', "\nrouter.");
+  assert.match(publicCharge, /acceptedPublicSellerCode/);
+  assert.match(proofCharge, /adminProofDataError/);
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("consumePromoStockForPaidOrder"));
   assert.ok(proofRoute.indexOf("if (!keepOpenDifference)") < proofRoute.indexOf("order_paid"));
   const editTx = slice(orders, "saveOrderEditWithSurplus", "syncPageStockReservationsToLines");

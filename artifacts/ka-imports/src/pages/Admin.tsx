@@ -942,6 +942,7 @@ import { Button } from "@/components/ui/button";
 import { DeliveryCorrectionModal, type DeliveryCorrectionNotice } from "@/components/DeliveryCorrectionModal";
 import { AnimatePresence, motion } from "framer-motion";
 import { canSavePromoEnd, isPromoEndScheduleIncomplete, promoEndsAtFromParts, splitPromoEndsAt } from "@/lib/promo-ends-at";
+import { prepareAdminProofDataUrl } from "@/lib/admin-proof-file";
 import { DEFAULT_PHARMA_GREEN, normalizeThemeColor } from "@/lib/store-theme";
 import {
   SITE_PASSWORD_ACTIVE_LABEL,
@@ -3965,10 +3966,10 @@ export default function Admin() {
   const handleProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 5MB."); return; }
-    const reader = new FileReader();
-    reader.onload = (ev) => setProofFile(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    void prepareAdminProofDataUrl(file).then((url) => setProofFile(url)).catch((err: unknown) => {
+      toast.error(err instanceof Error ? err.message : "Comprovante inválido.");
+      e.target.value = "";
+    });
   };
 
   const submitProof = async () => {
@@ -4004,10 +4005,10 @@ export default function Admin() {
   const handleChargeProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 5MB."); return; }
-    const reader = new FileReader();
-    reader.onload = (ev) => setChargeProofFile(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    void prepareAdminProofDataUrl(file).then((url) => setChargeProofFile(url)).catch((err: unknown) => {
+      toast.error(err instanceof Error ? err.message : "Comprovante inválido.");
+      e.target.value = "";
+    });
   };
 
   const submitChargeProof = async () => {

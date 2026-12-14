@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { db, pool, ordersTable, customChargesTable, productsTable, siteSettingsTable, reshipmentsTable, couponsTable, motoboyBookingsTable, customerUsersTable, orderShipmentsTable, sellersTable, sellerCommissionBatchesTable, type OrderShipment } from "@workspace/db";
 import { allocateShippingSlot, releaseShippingSlot, reallocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
-import { desc, and, gte, lte, eq, inArray, isNull, ne, sql, not, type SQL } from "drizzle-orm";
+import { desc, and, gte, lte, eq, inArray, isNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
 import crypto from "crypto";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin, verifyCurrentAdminPassword } from "./admin-auth";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
@@ -15,6 +15,7 @@ import {
 } from "../gateway";
 import { getCustomerSession, requireCustomerAuth } from "../middlewares/customer-auth";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction } from "../lib/pix-issue";
+import { adminProofDataError } from "../lib/admin-proof-data";
 import { acceptSelectedVariants, buildVariantLabel, parseVariantGroups, resolveLineImage, resolveOrderEditLineVariants, snapshotSelectedVariants, variantImageUrl } from "../lib/variant-groups";
 import {
   ensureOrderCommission,
@@ -2200,8 +2201,17 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       });
     }
 
-    let couponCodeToIncrement: string | null = null;
     let confirmedDifference = 0;
+    let paidFromStatus = currentStatus;
+    type PaidCommit = {
+      rowsAffected: number;
+      wasAlreadyPaid: boolean;
+      couponCode: string | null;
+      clientName: string | null;
+      total: string | number | null;
+      shippingType: string | null;
+    };
+    let paidCommit: PaidCommit | null = null;
     const isPrimaryAdmin = Boolean(getAdminScope(req)?.isPrimary);
     const statusMoneyColumns = {
       status: ordersTable.status,
@@ -2246,21 +2256,32 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     });
 
     if (isBeingPaid) {
-      if (!wasAlreadyPaid && existing[0]?.couponCode) {
-        couponCodeToIncrement = existing[0].couponCode;
-      }
       const decided = await db.transaction(async (tx) => {
         await lockOrderForWallet(tx, id);
         const [locked] = await tx.select(statusMoneyColumns).from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
         if (!locked) return null;
+        const fromStatus = String(locked.status || "").trim().toLowerCase();
+        const lockedWasPaid = fromStatus === "paid" || fromStatus === "completed";
         const order = coverFromStatusRow(locked);
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
-        if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0 };
-        confirmedDifference = reconciled.confirmedDifference;
+        if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0, fromStatus };
         const patch: Record<string, unknown> = { ...updates, editDifferenceOpen: reconciled.editDifferenceOpen };
         if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
-        const updateResult = await tx.update(ordersTable).set(patch).where(buildAdminOrderWhere(id, adminScope));
-        return { blocked: false as const, rowsAffected: (updateResult as { rowsAffected?: number }).rowsAffected ?? 1 };
+        const updateResult = await tx.update(ordersTable).set(patch).where(and(
+          buildAdminOrderWhere(id, adminScope),
+          notInArray(ordersTable.status, ["paid", "completed"]),
+        ));
+        return {
+          blocked: false as const,
+          rowsAffected: mysqlAffectedRows(updateResult),
+          wasAlreadyPaid: lockedWasPaid,
+          couponCode: lockedWasPaid ? null : (locked.couponCode || null),
+          clientName: locked.clientName,
+          total: locked.total,
+          shippingType: locked.shippingType,
+          confirmedDifference: reconciled.confirmedDifference,
+          fromStatus,
+        };
       });
       if (!decided) {
         res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
@@ -2270,10 +2291,13 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
         return;
       }
-      if (decided.rowsAffected === 0) {
-        res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
+      if (decided.rowsAffected !== 1) {
+        res.json({ ok: true, id, status: decided.fromStatus || status, duplicate: true });
         return;
       }
+      paidCommit = decided;
+      confirmedDifference = decided.confirmedDifference;
+      paidFromStatus = decided.fromStatus;
     } else {
       const updateResult = await db.update(ordersTable).set(updates).where(buildAdminOrderWhere(id, adminScope));
       if ((updateResult as { rowsAffected?: number }).rowsAffected === 0) {
@@ -2282,16 +2306,15 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       }
     }
 
-    if (couponCodeToIncrement) {
-      await incrementCouponUse(couponCodeToIncrement);
+    if (paidCommit?.couponCode) {
+      await incrementCouponUse(paidCommit.couponCode);
     }
 
-    if (isBeingPaid) {
+    if (paidCommit && paidCommit.rowsAffected === 1) {
       await ensureOrderCommission(id);
-      if (!wasAlreadyPaid) await consumePromoStockForPaidOrder(id);
-      // Allocate shipping queue slot for standard freight orders
-      const orderShippingType = String(existing[0]?.shippingType ?? "");
-      if (!wasAlreadyPaid && isStandardShipping(orderShippingType)) {
+      if (!paidCommit.wasAlreadyPaid) await consumePromoStockForPaidOrder(id);
+      const orderShippingType = String(paidCommit.shippingType ?? "");
+      if (!paidCommit.wasAlreadyPaid && isStandardShipping(orderShippingType)) {
         void allocateShippingSlot(id);
       }
     }
@@ -2304,12 +2327,12 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     }
 
     broadcastNotification({ type: "order_status_updated", data: { id, status } });
-    if (isBeingPaid && !wasAlreadyPaid) {
+    if (paidCommit && paidCommit.rowsAffected === 1 && !paidCommit.wasAlreadyPaid) {
       void sendOutboundWebhook("order_paid", {
         id,
         status: nextStatus,
-        clientName: existing[0]?.clientName,
-        total: existing[0]?.total,
+        clientName: paidCommit.clientName,
+        total: paidCommit.total,
         source: "admin_manual",
       });
       await queueOrderPaidWhatsapp(id, true);
@@ -2336,7 +2359,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     const detail = manualPaidAuditDetail({
       confirmedDifference,
       who,
-      fromStatus: currentStatus,
+      fromStatus: paidFromStatus,
       toStatus: nextStatus,
     });
     if (detail) {
@@ -2605,8 +2628,9 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
     if (Array.isArray(id)) id = id[0];
     const { proofData } = req.body as { proofData: string };
 
-    if (!proofData) {
-      res.status(400).json({ error: "INVALID_INPUT", message: "Comprovante obrigatório." });
+    const proofError = adminProofDataError(proofData);
+    if (proofError) {
+      res.status(400).json({ error: "INVALID_INPUT", message: proofError });
       return;
     }
 
@@ -3093,6 +3117,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
               proofUrl: locked.proofUrl,
               proofUrls: locked.proofUrls,
               editDifferenceOpen: locked.editDifferenceOpen,
+              shopeeWalletCreditedAt: locked.shopeeWalletCreditedAt,
             },
           });
           settledStatus = lockedPlan.status;
@@ -3220,16 +3245,28 @@ router.post("/admin/orders/:id/difference-charge", requireAdminAuth, forbidSelle
 
     let id = req.params.id;
     if (Array.isArray(id)) id = id[0];
-    const { amount, description } = req.body as { amount: number; description?: string };
-
-    if (!amount || amount <= 0) {
-      res.status(400).json({ error: "INVALID_INPUT", message: "Valor inválido." });
-      return;
-    }
+    const { description } = req.body as { description?: string };
 
     const orders = await db.select().from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
     if (!orders[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
     const order = orders[0];
+    const due = openEditBalance({
+      status: order.status,
+      total: order.total != null ? Number(order.total) : null,
+      paidAmount: order.paidAmount != null ? Number(order.paidAmount) : null,
+      storeCreditUsed: order.storeCreditUsed != null ? Number(order.storeCreditUsed) : null,
+      storeCreditFromEdit: order.storeCreditFromEdit != null ? Number(order.storeCreditFromEdit) : null,
+      storeCreditWithheldFromEdit: order.storeCreditWithheldFromEdit != null ? Number(order.storeCreditWithheldFromEdit) : null,
+      subtotal: order.subtotal != null ? Number(order.subtotal) : null,
+      shippingCost: order.shippingCost != null ? Number(order.shippingCost) : null,
+      insuranceAmount: order.insuranceAmount != null ? Number(order.insuranceAmount) : null,
+      discountAmount: order.discountAmount != null ? Number(order.discountAmount) : null,
+      editDifferenceOpen: order.editDifferenceOpen,
+    });
+    if (due <= 0.01) {
+      res.status(409).json({ error: "NO_OPEN_DIFFERENCE", message: "Não há diferença em aberto neste pedido." });
+      return;
+    }
 
     const chargeId = crypto.randomBytes(8).toString("hex");
     const gatewayProvider = await getChannelPixGateway("store");
@@ -3243,7 +3280,7 @@ router.post("/admin/orders/:id/difference-charge", requireAdminAuth, forbidSelle
 
     const gatewayData = await createPixChargeWithProvider({
       identifier,
-      amount,
+      amount: due,
       provider: gatewayProvider,
       client: { name: order.clientName, email: order.clientEmail, phone: order.clientPhone, document: order.clientDocument },
       metadata: { chargeId, description: desc },
@@ -3267,14 +3304,14 @@ router.post("/admin/orders/:id/difference-charge", requireAdminAuth, forbidSelle
       addressState: order.addressState,
       description: desc,
       sellerCode: order.sellerCode,
-      amount: String(amount),
+      amount: due.toFixed(2),
       status: "awaiting_payment",
       transactionId: gatewayData.transactionId,
       pixSecretBound: pixSecretBoundColumn(),
     });
 
     const expiresAt = new Date(Date.now() + PIX_DURATION_MS).toISOString();
-    recordAdminActivity(req, id, "difference_charge", "Criou cobrança de diferença", `R$ ${Number(amount).toFixed(2)}`);
+    recordAdminActivity(req, id, "difference_charge", "Criou cobrança de diferença", `R$ ${due.toFixed(2)}`);
     res.json({
       id: chargeId,
       transactionId: gatewayData.transactionId,
@@ -3285,9 +3322,8 @@ router.post("/admin/orders/:id/difference-charge", requireAdminAuth, forbidSelle
       expiresAt,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Erro desconhecido.";
     console.error("Diff PIX error:", err);
-    res.status(400).json({ error: "GATEWAY_ERROR", message: msg });
+    res.status(400).json({ error: "GATEWAY_ERROR", message: "Não foi possível gerar o PIX da diferença." });
   }
 });
 

@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, customChargesTable, ordersTable } from "@workspace/db";
+import { db, customChargesTable, ordersTable, sellersTable } from "@workspace/db";
 import { desc, and, gte, lte, eq, ne, notInArray } from "drizzle-orm";
 import { affectedRowsOf, legacyBodyMayConfirm } from "../lib/pix-settlement";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction, transactionWasIssuedWithSecret } from "../lib/pix-issue";
@@ -18,8 +18,10 @@ import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { scheduleFilmagemPaidNotice } from "../lib/order-filmagem-whatsapp";
 import { appendChargeProof, applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
+import { adminProofDataError } from "../lib/admin-proof-data";
+import { acceptedPublicSellerCode } from "../lib/public-seller-code";
 import { chargeStatusLeavePaidBlocked, legacyChargeCallbackMayApply, manualChargeMayMarkPaid } from "../lib/order-edit-surplus-policy";
-import { hasValidDirectToken } from "./webhooks";
+import { hasValidDirectToken, hasValidWebhookSecret } from "./webhooks";
 
 const router: IRouter = Router();
 
@@ -121,7 +123,11 @@ router.post("/custom-charges", async (req, res) => {
       return;
     }
 
-    console.log(`[CustomCharge:${requestId}] Validation OK — amount=${amount} seller=${sellerCode || "none"}`);
+    const knownSellers = sellerCode
+      ? await db.select({ slug: sellersTable.slug }).from(sellersTable).where(eq(sellersTable.slug, String(sellerCode).trim().toLowerCase())).limit(1)
+      : [];
+    const publicSellerCode = acceptedPublicSellerCode(sellerCode, knownSellers.map((row) => row.slug));
+    console.log(`[CustomCharge:${requestId}] Validation OK — amount=${amount} seller=${publicSellerCode || "none"}`);
 
     const id = crypto.randomBytes(8).toString("hex");
     const gatewayProvider = await getChannelPixGateway("store");
@@ -175,7 +181,7 @@ router.post("/custom-charges", async (req, res) => {
       addressCity:         address?.city         || null,
       addressState:        address?.state        || null,
       description:         description || null,
-      sellerCode:          sellerCode  || null,
+      sellerCode:          publicSellerCode,
       amount:              String(amount),
       status:              "awaiting_payment",
       transactionId:       gatewayData.transactionId,
@@ -248,7 +254,7 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
   try {
     const token = String(Array.isArray(req.params.token) ? req.params.token[0] : req.params.token || "").trim();
     const chargeId = String(Array.isArray(req.params.chargeId) ? req.params.chargeId[0] : req.params.chargeId || "").trim();
-    if (!hasValidDirectToken(token)) {
+    if (!hasValidWebhookSecret(req) && !hasValidDirectToken(token)) {
       res.status(401).json({ ok: false, error: "UNTRUSTED_CALLBACK" });
       return;
     }
@@ -549,8 +555,9 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
     if (Array.isArray(id)) id = id[0];
     const { proofData } = req.body as { proofData: string };
 
-    if (!proofData || !proofData.startsWith("data:")) {
-      res.status(400).json({ error: "INVALID_PROOF" });
+    const proofError = adminProofDataError(proofData);
+    if (proofError) {
+      res.status(400).json({ error: "INVALID_PROOF", message: proofError });
       return;
     }
 

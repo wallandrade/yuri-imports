@@ -80,7 +80,7 @@ function readWebhookSecret(req: Request): string {
   return typeof querySecret === "string" ? querySecret.trim() : "";
 }
 
-function hasValidWebhookSecret(req: Request): boolean {
+export function hasValidWebhookSecret(req: Request): boolean {
   if (!WEBHOOK_SHARED_SECRET) {
     return !SECURITY_REQUIRE_WEBHOOK_SHARED_SECRET;
   }

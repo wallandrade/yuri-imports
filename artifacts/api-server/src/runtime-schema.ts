@@ -20,6 +20,23 @@ async function tableExists(tableName: string, databaseName: string): Promise<boo
   return Array.isArray(rows) && rows.length > 0;
 }
 
+function mysqlErrno(err: unknown): number {
+  const record = err as { errno?: unknown; code?: unknown; cause?: { errno?: unknown; code?: unknown } };
+  const errno = Number(record?.errno ?? record?.cause?.errno);
+  if (errno === 1060) return 1060;
+  const code = String(record?.code || record?.cause?.code || "");
+  return code === "ER_DUP_FIELDNAME" ? 1060 : errno;
+}
+
+async function addColumnIgnoreDuplicate(sqlText: string): Promise<void> {
+  try {
+    await pool.query(sqlText);
+  } catch (err) {
+    if (mysqlErrno(err) === 1060) return;
+    throw err;
+  }
+}
+
 async function columnExists(tableName: string, columnName: string, databaseName: string): Promise<boolean> {
   const [rows] = await pool.query(
     `
@@ -273,7 +290,8 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
 
   for (const definition of definitions) {
     if (!(await columnExists("orders", definition.name, databaseName))) {
-      await pool.query(definition.sql);
+      if (definition.name === "edit_difference_open") await addColumnIgnoreDuplicate(definition.sql);
+      else await pool.query(definition.sql);
     }
   }
 
@@ -1900,7 +1918,7 @@ async function ensurePixSecretBinding(databaseName: string): Promise<void> {
     await tableExists("custom_charges", databaseName)
     && !(await columnExists("custom_charges", "order_balance_applied", databaseName))
   ) {
-    await pool.query(
+    await addColumnIgnoreDuplicate(
       "ALTER TABLE custom_charges ADD COLUMN order_balance_applied TINYINT(1) NOT NULL DEFAULT 0",
     );
   }
