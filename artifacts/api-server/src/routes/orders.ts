@@ -143,6 +143,7 @@ import {
   planSurplusPayout,
   resolveOrderEditContactWrite,
   resolveOrderEditDiscount,
+  classifyLimitedEditLines,
   limitedLineDiscountsForEdit,
   surplusCreditTarget,
   surplusPayoutReturnPatch,
@@ -2863,10 +2864,23 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     const limitedLineDiscounts = isPrimaryEditor
       ? []
       : limitedLineDiscountsForEdit(current[0].products, newProducts);
+    const limitedLines = isPrimaryEditor
+      ? null
+      : classifyLimitedEditLines({
+          storedProducts: current[0].products,
+          incoming: newProducts,
+          catalogIds: new Set(editProductRows.keys()),
+        });
+    if (limitedLines && !limitedLines.ok) {
+      res.status(limitedLines.status).json({ error: limitedLines.error, message: limitedLines.message });
+      return;
+    }
     const resolvedProducts = newProducts.map((item, lineIndex) => {
       const productId = String(item?.id || "").trim();
       const quantity = Number(item?.quantity) || 0;
       const catalogProduct = editProductRows.get(productId);
+      const classified = !catalogProduct && limitedLines?.ok ? limitedLines.lines[lineIndex] : null;
+      const storedOffCatalog = classified && classified.source === "stored" ? classified : null;
       const stockKey = productId.toLowerCase();
       let pageAvailable: number | null = null;
       if (catalogProduct?.showPageStock === true && editPageStock) {
@@ -2877,7 +2891,13 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         pageAvailable = editStockLeft.get(stockKey) ?? 0;
       }
       // Catálogo recalcula a faixa. Com a chave ligada, a fatia seguinte vê o que a anterior já consumiu.
-      const price = catalogProduct ? resolveUnitPriceForQuantity(catalogProduct, quantity, pageAvailable) : Number(item?.price) || 0;
+      const price = catalogProduct
+        ? resolveUnitPriceForQuantity(catalogProduct, quantity, pageAvailable)
+        : storedOffCatalog
+          ? storedOffCatalog.price
+          : isPrimaryEditor
+            ? Number(item?.price) || 0
+            : 0;
       if (catalogProduct?.showPageStock === true && pageAvailable != null) {
         const used = pageStockRunningTake(catalogProduct, quantity, pageAvailable);
         editStockLeft.set(stockKey, Math.max(0, pageAvailable - used));
@@ -2897,9 +2917,9 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
         catalogGroupsRaw: catalogProduct?.variantGroups,
         catalogName: catalogProduct?.name,
         catalogImage: catalogProduct?.image,
-        sentName: String(item?.name || "Produto"),
-        sentImage: item?.image,
-        sentVariants: item?.selectedVariants,
+        sentName: storedOffCatalog ? storedOffCatalog.name : String(item?.name || "Produto"),
+        sentImage: storedOffCatalog ? storedOffCatalog.image : item?.image,
+        sentVariants: storedOffCatalog ? storedOffCatalog.selectedVariants : item?.selectedVariants,
       });
       if (!variants.ok) {
         variantErrors.push(variants.message);

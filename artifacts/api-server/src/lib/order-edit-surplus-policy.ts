@@ -218,6 +218,78 @@ function lineDiscountMatchKey(productId: unknown, variants: unknown): string {
   return `${id}\n${parts.join("|")}`;
 }
 
+export type LimitedStoredEditLine = {
+  id: string;
+  name: string;
+  price: number;
+  image: string | null;
+  selectedVariants: unknown;
+};
+
+function readStoredEditLine(row: Record<string, unknown>): LimitedStoredEditLine | null {
+  const id = String(row.id || "").trim();
+  if (!id) return null;
+  const image = typeof row.image === "string" && row.image.trim() ? row.image.trim() : null;
+  return {
+    id,
+    name: String(row.name || "Produto").trim() || "Produto",
+    price: roundOrderMoney(row.price),
+    image,
+    selectedVariants: row.selectedVariants,
+  };
+}
+
+/**
+ * Linha fora do catálogo para quem não é admin principal.
+ * O preço, o nome e a imagem saem da linha gravada com o mesmo id e as mesmas variantes,
+ * na mesma ordem do desconto. Sem essa linha, a edição responde 400.
+ * Preço, nome e imagem do corpo não entram. Produto que está no catálogo, mesmo esgotado, não passa aqui.
+ */
+export function classifyLimitedEditLines(input: {
+  storedProducts: unknown;
+  incoming: Array<{ id?: unknown; selectedVariants?: unknown; name?: unknown; price?: unknown; image?: unknown }>;
+  catalogIds: ReadonlySet<string>;
+}): { ok: true; lines: Array<{ source: "catalog" } | ({ source: "stored" } & LimitedStoredEditLine)> }
+  | { ok: false; status: 400; error: "UNKNOWN_PRODUCT"; message: string } {
+  const storedByKey = new Map<string, LimitedStoredEditLine[]>();
+  if (Array.isArray(input.storedProducts)) {
+    for (const item of input.storedProducts) {
+      if (!item || typeof item !== "object") continue;
+      const line = readStoredEditLine(item as Record<string, unknown>);
+      if (!line) continue;
+      const key = lineDiscountMatchKey(line.id, line.selectedVariants);
+      if (!key) continue;
+      const list = storedByKey.get(key) ?? [];
+      list.push(line);
+      storedByKey.set(key, list);
+    }
+  }
+  const cursor = new Map<string, number>();
+  const lines: Array<{ source: "catalog" } | ({ source: "stored" } & LimitedStoredEditLine)> = [];
+  for (const item of input.incoming) {
+    const id = String(item?.id || "").trim();
+    if (id && input.catalogIds.has(id)) {
+      lines.push({ source: "catalog" });
+      continue;
+    }
+    const key = lineDiscountMatchKey(item?.id, item?.selectedVariants);
+    const list = key ? storedByKey.get(key) ?? [] : [];
+    const index = cursor.get(key) ?? 0;
+    cursor.set(key, index + 1);
+    const stored = list[index];
+    if (!stored) {
+      return {
+        ok: false,
+        status: 400,
+        error: "UNKNOWN_PRODUCT",
+        message: "Este item não está no catálogo nem neste pedido.",
+      };
+    }
+    lines.push({ source: "stored", ...stored });
+  }
+  return { ok: true, lines };
+}
+
 /**
  * Desconto que o vendedor limitado pode manter, na ordem das linhas enviadas.
  * Cada linha repetida usa o desconto da ocorrência dela, não o da primeira.
