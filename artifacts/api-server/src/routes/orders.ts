@@ -131,6 +131,7 @@ import {
 import {
   appendPaymentProof,
   listPaymentProofs,
+  hasEditDifferenceMarker,
   OPEN_BALANCE_HOLD_MESSAGE,
   openEditBalance,
   pendingNetEditSettlement,
@@ -2268,6 +2269,11 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         const order = coverFromStatusRow(locked);
         const reconciled = reconcileManualPaidAmount({ isPrimary: isPrimaryAdmin, order });
         if (reconciled.blocked) return { blocked: true as const, rowsAffected: 0, fromStatus };
+        const markerOn = hasEditDifferenceMarker(locked.editDifferenceOpen);
+        const paidToCompleted = fromStatus === "paid" && nextStatus === "completed";
+        if (paidToCompleted && markerOn && !isPrimaryAdmin) {
+          return { blocked: true as const, rowsAffected: 0, fromStatus };
+        }
         const openDue = reconciled.confirmedDifference > 0.01;
         const cardFields: Record<string, unknown> = {};
         if (cardInstallmentsActual !== undefined) cardFields.cardInstallmentsActual = Number(cardInstallmentsActual);
@@ -2289,12 +2295,26 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
           ));
           rowsAffected = mysqlAffectedRows(updateResult);
           effects = rowsAffected === 1;
-        } else if (fromStatus === "paid" && nextStatus === "completed") {
+        } else if (paidToCompleted && !markerOn) {
           const updateResult = await tx.update(ordersTable).set({
             status: "completed",
             updatedAt: new Date(),
             ...cardFields,
           }).where(and(
+            buildAdminOrderWhere(id, adminScope),
+            eq(ordersTable.status, "paid"),
+          ));
+          rowsAffected = mysqlAffectedRows(updateResult);
+          effects = false;
+        } else if (paidToCompleted && markerOn && isPrimaryAdmin) {
+          const patch: Record<string, unknown> = {
+            status: "completed",
+            editDifferenceOpen: false,
+            updatedAt: new Date(),
+            ...cardFields,
+          };
+          if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
+          const updateResult = await tx.update(ordersTable).set(patch).where(and(
             buildAdminOrderWhere(id, adminScope),
             eq(ordersTable.status, "paid"),
           ));

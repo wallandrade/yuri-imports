@@ -1063,15 +1063,16 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(statusRoute, /manualPaidAuditDetail/);
   assert.match(statusRoute, /notInArray\(ordersTable\.status, \["paid", "completed"\]\)/);
   assert.match(statusRoute, /eq\(ordersTable\.status, locked\.status\)/);
-  const firstPaid = statusRoute.slice(statusRoute.indexOf("const cardFields"), statusRoute.indexOf('fromStatus === "paid" && nextStatus === "completed"'));
+  const firstPaid = statusRoute.slice(statusRoute.indexOf("const cardFields"), statusRoute.indexOf("paidToCompleted && !markerOn"));
   assert.match(firstPaid, /cardInstallmentsActual/);
   assert.match(firstPaid, /cardInstallmentValue/);
   assert.match(firstPaid, /cardTotalActual/);
   assert.match(firstPaid, /\.\.\.cardFields/);
-  const paidToCompleted = statusRoute.slice(
-    statusRoute.indexOf('fromStatus === "paid" && nextStatus === "completed"'),
-    statusRoute.indexOf("openDue && isPrimaryAdmin"),
-  );
+  const limitedComplete = statusRoute.indexOf("paidToCompleted && markerOn && !isPrimaryAdmin");
+  const fastComplete = statusRoute.indexOf("paidToCompleted && !markerOn");
+  const settleComplete = statusRoute.indexOf("paidToCompleted && markerOn && isPrimaryAdmin");
+  assert.ok(limitedComplete >= 0 && limitedComplete < fastComplete && fastComplete < settleComplete);
+  const paidToCompleted = statusRoute.slice(fastComplete, settleComplete);
   assert.match(paidToCompleted, /eq\(ordersTable\.status, "paid"\)/);
   assert.match(paidToCompleted, /status: "completed"/);
   assert.match(paidToCompleted, /\.\.\.cardFields/);
@@ -1080,6 +1081,15 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.equal(paidToCompleted.includes("incrementCouponUse"), false);
   assert.equal(paidToCompleted.includes("ensureOrderCommission"), false);
   assert.equal(paidToCompleted.includes("consumePromoStockForPaidOrder"), false);
+  const settle = statusRoute.slice(settleComplete, statusRoute.indexOf("openDue && isPrimaryAdmin"));
+  assert.match(settle, /status: "completed"/);
+  assert.match(settle, /editDifferenceOpen: false/);
+  assert.match(settle, /paidAmount/);
+  assert.match(settle, /\.\.\.cardFields/);
+  assert.match(settle, /eq\(ordersTable\.status, "paid"\)/);
+  assert.match(settle, /effects = false/);
+  assert.equal(settle.includes("incrementCouponUse"), false);
+  assert.equal(settle.includes("consumePromoStockForPaidOrder"), false);
   assert.match(statusRoute, /A diferença continua aberta/);
   assert.match(statusRoute, /paidCommit\.effects/);
   assert.match(statusRoute, /mysqlAffectedRows\(updateResult\)/);
