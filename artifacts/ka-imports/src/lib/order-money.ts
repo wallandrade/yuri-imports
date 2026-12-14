@@ -302,6 +302,10 @@ export type OrderEditSurplusDisposition = {
   fromEditIncrease: number;
   /** Sobra que fica pendente para o admin principal devolver. */
   pendingIncrease: number;
+  /** Sobra pendente depois da edição. Cai quando o preço sobe e consome a fila. */
+  pendingAfter: number;
+  /** Quanto da fila a subida do preço consumiu. Nunca abaixo de zero. */
+  pendingConsumed: number;
 };
 
 /**
@@ -314,7 +318,10 @@ export function planOrderEditSurplusDisposition(input: OrderCoverInput & {
 }): OrderEditSurplusDisposition {
   const adjustment = orderEditCoverageAdjustment(input);
   const target = pendingSurplusTarget({ ...input, price: roundOrderMoney(input.newTotal) });
-  const pendingIncrease = roundOrderMoney(Math.max(0, target - roundOrderMoney(input.surplusPendingReturn)));
+  const pendingAfter = target > 0.01 ? target : 0;
+  const currentPending = roundOrderMoney(input.surplusPendingReturn);
+  const pendingConsumed = roundOrderMoney(Math.max(0, currentPending - pendingAfter));
+  const pendingIncrease = roundOrderMoney(Math.max(0, pendingAfter - currentPending));
   return {
     covered: adjustment.covered,
     walletCredit: 0,
@@ -322,6 +329,64 @@ export function planOrderEditSurplusDisposition(input: OrderCoverInput & {
     withheldIncrease: 0,
     fromEditIncrease: 0,
     pendingIncrease: pendingIncrease > 0.01 ? pendingIncrease : 0,
+    pendingAfter,
+    pendingConsumed: pendingConsumed > 0.01 ? pendingConsumed : 0,
+  };
+}
+
+/**
+ * Uma conta só para status, marcador e sobra.
+ * A subida do preço consome a sobra pendente antes de abrir diferença.
+ * O que o admin principal já devolveu (carteira ou por fora) não volta.
+ */
+export function planOrderEditSettlement(input: OrderCoverInput & {
+  newTotal: number;
+  currentStatus: string;
+  isPaidStatus: boolean;
+  previousTotal: number;
+  editDifferenceOpen?: boolean | number | string | null;
+  skipWallet?: boolean;
+}): OrderEditSurplusDisposition & {
+  status: string;
+  editDifferenceOpen: boolean;
+  openDifference: number;
+} {
+  const price = roundOrderMoney(input.newTotal);
+  const disposition = planOrderEditSurplusDisposition({ ...input, newTotal: price });
+  const cover: OrderCoverInput = {
+    ...input,
+    surplusPendingReturn: disposition.pendingAfter,
+    legacyCoveredTotal: input.previousTotal,
+    status: input.currentStatus,
+    total: input.previousTotal,
+  };
+  const covered = coveredOrderAmount(cover);
+  const status = nextStatusAfterOrderEdit({
+    currentStatus: input.currentStatus,
+    newTotal: price,
+    paidAmount: input.paidAmount != null ? roundOrderMoney(input.paidAmount) : null,
+    storeCreditFromEdit: roundOrderMoney(input.storeCreditFromEdit),
+    storeCreditWithheldFromEdit: roundOrderMoney(input.storeCreditWithheldFromEdit),
+    isPaidStatus: input.isPaidStatus,
+    previousTotal: input.previousTotal,
+    storeCreditUsed: roundOrderMoney(input.storeCreditUsed),
+    shopeeRouteReturned: roundOrderMoney(input.shopeeRouteReturned),
+    surplusPendingReturn: disposition.pendingAfter,
+  });
+  const editDifferenceOpen = nextEditDifferenceOpen({
+    previous: {
+      ...cover,
+      editDifferenceOpen: input.editDifferenceOpen ?? false,
+    },
+    merchandiseTotal: price,
+  });
+  const gap = roundOrderMoney(Math.max(0, price - covered));
+  return {
+    ...disposition,
+    covered,
+    status,
+    editDifferenceOpen,
+    openDifference: editDifferenceOpen && gap > 0.01 ? gap : 0,
   };
 }
 
@@ -349,6 +414,7 @@ export function nextStatusAfterOrderEdit(input: {
   previousTotal: number;
   storeCreditUsed?: number | null;
   shopeeRouteReturned?: number | null;
+  surplusPendingReturn?: number | string | null;
 }): string {
   const status = String(input.currentStatus || "").trim().toLowerCase();
   if (status === "cancelled" || status === "canceled" || status === "cancelado") {
@@ -673,8 +739,12 @@ export function recomputeLockedOrderEdit(input: {
     skipWallet: input.skipWallet,
     shopeeRouteReturned,
   });
-  const surplus = planOrderEditSurplusDisposition({
+  const settlement = planOrderEditSettlement({
     newTotal: input.merchandiseTotal,
+    currentStatus: String(row.status || ""),
+    isPaidStatus: isConfirmedPaidOrderStatus(row.status),
+    previousTotal: roundOrderMoney(row.total),
+    editDifferenceOpen: row.editDifferenceOpen,
     paidAmount,
     storeCreditUsed: row.storeCreditUsed,
     storeCreditFromEdit: row.storeCreditFromEdit,
@@ -690,15 +760,13 @@ export function recomputeLockedOrderEdit(input: {
     shopeeRouteReturned,
     surplusPendingReturn: row.surplusPendingReturn,
   });
-  const status = netEdit?.status || editPlan.status;
-  const editDifferenceOpen = nextEditDifferenceOpen({
-    previous: {
-      ...row,
-      editDifferenceOpen: row.editDifferenceOpen,
-      shopeeRouteReturned,
-    },
-    merchandiseTotal: input.merchandiseTotal,
-  });
+  const surplus = settlement;
+  const status = !editPlan.allowed
+    ? editPlan.status
+    : (netEdit?.status || settlement.status);
+  const editDifferenceOpen = editPlan.allowed
+    ? settlement.editDifferenceOpen
+    : hasEditDifferenceMarker(row.editDifferenceOpen);
   const recordPaidAmount = shouldFillMissingPaidAmount({
     paidAmount,
     isPaidStatus: isConfirmedPaidOrderStatus(row.status),
@@ -783,7 +851,8 @@ export function applySerializedEdits(input: {
       total: fresh.storedTotal,
       status: fresh.status,
       paidAmount: fresh.recordPaidAmount ?? fresh.paidAmount,
-      surplusPendingReturn: roundOrderMoney(roundOrderMoney(row.surplusPendingReturn) + fresh.surplus.pendingIncrease),
+      surplusPendingReturn: fresh.surplus.pendingAfter,
+      editDifferenceOpen: fresh.editDifferenceOpen,
       storeCreditUsed: fresh.surplus.nextStoreCreditUsed,
     };
   }

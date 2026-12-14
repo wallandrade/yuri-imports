@@ -1,4 +1,15 @@
-import { recognizedOrderReceipt } from "./order-edit-surplus-policy";
+import { hasEditDifferenceMarker, recognizedOrderReceipt } from "./order-edit-surplus-policy";
+
+/** Resumo, DRE e histórico do cliente. Aguardando pagamento só entra com diferença de edição. */
+export function orderCountsInFinancialBooks(order: {
+  status?: string | null;
+  editDifferenceOpen?: boolean | number | string | null;
+}): boolean {
+  const status = String(order.status || "").trim().toLowerCase();
+  if (status === "paid" || status === "completed") return true;
+  if (status !== "awaiting_payment") return false;
+  return hasEditDifferenceMarker(order.editDifferenceOpen);
+}
 import {
   gatewayFeeForAmount,
   isReshipmentChildOrder,

@@ -92,12 +92,12 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
     const conditions = [...sellerConditions];
     if (dateFrom) conditions.push(gte(ordersTable.createdAt, toUTC(dateFrom, "00", "00", "00")));
     if (dateTo) conditions.push(lte(ordersTable.createdAt, toUTC(dateTo, "23", "59", "59")));
-    // Pago, concluído, ou aguardando a diferença (PIX ou crédito já aplicado).
+    // Pago, concluído, ou diferença de edição de um pedido que já estava pago.
     const receivedStatus = or(
       inArray(ordersTable.status, ["paid", "completed"]),
       and(
         eq(ordersTable.status, "awaiting_payment"),
-        sql`(cast(${ordersTable.paidAmount} as decimal(12,2)) > 0.01 OR cast(${ordersTable.storeCreditUsed} as decimal(12,2)) > 0.01)`,
+        eq(ordersTable.editDifferenceOpen, true),
       ),
     );
     conditions.push(receivedStatus!);
@@ -167,7 +167,7 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
           inArray(ordersTable.status, ["paid", "completed"]),
           and(
             eq(ordersTable.status, "awaiting_payment"),
-            sql`(cast(${ordersTable.paidAmount} as decimal(12,2)) > 0.01 OR cast(${ordersTable.storeCreditUsed} as decimal(12,2)) > 0.01)`,
+            eq(ordersTable.editDifferenceOpen, true),
           ),
         )!,
         lt(ordersTable.createdAt, toUTC(dateFrom, "00", "00", "00")),

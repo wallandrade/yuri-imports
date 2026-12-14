@@ -1,5 +1,5 @@
 import { Router, type IRouter, type Request, type Response } from "express";
-import { db, pool, ordersTable, customChargesTable, productsTable, siteSettingsTable, reshipmentsTable, couponsTable, motoboyBookingsTable, customerUsersTable, orderShipmentsTable, sellersTable, sellerCommissionBatchesTable, type OrderShipment } from "@workspace/db";
+import { db, pool, ordersTable, customChargesTable, productsTable, siteSettingsTable, reshipmentsTable, couponsTable, motoboyBookingsTable, customerUsersTable, orderShipmentsTable, sellersTable, sellerCommissionBatchesTable, orderActivityTable, type OrderShipment } from "@workspace/db";
 import { allocateShippingSlot, releaseShippingSlot, reallocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
 import { desc, and, gte, lte, eq, inArray, isNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
 import crypto from "crypto";
@@ -3127,12 +3127,13 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
             },
           });
           settledStatus = lockedPlan.status;
-          const pendingNext = roundOrderMoney(roundOrderMoney(locked.surplusPendingReturn) + lockedPlan.surplus.pendingIncrease);
+          const pendingAfter = roundOrderMoney(lockedPlan.surplus.pendingAfter);
+          const pendingNow = roundOrderMoney(locked.surplusPendingReturn);
           const orderPatch = {
             ...updates,
             total: String(lockedPlan.storedTotal),
             status: lockedPlan.status,
-            ...(lockedPlan.surplus.pendingIncrease > 0.01 ? { surplusPendingReturn: pendingNext.toFixed(2) } : {}),
+            ...(Math.abs(pendingAfter - pendingNow) > 0.01 ? { surplusPendingReturn: pendingAfter.toFixed(2) } : {}),
           };
           if (lockedPlan.recordPaidAmount != null) {
             orderPatch.paidAmount = lockedPlan.recordPaidAmount.toFixed(2);
@@ -3141,6 +3142,16 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
           }
           orderPatch.editDifferenceOpen = lockedPlan.editDifferenceOpen;
           await tx.update(ordersTable).set(orderPatch).where(buildAdminOrderWhere(id, adminScope));
+          if (lockedPlan.surplus.pendingConsumed > 0.01) {
+            await tx.insert(orderActivityTable).values({
+              orderId: id,
+              type: "edit",
+              label: "Consumiu sobra pendente",
+              actorType: "admin",
+              actorName: String(req.adminSession?.username || "").trim() || "admin",
+              detail: `R$ ${lockedPlan.surplus.pendingConsumed.toFixed(2)} da sobra pendente cobriu o aumento. Diferença em aberto: R$ ${lockedPlan.surplus.openDifference.toFixed(2)}`,
+            });
+          }
         },
         creditSurplus: (tx) => {
           const ready = lockedPlan;

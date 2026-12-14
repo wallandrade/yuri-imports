@@ -35,6 +35,7 @@ import {
   openEditBalance,
   orderEditCoverageAdjustment,
   planOrderEditSurplusDisposition,
+  planOrderEditSettlement,
   shopeeRouteReturnedAmount,
   planSellerOrderItemEdit,
   proofConfirmedPaidAmount,
@@ -48,7 +49,7 @@ import {
   shouldFillMissingPaidAmount,
   statusAfterDifferencePix,
 } from "./order-edit-surplus-policy";
-import { buildDre } from "./financial-dre";
+import { buildDre, orderCountsInFinancialBooks } from "./financial-dre";
 
 test("reducao 440 pago vs 350 total vira 90 de carteira", () => {
   assert.equal(computeOrderEditSurplus({
@@ -465,15 +466,21 @@ test("PIX pendente com saldo editado troca o PIX e não soma outra cobrança", (
   assert.equal(raised?.status, "pending");
 });
 
-test("o DRE inclui awaiting_payment quitado só com crédito", () => {
+test("o DRE não inclui awaiting_payment só porque usou crédito", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const route = readFileSync(path.join(here, "../routes/financial-dre.ts"), "utf8");
-  assert.equal(route.includes("storeCreditUsed"), true);
+  assert.equal(route.includes("storeCreditUsed"), false);
+  assert.match(route, /editDifferenceOpen/);
+  assert.equal(orderCountsInFinancialBooks({
+    status: "awaiting_payment",
+    editDifferenceOpen: false,
+  }), false);
   assert.equal(recognizedOrderReceipt({
     status: "awaiting_payment",
     total: 150,
     paidAmount: null,
     storeCreditUsed: 100,
+    subtotal: 150,
   }), 100);
 });
 
@@ -1095,6 +1102,154 @@ test("PIX da diferença usa a cobertura e não deixa a trava presa", () => {
   assert.equal(returned.status, "awaiting_payment");
 });
 
+function paidHundred(overrides: Record<string, unknown> = {}) {
+  return {
+    status: "paid",
+    total: 100,
+    paidAmount: 100,
+    subtotal: 100,
+    storeCreditUsed: 0,
+    storeCreditFromEdit: 0,
+    storeCreditWithheldFromEdit: 0,
+    surplusPendingReturn: 0,
+    editDifferenceOpen: false as boolean | number | string | null,
+    ...overrides,
+  };
+}
+
+test("100 para 70 deixa sobra pendente e não credita a carteira", () => {
+  const down = recomputeLockedOrderEdit({
+    merchandiseTotal: 70,
+    skipWallet: false,
+    actor: { role: "admin", isPrimary: true },
+    row: paidHundred(),
+  });
+  assert.equal(down.surplus.pendingAfter, 30);
+  assert.equal(down.surplus.walletCredit, 0);
+  assert.equal(down.editDifferenceOpen, false);
+  assert.equal(down.status, "paid");
+  assert.equal(down.storeCreditFromEdit, 0);
+});
+
+test("100 para 70 para 100 consome a sobra e volta a pago sem marcador", () => {
+  const back = recomputeLockedOrderEdit({
+    merchandiseTotal: 100,
+    skipWallet: false,
+    actor: { role: "admin", isPrimary: true },
+    row: paidHundred({ total: 70, subtotal: 70, surplusPendingReturn: 30 }),
+  });
+  assert.equal(back.surplus.pendingAfter, 0);
+  assert.equal(back.surplus.pendingConsumed, 30);
+  assert.equal(back.surplus.openDifference, 0);
+  assert.equal(back.editDifferenceOpen, false);
+  assert.equal(back.status, "paid");
+  assert.equal(back.surplus.walletCredit, 0);
+  assert.equal(shippingBlockedByOpenDifference({
+    ...paidHundred({ total: 100, subtotal: 100 }),
+    editDifferenceOpen: back.editDifferenceOpen,
+    surplusPendingReturn: back.surplus.pendingAfter,
+  }), false);
+});
+
+test("100 para 70 para 130 consome a sobra e cobra só 30", () => {
+  const up = recomputeLockedOrderEdit({
+    merchandiseTotal: 130,
+    skipWallet: false,
+    actor: { role: "admin", isPrimary: true },
+    row: paidHundred({ total: 70, subtotal: 70, surplusPendingReturn: 30 }),
+  });
+  assert.equal(up.surplus.pendingAfter, 0);
+  assert.equal(up.surplus.pendingConsumed, 30);
+  assert.equal(up.surplus.openDifference, 30);
+  assert.equal(up.editDifferenceOpen, true);
+  assert.equal(up.status, "awaiting_payment");
+  assert.equal(up.surplus.walletCredit, 0);
+});
+
+test("100 para 130 abre diferença de 30 sem sobra", () => {
+  const up = planOrderEditSettlement({
+    newTotal: 130,
+    currentStatus: "paid",
+    isPaidStatus: true,
+    previousTotal: 100,
+    editDifferenceOpen: false,
+    paidAmount: 100,
+    total: 100,
+    subtotal: 100,
+    surplusPendingReturn: 0,
+  });
+  assert.equal(up.pendingAfter, 0);
+  assert.equal(up.pendingConsumed, 0);
+  assert.equal(up.openDifference, 30);
+  assert.equal(up.editDifferenceOpen, true);
+  assert.equal(up.status, "awaiting_payment");
+  assert.equal(up.walletCredit, 0);
+});
+
+test("sobra já devolvida pelo admin principal não é reconsumida", () => {
+  const back = recomputeLockedOrderEdit({
+    merchandiseTotal: 100,
+    skipWallet: false,
+    actor: { role: "admin", isPrimary: true },
+    row: paidHundred({
+      total: 70,
+      subtotal: 70,
+      surplusPendingReturn: 0,
+      storeCreditFromEdit: 30,
+    }),
+  });
+  assert.equal(back.surplus.pendingConsumed, 0);
+  assert.equal(back.surplus.pendingAfter, 0);
+  assert.equal(back.storeCreditFromEdit, 30);
+  assert.equal(back.surplus.openDifference, 30);
+  assert.equal(back.editDifferenceOpen, true);
+  const outside = recomputeLockedOrderEdit({
+    merchandiseTotal: 100,
+    skipWallet: false,
+    actor: { role: "admin", isPrimary: true },
+    row: paidHundred({
+      total: 70,
+      subtotal: 70,
+      surplusPendingReturn: 0,
+      storeCreditWithheldFromEdit: 30,
+    }),
+  });
+  assert.equal(outside.surplus.pendingConsumed, 0);
+  assert.equal(outside.storeCreditWithheldFromEdit, 30);
+  assert.equal(outside.surplus.openDifference, 30);
+});
+
+test("checkout com carteira e PIX em aberto fica fora do resumo, do DRE e do histórico", () => {
+  const checkout = {
+    status: "awaiting_payment",
+    total: 100,
+    subtotal: 100,
+    paidAmount: 0,
+    storeCreditUsed: 30,
+    editDifferenceOpen: false,
+  };
+  assert.equal(orderCountsInFinancialBooks(checkout), false);
+  const edited = {
+    status: "awaiting_payment",
+    total: 130,
+    subtotal: 130,
+    paidAmount: 100,
+    storeCreditUsed: 0,
+    editDifferenceOpen: true,
+  };
+  assert.equal(orderCountsInFinancialBooks(edited), true);
+  assert.equal(recognizedOrderReceipt(edited), 100);
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../routes");
+  const summary = readFileSync(path.resolve(root, "financial-summary.ts"), "utf8");
+  const dre = readFileSync(path.resolve(root, "financial-dre.ts"), "utf8");
+  for (const source of [summary, dre]) {
+    assert.equal(source.includes("cast(${ordersTable.paidAmount}"), false);
+    assert.match(source, /eq\(ordersTable\.status, "awaiting_payment"\)/);
+    assert.match(source, /eq\(ordersTable\.editDifferenceOpen, true\)/);
+  }
+  assert.equal(summary.split("eq(ordersTable.editDifferenceOpen, true)").length - 1, 2);
+});
+
 test("duas edições 440 para 350 creditam 90 uma vez", async () => {
   const twice = applySerializedEdits({
     start: { status: "paid", total: 440, paidAmount: 440, storeCreditFromEdit: 0, storeCreditUsed: 0, subtotal: 440, editDifferenceOpen: false },
@@ -1292,6 +1447,9 @@ test("rotas de envio recusam diferença aberta e o webhook da transportadora nã
   assert.match(editTx, /recomputeLockedOrderEdit/);
   assert.match(editTx, /plan: ready\.surplus/);
   assert.match(editTx, /editDifferenceOpen/);
+  assert.match(editTx, /surplus\.pendingAfter/);
+  assert.match(editTx, /surplus\.pendingConsumed/);
+  assert.match(editTx, /orderActivityTable/);
   assert.match(slice(orders, "apply-store-credit", 'router.patch("/admin/orders/:id/status"'), /freshRemaining/);
   assert.match(slice(orders, "loadPinnedUnshippedOrders", "return [...pinned, ...splitPinned]"), /coverageInputFromOrderRow\(row\)/);
   assert.match(slice(envio, 'router.post("/admin/envioecom/orders/:id/labels"', "\nrouter."), /shippingBlockedByOpenDifference/);
