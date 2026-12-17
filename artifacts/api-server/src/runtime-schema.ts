@@ -259,6 +259,9 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
     { name: "store_credit_withheld_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_withheld_from_edit DECIMAL(10,2) NULL" },
     { name: "edit_difference_open", sql: "ALTER TABLE orders ADD COLUMN edit_difference_open TINYINT(1) NOT NULL DEFAULT 0" },
     { name: "surplus_pending_return", sql: "ALTER TABLE orders ADD COLUMN surplus_pending_return DECIMAL(10,2) NOT NULL DEFAULT 0.00" },
+    { name: "surplus_credit_user_id", sql: "ALTER TABLE orders ADD COLUMN surplus_credit_user_id VARCHAR(255) NULL" },
+    { name: "surplus_credit_email", sql: "ALTER TABLE orders ADD COLUMN surplus_credit_email VARCHAR(255) NULL" },
+    { name: "surplus_credit_document", sql: "ALTER TABLE orders ADD COLUMN surplus_credit_document VARCHAR(255) NULL" },
     { name: "shopee_surplus_queued_at", sql: "ALTER TABLE orders ADD COLUMN shopee_surplus_queued_at TIMESTAMP NULL" },
     { name: "shopee_returned_amount", sql: "ALTER TABLE orders ADD COLUMN shopee_returned_amount DECIMAL(10,2) NULL" },
     {
@@ -293,7 +296,7 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
 
   for (const definition of definitions) {
     if (!(await columnExists("orders", definition.name, databaseName))) {
-      if (definition.name === "edit_difference_open" || definition.name === "surplus_pending_return" || definition.name === "shopee_surplus_queued_at" || definition.name === "shopee_returned_amount") {
+      if (definition.name === "edit_difference_open" || definition.name === "surplus_pending_return" || definition.name === "surplus_credit_user_id" || definition.name === "surplus_credit_email" || definition.name === "surplus_credit_document" || definition.name === "shopee_surplus_queued_at" || definition.name === "shopee_returned_amount") {
         await addColumnIgnoreDuplicate(definition.sql);
       } else await pool.query(definition.sql);
     }

@@ -1,6 +1,6 @@
 # Segurança e performance — Yuri Import
 
-> **Última atualização:** 2026-12-06
+> **Última atualização:** 2026-12-14
 
 Controles de segurança/performance **no código** (`artifacts/api-server/src/app.ts` e afins).
 
@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-14 | Sobra da edição não segue e-mail ou CPF do corpo | O destino é o cliente gravado, congelado quando a sobra nasce. Vendedor limitado não grava e-mail, CPF nem desconto por essa rota. Nenhum caminho automático credita a sobra | PIX antigo, compra de esgotado, expiração de reserva e a senha de baixa iguais. Sem n8n |
 | 2026-12-06 | Bump rejeitado avisa a linha do carrinho | Sem oferta ativa, o `PRICE_CHANGED` leva `lineKey` e `bumpLine`. O retry manda o catálogo | Webhook de PIX, senha de baixa e a reserva da página iguais |
 | 2026-12-06 | Preço PIX do bump não vem do cartão | O carrinho recalcula a linha com a oferta, a tabela e o pacote guardados. Sem a tabela, a quantidade do bump não muda. O sync do cartão não substitui a oferta | Webhook de PIX, senha de baixa, cupom e compra de esgotado iguais |
 | 2026-12-06 | Excedente do bump pede confirmação do total | Se a linha passa do pacote, `PRICE_CHANGED` devolve a parte da oferta e a parte na tabela. O pedido não grava até o cliente mandar esses preços. O carrinho separa as duas partes | Webhook de PIX, senha de baixa, cupom e compra de esgotado iguais |

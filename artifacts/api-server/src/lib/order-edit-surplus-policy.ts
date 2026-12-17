@@ -114,6 +114,285 @@ export function surplusPayoutReturnPatch(input: {
   return { storeCreditFromEdit: fromEdit, storeCreditWithheldFromEdit: roundOrderMoney(withheld + amount) };
 }
 
+export type SurplusCreditTarget = {
+  userId: string | null;
+  email: string | null;
+  document: string | null;
+};
+
+function cleanSurplusIdentity(value: string | null | undefined): string | null {
+  const text = String(value ?? "").trim();
+  return text || null;
+}
+
+function asSurplusTarget(input: SurplusCreditTarget): SurplusCreditTarget {
+  return {
+    userId: cleanSurplusIdentity(input.userId),
+    email: cleanSurplusIdentity(input.email),
+    document: cleanSurplusIdentity(input.document),
+  };
+}
+
+/** Há um destino congelado. E-mail novo do corpo não conta. */
+export function surplusTargetIsSet(target: SurplusCreditTarget): boolean {
+  const clean = asSurplusTarget(target);
+  return Boolean(clean.userId || clean.email || clean.document);
+}
+
+/**
+ * Destino da sobra. Nunca usa e-mail ou CPF do corpo.
+ * Se a sobra já congelou o cliente que estava no pedido, é esse.
+ * Senão, os dados gravados agora.
+ */
+export function surplusCreditTarget(input: {
+  frozen: SurplusCreditTarget;
+  stored: SurplusCreditTarget;
+}): SurplusCreditTarget {
+  if (surplusTargetIsSet(input.frozen)) return asSurplusTarget(input.frozen);
+  return asSurplusTarget(input.stored);
+}
+
+/**
+ * Enquanto houver sobra pendente e o destino ainda não foi gravado, congela o cliente
+ * que já estava no pedido, mesmo se a fila não aumentou nesta edição.
+ * Quando a fila zera, apaga o congelamento. Null = não mexer nas colunas.
+ * Troca cadastral de e-mail/CPF não entra aqui.
+ */
+export function nextSurplusCreditFreeze(input: {
+  pendingBefore: number | string | null | undefined;
+  pendingAfter: number | string | null | undefined;
+  frozen: SurplusCreditTarget;
+  stored: SurplusCreditTarget;
+}): SurplusCreditTarget | null {
+  const after = roundOrderMoney(input.pendingAfter);
+  if (after <= 0.01) {
+    if (!surplusTargetIsSet(input.frozen)) return null;
+    return { userId: null, email: null, document: null };
+  }
+  if (!surplusTargetIsSet(input.frozen)) {
+    return asSurplusTarget(input.stored);
+  }
+  return null;
+}
+
+/**
+ * Desconto do pedido vindo do corpo só vale para o admin principal.
+ * Vendedor limitado fica com o desconto já gravado.
+ */
+export function resolveOrderEditDiscount(input: {
+  isPrimary: boolean;
+  bodyDiscountPresent: boolean;
+  bodyDiscount?: number | string | null;
+  storedDiscount?: number | string | null;
+}): number {
+  const stored = roundOrderMoney(Math.max(0, roundOrderMoney(input.storedDiscount)));
+  if (!input.isPrimary || !input.bodyDiscountPresent) return stored;
+  return roundOrderMoney(Math.max(0, roundOrderMoney(input.bodyDiscount)));
+}
+
+/** Desconto da linha: o limitado não aumenta nem troca o que já estava no item. */
+export function orderEditLineDiscountSource(input: {
+  isPrimary: boolean;
+  bodyLineDiscount: unknown;
+  storedLineDiscount: unknown;
+}): unknown {
+  if (input.isPrimary) return input.bodyLineDiscount;
+  return input.storedLineDiscount ?? 0;
+}
+
+function lineDiscountMatchKey(productId: unknown, variants: unknown): string {
+  const id = String(productId || "").trim();
+  if (!id) return "";
+  const parts: string[] = [];
+  if (Array.isArray(variants)) {
+    for (const item of variants) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const group = String(row.groupName || "").trim().toLowerCase();
+      const option = String(row.option || "").trim().toLowerCase();
+      if (!group && !option) continue;
+      parts.push(`${group}=${option}`);
+    }
+  }
+  parts.sort();
+  return `${id}\n${parts.join("|")}`;
+}
+
+export type LimitedStoredEditLine = {
+  id: string;
+  name: string;
+  price: number;
+  image: string | null;
+  selectedVariants: unknown;
+};
+
+function readStoredEditLine(row: Record<string, unknown>): LimitedStoredEditLine | null {
+  const id = String(row.id || "").trim();
+  if (!id) return null;
+  const image = typeof row.image === "string" && row.image.trim() ? row.image.trim() : null;
+  return {
+    id,
+    name: String(row.name || "Produto").trim() || "Produto",
+    price: roundOrderMoney(row.price),
+    image,
+    selectedVariants: row.selectedVariants,
+  };
+}
+
+function sameStoredEditLine(a: LimitedStoredEditLine, b: LimitedStoredEditLine): boolean {
+  return Math.abs(a.price - b.price) <= 0.01;
+}
+
+/**
+ * Linha fora do catálogo para quem não é admin principal.
+ * Com a mesma quantidade de linhas, o preço segue a ordem gravada.
+ * Se uma linha repetida sai e o preço é o mesmo, esse preço continua, mesmo com nome ou foto diferentes.
+ * Se os preços são diferentes, não dá para saber qual linha ficou: responde 400
+ * em vez de aplicar o preço da outra. Sem linha equivalente, também 400.
+ * Preço, nome e imagem do corpo não entram. Produto que está no catálogo, mesmo esgotado, não passa aqui.
+ */
+export function classifyLimitedEditLines(input: {
+  storedProducts: unknown;
+  incoming: Array<{ id?: unknown; selectedVariants?: unknown; name?: unknown; price?: unknown; image?: unknown }>;
+  catalogIds: ReadonlySet<string>;
+}): { ok: true; lines: Array<{ source: "catalog" } | ({ source: "stored" } & LimitedStoredEditLine)> }
+  | { ok: false; status: 400; error: "UNKNOWN_PRODUCT" | "AMBIGUOUS_LINE"; message: string } {
+  const storedByKey = new Map<string, LimitedStoredEditLine[]>();
+  if (Array.isArray(input.storedProducts)) {
+    for (const item of input.storedProducts) {
+      if (!item || typeof item !== "object") continue;
+      const line = readStoredEditLine(item as Record<string, unknown>);
+      if (!line) continue;
+      const key = lineDiscountMatchKey(line.id, line.selectedVariants);
+      if (!key) continue;
+      const list = storedByKey.get(key) ?? [];
+      list.push(line);
+      storedByKey.set(key, list);
+    }
+  }
+  const incomingKeys = input.incoming.map((item) => {
+    const id = String(item?.id || "").trim();
+    if (id && input.catalogIds.has(id)) return "";
+    return lineDiscountMatchKey(item?.id, item?.selectedVariants);
+  });
+  const incomingCounts = new Map<string, number>();
+  for (const key of incomingKeys) {
+    if (!key) continue;
+    incomingCounts.set(key, (incomingCounts.get(key) ?? 0) + 1);
+  }
+  const cursor = new Map<string, number>();
+  const lines: Array<{ source: "catalog" } | ({ source: "stored" } & LimitedStoredEditLine)> = [];
+  for (let index = 0; index < input.incoming.length; index += 1) {
+    const item = input.incoming[index];
+    const id = String(item?.id || "").trim();
+    if (id && input.catalogIds.has(id)) {
+      lines.push({ source: "catalog" });
+      continue;
+    }
+    const key = incomingKeys[index] || "";
+    const list = key ? storedByKey.get(key) ?? [] : [];
+    const incomingCount = incomingCounts.get(key) ?? 0;
+    if (!key || incomingCount > list.length || list.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: "UNKNOWN_PRODUCT",
+        message: "Este item não está no catálogo nem neste pedido.",
+      };
+    }
+    if (incomingCount < list.length && !list.every((line) => sameStoredEditLine(line, list[0]!))) {
+      return {
+        ok: false,
+        status: 400,
+        error: "AMBIGUOUS_LINE",
+        message: "Há linhas repetidas deste item com preços diferentes. Só o admin principal pode tirar uma delas.",
+      };
+    }
+    const cursorIndex = cursor.get(key) ?? 0;
+    cursor.set(key, cursorIndex + 1);
+    const stored = incomingCount === list.length ? list[cursorIndex] : list[0];
+    if (!stored) {
+      return {
+        ok: false,
+        status: 400,
+        error: "UNKNOWN_PRODUCT",
+        message: "Este item não está no catálogo nem neste pedido.",
+      };
+    }
+    lines.push({ source: "stored", ...stored });
+  }
+  return { ok: true, lines };
+}
+
+/**
+ * Desconto que o vendedor limitado pode manter, na ordem das linhas enviadas.
+ * Cada linha repetida usa o desconto da ocorrência dela, não o da primeira.
+ * Se entrou ou saiu linha daquele item, o desconto dessas linhas fica zero:
+ * o valor de uma linha removida não passa para a que ficou.
+ */
+export function limitedLineDiscountsForEdit(
+  storedProducts: unknown,
+  incoming: Array<{ id?: unknown; selectedVariants?: unknown }>,
+): number[] {
+  const storedByKey = new Map<string, number[]>();
+  if (Array.isArray(storedProducts)) {
+    for (const item of storedProducts) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const key = lineDiscountMatchKey(row.id, row.selectedVariants);
+      if (!key) continue;
+      const list = storedByKey.get(key) ?? [];
+      list.push(roundOrderMoney(Math.max(0, roundOrderMoney(row.lineDiscount))));
+      storedByKey.set(key, list);
+    }
+  }
+  const incomingKeys = incoming.map((item) => lineDiscountMatchKey(item?.id, item?.selectedVariants));
+  const incomingCounts = new Map<string, number>();
+  for (const key of incomingKeys) {
+    if (!key) continue;
+    incomingCounts.set(key, (incomingCounts.get(key) ?? 0) + 1);
+  }
+  const cursor = new Map<string, number>();
+  return incomingKeys.map((key) => {
+    const storedList = key ? storedByKey.get(key) ?? [] : [];
+    if (!key || (incomingCounts.get(key) ?? 0) !== storedList.length) return 0;
+    const index = cursor.get(key) ?? 0;
+    cursor.set(key, index + 1);
+    return storedList[index] ?? 0;
+  });
+}
+
+/**
+ * E-mail e CPF do corpo. O limitado não grava. O admin principal pode corrigir o cadastro.
+ * O destino do crédito é sempre o que já estava gravado, nunca o corpo.
+ */
+export function resolveOrderEditContactWrite(input: {
+  isPrimary: boolean;
+  bodyEmailPresent: boolean;
+  bodyDocumentPresent: boolean;
+  bodyEmail?: string | null;
+  bodyDocument?: string | null;
+  storedEmail?: string | null;
+  storedDocument?: string | null;
+}): {
+  writeEmail: string | null | undefined;
+  writeDocument: string | null | undefined;
+  creditEmail: string | null;
+  creditDocument: string | null;
+} {
+  const creditEmail = cleanSurplusIdentity(input.storedEmail);
+  const creditDocument = cleanSurplusIdentity(input.storedDocument);
+  if (!input.isPrimary) {
+    return { writeEmail: undefined, writeDocument: undefined, creditEmail, creditDocument };
+  }
+  return {
+    writeEmail: input.bodyEmailPresent ? cleanSurplusIdentity(input.bodyEmail) : undefined,
+    writeDocument: input.bodyDocumentPresent ? cleanSurplusIdentity(input.bodyDocument) : undefined,
+    creditEmail,
+    creditDocument,
+  };
+}
+
 /** Pedido já pago, sem diferença aberta: marcar pago de novo não mexe no valor. */
 export function repeatPaidConfirmIsNoop(input: {
   status: unknown;

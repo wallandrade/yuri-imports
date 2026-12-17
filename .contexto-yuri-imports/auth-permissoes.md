@@ -1,6 +1,6 @@
 # Auth e permissões — Yuri Import
 
-> **Última atualização:** 2026-12-06
+> **Última atualização:** 2026-12-14
 
 RBAC/admin e auth de cliente **como implementados**. Precedência: código > memória.
 
@@ -8,6 +8,7 @@ RBAC/admin e auth de cliente **como implementados**. Precedência: código > mem
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-14 | Edição de pedido: e-mail, CPF e desconto só com admin principal | O vendedor limitado continua editando item, endereço e telefone. O corpo não muda desconto nem o destino da sobra | A vendedora segue sem a rota. O envio da sobra continua só com o principal |
 | 2026-12-06 | Login do admin usa o mesmo `/api` do painel | `POST /api/admin/login` não segue mais `VITE_API_URL`. O verify só volta ao login no 401. Falha de rede ou 403 mostra a mensagem e mantém o token. O papel vendedora continua no verify. As chamadas do painel mandam cookie e Bearer. Um 401 só desloga se o verify também recusar | Sessão de 12 h, cookie, Bearer e senha PBKDF2 iguais |
 | 2026-11-28 | Comprovante da pré-confirmação abre para qualquer login do admin | `GET .../payment-preconfirm/proof` não olha papel nem quem enviou. Sem sessão, 401 | Aprovar e recusar continuam só com o admin principal. O card da fila continua só para ele |
 | 2026-11-28 | Widgets da vitrine respeitam a senha do site | `useStorefrontWidgetsAllowed` fica falso na tela “Acesso Restrito” e enquanto `site` ainda é desconhecido. Rota isenta e `ka_site_unlocked` continuam liberando na hora | Não é login de admin nem de cliente. `PaymentPasswordGate` segue separado |

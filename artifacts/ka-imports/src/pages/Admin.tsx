@@ -953,7 +953,7 @@ import {
   siteReleaseScheduleActive,
 } from "@/lib/site-password-status";
 import { formatCurrency, formatDateOnlyBR, sellerListTitle, whatsAppSendUrl, type SavedSellerItem } from "@/lib/utils";
-import { clampLineDiscount, lineNetAmount } from "@/lib/line-discount";
+import { clampLineDiscount, limitedLineDiscountsForEdit, lineNetAmount } from "@/lib/line-discount";
 import { cartLineKey, orderCopyItemName, orderLineNameWithVariants, parseVariantGroups, readEditorVariantGroups, readOrderVariantChoices, toggleVariantOption, variantImageFromSelection, variantSelectionError, type SelectedVariant, type VariantGroup } from "@/lib/product-variants";
 import { OrderVariantChoices } from "@/components/order/OrderVariantChoices";
 import {
@@ -4369,6 +4369,11 @@ export default function Admin() {
     }
   };
 
+  const pricedEditItems = (() => {
+    if (isPrimary || !editOrderModal) return editItems;
+    const discounts = limitedLineDiscountsForEdit(getOrderProducts(editOrderModal.products), editItems);
+    return editItems.map((item, index) => ({ ...item, lineDiscount: discounts[index] ?? 0 }));
+  })();
   const saveEditOrder = async () => {
     if (!editOrderModal || editItems.length === 0) { toast.error("Adicione ao menos um produto."); return; }
     for (const item of editItems) {
@@ -4379,7 +4384,7 @@ export default function Admin() {
     setEditSaving(true);
     const originalTotal = editOrderModal.total;
     try {
-      const subtotal = editItems.reduce((s, p) => s + lineNetAmount(p.price, p.quantity, p.lineDiscount), 0);
+      const subtotal = pricedEditItems.reduce((s, p) => s + lineNetAmount(p.price, p.quantity, p.lineDiscount), 0);
       const shippingCost = editOrderModal.shippingCost;
       const insuranceAmount = editOrderModal.includeInsurance
         ? computeCartInsuranceAmount({
@@ -4387,7 +4392,7 @@ export default function Admin() {
             defaultPercent: parseInsurancePercent(settings["checkout_insurance_percent"]),
             specialPercent: parseOptionalInsurancePercent(settings["checkout_insurance_product_percent"]),
             specialProductIds: parseInsuranceProductIds(settings["checkout_insurance_product_ids"]),
-            items: editItems.map((p) => {
+            items: pricedEditItems.map((p) => {
               const net = lineNetAmount(p.price, p.quantity, p.lineDiscount);
               const unit = p.quantity > 0 ? net / p.quantity : p.price;
               return { id: p.id, quantity: p.quantity, price: unit };
@@ -4395,11 +4400,12 @@ export default function Admin() {
             fallbackSubtotal: subtotal,
           })
         : 0;
-      const discountAmount = editDiscount || 0;
+      const discountAmount = isPrimary ? (editDiscount || 0) : (editOrderModal.discountAmount || 0);
       const total = Math.max(0, subtotal + Number(shippingCost || 0) + insuranceAmount - discountAmount);
+      const productsToSave = pricedEditItems;
       const nextOrderSnapshot = {
         ...editOrderModal,
-        products: editItems,
+        products: productsToSave,
         subtotal,
         insuranceAmount,
         total,
@@ -4407,12 +4413,14 @@ export default function Admin() {
       const res = await adminFetch(`${BASE}/api/admin/orders/${editOrderModal.id}/edit`, {
         method: "PATCH", headers: authHeaders(),
         body: JSON.stringify({
-          products: editItems,
-          discountAmount: discountAmount,
+          products: productsToSave,
+          ...(isPrimary ? {
+            discountAmount,
+            clientEmail: editContact.email,
+            clientDocument: editContact.document,
+          } : {}),
           convertMotoboyToNormal: editConvertToNormal,
           clientPhone: editContact.phone,
-          clientEmail: editContact.email,
-          clientDocument: editContact.document,
           skipWalletCredit: skipEditWalletCredit,
           address: {
             cep: editAddress.cep,
@@ -8987,6 +8995,7 @@ export default function Admin() {
                           const groups = parseVariantGroups((catalog as { variantGroups?: unknown } | undefined)?.variantGroups);
                           const thumb = String(item.image || catalogImage || "").trim();
                           const variantHint = groups.length > 0 ? variantSelectionError(groups, item.selectedVariants) : null;
+                          const shownDiscount = isPrimary ? item.lineDiscount : pricedEditItems[idx]?.lineDiscount;
                           return (
                           <div key={`${item.id}-${idx}`} className="p-2.5 rounded-lg bg-muted/30 border border-border/50 space-y-2">
                             <div className="flex items-center gap-3">
@@ -9011,17 +9020,20 @@ export default function Admin() {
                                   type="number"
                                   min={0}
                                   step="0.01"
-                                  value={item.lineDiscount ? item.lineDiscount : ""}
+                                  value={shownDiscount ? shownDiscount : ""}
                                   placeholder="0,00"
+                                  disabled={!isPrimary}
+                                  readOnly={!isPrimary}
                                   onChange={(e) => {
+                                    if (!isPrimary) return;
                                     const next = e.target.value === "" ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
                                     setEditItems((prev) => prev.map((row, j) => j === idx ? { ...row, lineDiscount: next } : row));
                                   }}
-                                  className="h-7 w-24 px-2 rounded-md border border-border bg-white text-sm text-foreground outline-none focus:border-primary"
+                                  className="h-7 w-24 px-2 rounded-md border border-border bg-white text-sm text-foreground outline-none focus:border-primary disabled:opacity-60"
                                 />
                               </label>
-                              {(item.lineDiscount || 0) > 0 && (
-                                <p className="text-[11px] text-green-700">Fica {formatCurrency(lineNetAmount(item.price, item.quantity, item.lineDiscount))}</p>
+                              {(shownDiscount || 0) > 0 && (
+                                <p className="text-[11px] text-green-700">Fica {formatCurrency(lineNetAmount(item.price, item.quantity, shownDiscount))}</p>
                               )}
                             </div>
                             <div className="flex items-center gap-1">
@@ -9128,18 +9140,23 @@ export default function Admin() {
                       />
                       <input
                         value={editContact.document}
-                        onChange={(e) => setEditContact((prev) => ({ ...prev, document: e.target.value }))}
+                        onChange={(e) => { if (isPrimary) setEditContact((prev) => ({ ...prev, document: e.target.value })); }}
                         placeholder="CPF / CNPJ"
                         inputMode="numeric"
-                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary"
+                        readOnly={!isPrimary}
+                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary read-only:opacity-70"
                       />
                       <input
                         value={editContact.email}
-                        onChange={(e) => setEditContact((prev) => ({ ...prev, email: e.target.value }))}
+                        onChange={(e) => { if (isPrimary) setEditContact((prev) => ({ ...prev, email: e.target.value })); }}
                         placeholder="E-mail"
                         type="email"
-                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary sm:col-span-2"
+                        readOnly={!isPrimary}
+                        className="h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary read-only:opacity-70 sm:col-span-2"
                       />
+                      {!isPrimary && (
+                        <p className="text-[11px] text-muted-foreground sm:col-span-2">E-mail e CPF só o admin principal altera. A sobra usa o cliente já gravado no pedido.</p>
+                      )}
                     </div>
                   </div>
 
@@ -9214,24 +9231,29 @@ export default function Admin() {
                     <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1">Cupom / Desconto</label>
                     <input
                       type="number"
-                      value={editDiscount}
-                      onChange={(e) => setEditDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                      value={isPrimary ? editDiscount : (editOrderModal.discountAmount || 0)}
+                      disabled={!isPrimary}
+                      readOnly={!isPrimary}
+                      onChange={(e) => { if (isPrimary) setEditDiscount(Math.max(0, parseFloat(e.target.value) || 0)); }}
                       placeholder="Valor do desconto"
-                      className="w-full h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary"
+                      className="w-full h-9 px-3 rounded-lg border border-border bg-muted/30 text-sm outline-none focus:border-primary disabled:opacity-60"
                     />
+                    {!isPrimary && (
+                      <p className="text-[11px] text-muted-foreground mt-1">Só o admin principal muda o desconto.</p>
+                    )}
                   </div>
 
                   {/* Totals preview */}
                   {editItems.length > 0 && (() => {
-                    const subtotal = editItems.reduce((s, p) => s + lineNetAmount(p.price, p.quantity, p.lineDiscount), 0);
-                    const productDiscount = editItems.reduce((s, p) => s + clampLineDiscount(p.price, p.quantity, p.lineDiscount), 0);
+                    const subtotal = pricedEditItems.reduce((s, p) => s + lineNetAmount(p.price, p.quantity, p.lineDiscount), 0);
+                    const productDiscount = pricedEditItems.reduce((s, p) => s + clampLineDiscount(p.price, p.quantity, p.lineDiscount), 0);
                     const insuranceAmount = editOrderModal.includeInsurance
                       ? computeCartInsuranceAmount({
                           includeInsurance: true,
                           defaultPercent: parseInsurancePercent(settings["checkout_insurance_percent"]),
                           specialPercent: parseOptionalInsurancePercent(settings["checkout_insurance_product_percent"]),
                           specialProductIds: parseInsuranceProductIds(settings["checkout_insurance_product_ids"]),
-                          items: editItems.map((p) => {
+                          items: pricedEditItems.map((p) => {
                             const net = lineNetAmount(p.price, p.quantity, p.lineDiscount);
                             const unit = p.quantity > 0 ? net / p.quantity : p.price;
                             return { id: p.id, quantity: p.quantity, price: unit };
@@ -9239,7 +9261,8 @@ export default function Admin() {
                           fallbackSubtotal: subtotal,
                         })
                       : 0;
-                    const total = Math.max(0, subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount - (editDiscount || 0));
+                    const previewDiscount = isPrimary ? (editDiscount || 0) : Number(editOrderModal.discountAmount || 0);
+                    const total = Math.max(0, subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount - previewDiscount);
                     const hasPaidAmount = (editOrderModal.paidAmount ?? 0) > 0;
                     const { wallet: alreadyInWallet, withheld: alreadyWithheld } = orderEditCreditParts(editOrderModal);
                     const settlement = previewOrderEditSettlement({
@@ -9268,7 +9291,7 @@ export default function Admin() {
                         {productDiscount > 0 && <div className="flex justify-between text-green-700"><span>Desconto dos produtos</span><span>-{formatCurrency(productDiscount)}</span></div>}
                         <div className="flex justify-between"><span className="text-muted-foreground">Frete</span><span>{formatCurrency(editOrderModal.shippingCost)}</span></div>
                         {editOrderModal.includeInsurance && <div className="flex justify-between"><span className="text-muted-foreground">Seguro</span><span>{formatCurrency(insuranceAmount)}</span></div>}
-                        {(editDiscount || 0) > 0 && <div className="flex justify-between text-green-700"><span>Desconto</span><span>-{formatCurrency(editDiscount)}</span></div>}
+                        {previewDiscount > 0 && <div className="flex justify-between text-green-700"><span>Desconto</span><span>-{formatCurrency(previewDiscount)}</span></div>}
                         <div className="flex justify-between font-bold border-t border-border/50 pt-1 mt-1"><span>Novo Total</span><span>{formatCurrency(total)}</span></div>
                         {hasPaidAmount && (
                           <div className="flex justify-between text-xs text-muted-foreground">
@@ -9300,7 +9323,7 @@ export default function Admin() {
                         {diff < -0.01 && (
                           <p className="text-[11px] flex items-start gap-1 pt-1 text-stone-600">
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora.
+                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora. O destino é o cliente já gravado, mesmo se o e-mail ou o CPF mudar.
                           </p>
                         )}
                         {Number(editOrderModal.surplusPendingReturn || 0) > 0.01 && isPrimary && (
