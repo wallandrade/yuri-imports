@@ -25,7 +25,6 @@ import {
 import { inventoryPoolLabel, parseInventoryPool } from "../lib/order-inventory-debit";
 import { buildCustomerCarrierNotes, matchCustomerCarrier } from "../lib/customer-carrier-history";
 import { cpfForRelatedShipments, RELATED_SHIPMENTS_SCAN_LIMIT } from "../lib/related-shipments";
-import { grantInsuranceCashbackIfEligible } from "../lib/insurance-claims";
 import {
   getOrderShipment,
   listOrderShipments,
@@ -626,11 +625,7 @@ async function applyShipmentStatusToOrder(params: {
       barcode: String(params.barcode || pkg.envioecomBarcode || ""),
       enviado: Boolean(patch.enviado ?? pkg.enviado),
     });
-    if (refreshed.every((row) => isDeliveredStatus(String(row.envioecomStatus || "")))) {
-      void grantInsuranceCashbackIfEligible(order).catch((err) => {
-        console.warn("[EnvioEcom] insurance cashback failed", order.id, err);
-      });
-    }
+    // Cashback do seguro nunca cai sozinho na entrega: só o admin libera no pedido.
     if (params.source !== "cancel") await closeReshipmentAfterLabelTracking(order.id);
     await noteCarrierLoss(order, params, pkg.id, pkg.envioecomDeliveryMode);
     if (params.source !== "create-refresh") {
@@ -725,11 +720,7 @@ async function applyShipmentStatusToOrder(params: {
     barcode: String(params.barcode || order.envioecomBarcode || order.trackingCode || ""),
     enviado: Boolean(patch.enviado ?? order.enviado),
   });
-  if (isDeliveredStatus(params.status)) {
-    void grantInsuranceCashbackIfEligible(order).catch((err) => {
-      console.warn("[EnvioEcom] insurance cashback failed", order.id, err);
-    });
-  }
+  // Cashback do seguro nunca cai sozinho na entrega: só o admin libera no pedido.
   if (params.source !== "cancel") await closeReshipmentAfterLabelTracking(order.id);
   await noteCarrierLoss(order, params, null, order.envioecomDeliveryMode);
   if (params.source !== "create-refresh") {
