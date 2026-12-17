@@ -1200,6 +1200,11 @@ export default function CustomerOrders() {
                                             : "Se sumiu ou roubaram: a gente manda de novo 1 vez. Receita ou quebrado o reduzido não cobre."}
                                         </p>
                                       )}
+                                      {order.insuranceClaimStatus === "none" && (
+                                        <p className="text-xs text-muted-foreground">
+                                          Abra um chamado no suporte. Quando a loja confirmar o problema, as opções aparecem aqui.
+                                        </p>
+                                      )}
                                       {order.insuranceClaimStatus === "first_lost" && (
                                         <div className="flex flex-wrap gap-2">
                                           <button

@@ -5,7 +5,7 @@ import { db, ordersTable, productsTable, supportTicketsTable } from "@workspace/
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
 import { broadcastNotification } from "./notifications";
 import { createReshipmentChildOrder } from "../lib/reshipments";
-import { assertSupportReshipmentAllowed, chooseInsuranceReship, InsuranceClaimError, markFirstLost } from "../lib/insurance-claims";
+import { assertSupportReshipmentAllowed, chooseInsuranceReship, InsuranceClaimError } from "../lib/insurance-claims";
 import { adminCanAuthorizeSupportReshipment, insuranceCoversProblem, NO_INSURANCE_RESHIP_MESSAGE, parseInsurancePlan } from "../lib/checkout-insurance";
 
 const router: IRouter = Router();
@@ -463,13 +463,7 @@ router.post("/support/tickets", async (req, res) => {
       updatedAt: new Date(),
     });
 
-    if (insuranceCoversProblem(orderPlan, problemType)) {
-      try {
-        await markFirstLost(order.id);
-      } catch (err) {
-        if (!(err instanceof InsuranceClaimError)) throw err;
-      }
-    }
+    // O chamado nao marca o extravio: quem confirma e o admin ("1a perdeu"). So depois o cliente escolhe reenvio ou estorno.
 
     broadcastNotification({
       type: "support_ticket_created",
