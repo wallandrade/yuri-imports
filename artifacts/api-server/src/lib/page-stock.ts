@@ -295,7 +295,7 @@ async function orderLineProductIds(
  */
 export async function settlePageStockForInventoryMove(
   orderId: string,
-  items: Array<{ productId: string; quantity: number; sourceProductId?: string | null }>,
+  items: Array<{ productId: string; quantity: number; sourceProductId?: string | null; fallbackProductId?: string | null }>,
   direction: "debit" | "restore",
   exec: { select: typeof db.select; update: typeof db.update } = db,
   strict = false,

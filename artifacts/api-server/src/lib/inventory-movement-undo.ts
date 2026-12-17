@@ -27,8 +27,10 @@ import {
 } from "./reshipments";
 import {
   parseInventoryPool,
+  resolveOrderInventoryItems,
   type InventoryPoolKind,
 } from "./order-inventory-debit";
+import { pageStockUndoMoveItem } from "./page-stock-logic";
 import { parsePackageInventoryReferenceId } from "./order-shipments-logic";
 import { rollupOrderFromPackages, updateOrderShipment } from "./order-shipments";
 import { settlePageStockForInventoryMove } from "./page-stock";
@@ -252,6 +254,23 @@ async function syncLinkedReservation(
   return true;
 }
 
+async function undoPageStockLines(orderId: string): Promise<Array<{ productId: string; fallbackProductId: string | null }>> {
+  const rows = await db
+    .select({ products: ordersTable.products })
+    .from(ordersTable)
+    .where(eq(ordersTable.id, orderId))
+    .limit(1);
+  try {
+    const resolved = await resolveOrderInventoryItems(rows[0]?.products);
+    return resolved.map((item) => ({
+      productId: item.productId,
+      fallbackProductId: item.fallbackProductId,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 async function orderIdFromMovement(movement: MovementRow): Promise<string | null> {
   const ref = String(movement.referenceId || "").trim();
   if (!ref || isInventoryUndoReference(ref)) return null;
@@ -400,9 +419,14 @@ export async function undoInventoryMovement(params: {
     releasedOrderReservation = await syncLinkedReservation(movement, false, true, pool);
     const orderId = await orderIdFromMovement(movement);
     if (orderId) {
+      const lines = await undoPageStockLines(orderId);
       await settlePageStockForInventoryMove(
         orderId,
-        [{ productId: movement.productId, quantity: Math.abs(Number(movement.quantity) || 0) }],
+        [pageStockUndoMoveItem({
+          movementProductId: movement.productId,
+          quantity: Math.abs(Number(movement.quantity) || 0),
+          lines,
+        })],
         "restore",
       );
     }

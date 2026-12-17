@@ -16,7 +16,7 @@ import {
   rewriteInventoryReasonWithOrderNumbers,
 } from "./inventory-movement-reason";
 import { RESHIPMENT_SEND_DEBITS_INVENTORY } from "./reshipment-send-debit-logic";
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import {
   db,
   pool,
@@ -34,6 +34,7 @@ import {
   reshipmentsTable,
   supportTicketsTable,
 } from "@workspace/db";
+import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { normalizeStoredClientDocument } from "./related-shipments";
 import { queueReportanaOrderSync } from "./reportana";
 
@@ -150,7 +151,64 @@ export type InventoryEntryNotice = {
   referenceId: string | null;
 };
 
-async function changeBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+/** A baixa atômica não cabe no saldo atual. A transação da troca precisa abortar. */
+export class InventoryBalanceShortError extends Error {
+  constructor() {
+    super("Saldo insuficiente no depósito.");
+    this.name = "InventoryBalanceShortError";
+  }
+}
+
+type BalanceTable =
+  | typeof inventoryBalancesTable
+  | typeof inventoryMotoboyBalancesTable
+  | typeof inventoryMinasBalancesTable
+  | typeof inventorySantaCatarinaBalancesTable;
+
+/**
+ * Soma no valor que está na linha, sem SELECT prévio.
+ * Na saída, a cláusula exige saldo suficiente. affectedRows 0 aborta.
+ * Quem não pede atômico continua na leitura com teto em zero.
+ */
+async function changeBalanceAtomic(
+  table: BalanceTable,
+  productId: string,
+  delta: number,
+  exec: InventoryWriter,
+): Promise<void> {
+  const qty = Math.trunc(Number(delta) || 0);
+  if (qty === 0) return;
+  if (qty > 0) {
+    const updated = await exec
+      .update(table)
+      .set({
+        quantity: sql`${table.quantity} + ${qty}`,
+        updatedAt: new Date(),
+      })
+      .where(eq(table.productId, productId));
+    if (mysqlAffectedRows(updated) === 1) return;
+    await exec.insert(table).values({
+      productId,
+      quantity: qty,
+      updatedAt: new Date(),
+    });
+    return;
+  }
+  const updated = await exec
+    .update(table)
+    .set({
+      quantity: sql`${table.quantity} + ${qty}`,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(table.productId, productId), gte(table.quantity, -qty)));
+  if (mysqlAffectedRows(updated) !== 1) throw new InventoryBalanceShortError();
+}
+
+async function changeBalance(productId: string, delta: number, exec: InventoryWriter = db, atomic = false): Promise<void> {
+  if (atomic) {
+    await changeBalanceAtomic(inventoryBalancesTable, productId, delta, exec);
+    return;
+  }
   const currentRows = await exec
     .select({ quantity: inventoryBalancesTable.quantity })
     .from(inventoryBalancesTable)
@@ -944,9 +1002,10 @@ export async function registerInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
+  atomicBalance?: boolean;
 }, exec: InventoryWriter = db): Promise<null> {
   if (params.affectBalance !== false) {
-    await changeBalance(params.productId, params.quantity, exec);
+    await changeBalance(params.productId, params.quantity, exec, params.atomicBalance === true);
   }
 
   const isExit = Number(params.quantity) < 0;
@@ -967,7 +1026,11 @@ export async function registerInventoryEntry(params: {
   return null;
 }
 
-async function changeMotoboyBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+async function changeMotoboyBalance(productId: string, delta: number, exec: InventoryWriter = db, atomic = false): Promise<void> {
+  if (atomic) {
+    await changeBalanceAtomic(inventoryMotoboyBalancesTable, productId, delta, exec);
+    return;
+  }
   const currentRows = await exec
     .select({ quantity: inventoryMotoboyBalancesTable.quantity })
     .from(inventoryMotoboyBalancesTable)
@@ -1012,9 +1075,10 @@ export async function registerMotoboyInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
+  atomicBalance?: boolean;
 }, exec: InventoryWriter = db, deferNotify = false): Promise<InventoryEntryNotice | null> {
   if (params.affectBalance !== false) {
-    await changeMotoboyBalance(params.productId, params.quantity, exec);
+    await changeMotoboyBalance(params.productId, params.quantity, exec, params.atomicBalance === true);
   }
 
   const isExit = Number(params.quantity) < 0;
@@ -1182,7 +1246,11 @@ export async function getMotoboyInventoryOverview(dates?: InventoryOverviewDates
   };
 }
 
-async function changeMinasBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+async function changeMinasBalance(productId: string, delta: number, exec: InventoryWriter = db, atomic = false): Promise<void> {
+  if (atomic) {
+    await changeBalanceAtomic(inventoryMinasBalancesTable, productId, delta, exec);
+    return;
+  }
   const currentRows = await exec
     .select({ quantity: inventoryMinasBalancesTable.quantity })
     .from(inventoryMinasBalancesTable)
@@ -1227,9 +1295,10 @@ export async function registerMinasInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
+  atomicBalance?: boolean;
 }, exec: InventoryWriter = db, deferNotify = false): Promise<InventoryEntryNotice | null> {
   if (params.affectBalance !== false) {
-    await changeMinasBalance(params.productId, params.quantity, exec);
+    await changeMinasBalance(params.productId, params.quantity, exec, params.atomicBalance === true);
   }
 
   const isExit = Number(params.quantity) < 0;
@@ -1301,7 +1370,11 @@ export async function getMinasInventoryOverview(dates?: InventoryOverviewDates):
   };
 }
 
-async function changeSantaCatarinaBalance(productId: string, delta: number, exec: InventoryWriter = db): Promise<void> {
+async function changeSantaCatarinaBalance(productId: string, delta: number, exec: InventoryWriter = db, atomic = false): Promise<void> {
+  if (atomic) {
+    await changeBalanceAtomic(inventorySantaCatarinaBalancesTable, productId, delta, exec);
+    return;
+  }
   const currentRows = await exec
     .select({ quantity: inventorySantaCatarinaBalancesTable.quantity })
     .from(inventorySantaCatarinaBalancesTable)
@@ -1346,9 +1419,10 @@ export async function registerSantaCatarinaInventoryEntry(params: {
   clientPhone?: string | null;
   trackingCode?: string | null;
   affectBalance?: boolean;
+  atomicBalance?: boolean;
 }, exec: InventoryWriter = db, deferNotify = false): Promise<InventoryEntryNotice | null> {
   if (params.affectBalance !== false) {
-    await changeSantaCatarinaBalance(params.productId, params.quantity, exec);
+    await changeSantaCatarinaBalance(params.productId, params.quantity, exec, params.atomicBalance === true);
   }
 
   const isExit = Number(params.quantity) < 0;
