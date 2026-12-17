@@ -1,13 +1,16 @@
 import { db, ordersTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, notInArray, or, sql } from "drizzle-orm";
 import { createReshipmentChildOrder } from "./reshipments";
-import { applyStoreCredit } from "./store-credits";
+import { applyStoreCredit, lockOrderForWallet } from "./store-credits";
+import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { computeInsuranceSnapshot } from "./checkout-insurance";
 import {
+  assertCustomerInsuranceChoiceAllowed,
   assertInsuranceExtravioReshipAllowed,
   assertInsuranceProductRefundAllowed,
   assertSupportReshipmentAllowed,
   insuranceCashbackEligibility,
+  insuranceChoiceStatusesFor,
   parseInsuranceClaimStatus,
   parseInsuranceReshipCount,
   InsuranceClaimError,
@@ -15,6 +18,7 @@ import {
 
 export type { InsuranceClaimStatus } from "./insurance-claims-policy";
 export {
+  assertCustomerInsuranceChoiceAllowed,
   assertInsuranceExtravioReshipAllowed,
   assertInsuranceProductRefundAllowed,
   assertSupportReshipmentAllowed,
@@ -73,20 +77,70 @@ export async function markFirstLost(orderId: string) {
   return { orderId: order.id, status: "first_lost" as const };
 }
 
+/** Status que contam como reenvio ou estorno ja comecado. */
+const CLAIM_IN_PROGRESS_STATUSES = ["reship_pending", "reship_sent", "refund_product", "second_lost_refund"];
+
+function lossNotConfirmed(): InsuranceClaimError {
+  return new InsuranceClaimError(
+    "LOSS_NOT_CONFIRMED",
+    "A loja ainda nao confirmou o extravio deste pedido. Abra um chamado e aguarde a confirmacao.",
+  );
+}
+
+/**
+ * Passa o pedido para `next` so se ele ainda estiver num status de escolha (none/first_lost, ou so first_lost
+ * para o cliente) e sem reenvio. Dois cliques ao mesmo tempo: so um consegue.
+ */
+async function claimInsuranceStatus(orderId: string, next: "reship_pending", opts: { requireConfirmedLoss?: boolean }) {
+  const allowed = insuranceChoiceStatusesFor(opts);
+  const statusOk = allowed.includes("none")
+    ? or(isNull(ordersTable.insuranceClaimStatus), notInArray(ordersTable.insuranceClaimStatus, CLAIM_IN_PROGRESS_STATUSES))
+    : eq(ordersTable.insuranceClaimStatus, "first_lost");
+  const result = await db
+    .update(ordersTable)
+    .set({ insuranceClaimStatus: next, updatedAt: new Date() })
+    .where(and(
+      eq(ordersTable.id, orderId),
+      statusOk,
+      sql`COALESCE(${ordersTable.insuranceReshipCount}, 0) < 1`,
+    ));
+  return mysqlAffectedRows(result) === 1;
+}
+
 export async function chooseInsuranceReship(input: {
   orderId: string;
   supportTicketId?: string | null;
   problemType?: string | null;
+  /** Cliente pela conta: exige o extravio marcado pelo admin (first_lost). */
+  requireConfirmedLoss?: boolean;
 }) {
   const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, input.orderId)).limit(1);
   if (!order) throw new InsuranceClaimError("NOT_FOUND", "Pedido nao encontrado.");
   assertInsuranceExtravioReshipAllowed(order, input.problemType || "extravio");
+  if (input.requireConfirmedLoss && parseInsuranceClaimStatus(order.insuranceClaimStatus) !== "first_lost") {
+    throw lossNotConfirmed();
+  }
 
-  const child = await createReshipmentChildOrder({
-    parentOrderId: order.id,
-    supportTicketId: input.supportTicketId || "insurance-claim",
-    productsRaw: order.products,
-  });
+  const previousStatus = order.insuranceClaimStatus ?? null;
+  const claimed = await claimInsuranceStatus(order.id, "reship_pending", { requireConfirmedLoss: input.requireConfirmedLoss });
+  if (!claimed) {
+    throw new InsuranceClaimError("RESHIP_LIMIT", "O seguro cobre so 1 reenvio. Este pedido ja tem reenvio ou estorno.");
+  }
+
+  let child: Awaited<ReturnType<typeof createReshipmentChildOrder>>;
+  try {
+    child = await createReshipmentChildOrder({
+      parentOrderId: order.id,
+      supportTicketId: input.supportTicketId || "insurance-claim",
+      productsRaw: order.products,
+    });
+  } catch (err) {
+    await db
+      .update(ordersTable)
+      .set({ insuranceClaimStatus: previousStatus, updatedAt: new Date() })
+      .where(and(eq(ordersTable.id, order.id), eq(ordersTable.insuranceClaimStatus, "reship_pending")));
+    throw err;
+  }
 
   await db
     .update(ordersTable)
@@ -100,39 +154,49 @@ export async function chooseInsuranceReship(input: {
   return child;
 }
 
-export async function chooseProductRefund(orderId: string) {
+export async function chooseProductRefund(orderId: string, opts?: {
+  /** Cliente pela conta: exige o extravio marcado pelo admin (first_lost). */
+  requireConfirmedLoss?: boolean;
+}) {
   const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, orderId)).limit(1);
   if (!order) throw new InsuranceClaimError("NOT_FOUND", "Pedido nao encontrado.");
-  const [parent] = order.parentOrderId
-    ? await db.select().from(ordersTable).where(eq(ordersTable.id, order.parentOrderId)).limit(1)
-    : [order];
-  if (!parent) throw new InsuranceClaimError("NOT_FOUND", "Pedido original nao encontrado.");
+  const parentId = order.parentOrderId || order.id;
 
-  const status = parseInsuranceClaimStatus(parent.insuranceClaimStatus);
-  if (status === "refund_product" || status === "second_lost_refund") {
-    return { orderId: parent.id, status, credited: 0, already: true };
-  }
-  assertInsuranceProductRefundAllowed(parent);
+  // Trava o pedido original e le de novo dentro da transacao: dois pedidos de estorno ao mesmo tempo nao creditam duas vezes.
+  return db.transaction(async (tx) => {
+    await lockOrderForWallet(tx, parentId);
+    const [parent] = await tx.select().from(ordersTable).where(eq(ordersTable.id, parentId)).limit(1);
+    if (!parent) throw new InsuranceClaimError("NOT_FOUND", "Pedido original nao encontrado.");
 
-  const subtotal = money(parent.subtotal);
-  let credited = 0;
-  if (parent.userId && subtotal > 0) {
-    const result = await applyStoreCredit({
-      userId: parent.userId,
-      amount: subtotal,
-      type: "product_refund",
-      orderId: parent.id,
-      note: `Estorno do produto pedido ${parent.id}`,
-    });
-    credited = Math.abs(result.applied);
-  }
+    const status = parseInsuranceClaimStatus(parent.insuranceClaimStatus);
+    if (status === "refund_product" || status === "second_lost_refund") {
+      return { orderId: parent.id, status, credited: 0, already: true };
+    }
+    assertInsuranceProductRefundAllowed(parent);
+    if (opts?.requireConfirmedLoss && status !== "first_lost") {
+      throw lossNotConfirmed();
+    }
 
-  await db
-    .update(ordersTable)
-    .set({ insuranceClaimStatus: "refund_product", updatedAt: new Date() })
-    .where(eq(ordersTable.id, parent.id));
+    const subtotal = money(parent.subtotal);
+    let credited = 0;
+    if (parent.userId && subtotal > 0) {
+      const result = await applyStoreCredit({
+        userId: parent.userId,
+        amount: subtotal,
+        type: "product_refund",
+        orderId: parent.id,
+        note: `Estorno do produto pedido ${parent.id}`,
+      }, tx);
+      credited = result.duplicate ? 0 : Math.abs(result.applied);
+    }
 
-  return { orderId: parent.id, status: "refund_product" as const, credited, already: false };
+    await tx
+      .update(ordersTable)
+      .set({ insuranceClaimStatus: "refund_product", updatedAt: new Date() })
+      .where(eq(ordersTable.id, parent.id));
+
+    return { orderId: parent.id, status: "refund_product" as const, credited, already: false };
+  });
 }
 
 export async function markSecondLost(orderId: string) {

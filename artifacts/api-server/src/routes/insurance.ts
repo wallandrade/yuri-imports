@@ -12,6 +12,7 @@ import {
 import { claimGuestOrdersForCustomer } from "../lib/claim-guest-orders";
 import {
   InsuranceClaimError,
+  assertCustomerInsuranceChoiceAllowed,
   chooseInsuranceReship,
   chooseProductRefund,
   grantInsuranceCashbackIfEligible,
@@ -76,21 +77,15 @@ router.post("/me/orders/:id/insurance-claim", requireCustomerAuth, async (req, r
     const id = String(req.params.id || "").trim();
     const action = String(req.body?.action || "").trim();
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
-    if (!order || order.userId !== session.userId) {
-      res.status(404).json({ error: "NOT_FOUND", message: "Pedido nao encontrado." });
+    // So o dono, so no pedido original, so depois do admin marcar o extravio (first_lost), uma vez.
+    const choice = assertCustomerInsuranceChoiceAllowed(order, session.userId, action);
+    if (choice === "choose_reship") {
+      const child = await chooseInsuranceReship({ orderId: id, requireConfirmedLoss: true });
+      res.json({ ok: true, action: choice, child });
       return;
     }
-    if (action === "choose_reship") {
-      const child = await chooseInsuranceReship({ orderId: id });
-      res.json({ ok: true, action, child });
-      return;
-    }
-    if (action === "choose_refund") {
-      const result = await chooseProductRefund(id);
-      res.json({ ok: true, action, ...result });
-      return;
-    }
-    res.status(400).json({ error: "INVALID_INPUT", message: "Acao invalida. Use choose_reship ou choose_refund." });
+    const result = await chooseProductRefund(id, { requireConfirmedLoss: true });
+    res.json({ ok: true, action: choice, ...result });
   } catch (err) {
     claimError(res, err);
   }

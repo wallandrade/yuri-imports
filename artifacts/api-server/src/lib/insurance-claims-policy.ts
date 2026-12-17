@@ -150,3 +150,54 @@ export function insuranceCashbackEligibility(order: {
   if (amount <= 0) return { ok: false, skipped: "zero" };
   return { ok: true, amount };
 }
+
+export type InsuranceChoiceAction = "choose_reship" | "choose_refund";
+
+/** Status em que o reenvio ou o estorno pelo seguro pode comecar. O cliente so depois do admin marcar o extravio. */
+export function insuranceChoiceStatusesFor(opts?: { requireConfirmedLoss?: boolean }): InsuranceClaimStatus[] {
+  return opts?.requireConfirmedLoss ? ["first_lost"] : ["none", "first_lost"];
+}
+
+/** Escolha do cliente pela conta: so no proprio pedido original, so depois do admin marcar o extravio (first_lost), uma vez. */
+export function assertCustomerInsuranceChoiceAllowed(
+  order: {
+    userId?: string | null;
+    parentOrderId?: string | null;
+    includeInsurance?: boolean | null;
+    insurancePlan?: string | null;
+    insuranceClaimStatus?: string | null;
+    insuranceReshipCount?: number | null;
+  } | null | undefined,
+  customerUserId: string | null | undefined,
+  action: string,
+): InsuranceChoiceAction {
+  const userId = String(customerUserId || "").trim();
+  if (!order || !userId || order.userId !== userId) {
+    throw new InsuranceClaimError("NOT_FOUND", "Pedido nao encontrado.");
+  }
+  if (action !== "choose_reship" && action !== "choose_refund") {
+    throw new InsuranceClaimError("INVALID_INPUT", "Acao invalida. Use choose_reship ou choose_refund.");
+  }
+  if (order.parentOrderId) {
+    throw new InsuranceClaimError("USE_PARENT", "Use o pedido original, nao o reenvio.");
+  }
+  const status = parseInsuranceClaimStatus(order.insuranceClaimStatus);
+  if (status === "refund_product" || status === "second_lost_refund") {
+    throw new InsuranceClaimError("ALREADY_REFUNDED", "Este pedido ja teve estorno do produto.");
+  }
+  if (status === "reship_sent" || status === "reship_pending" || parseInsuranceReshipCount(order.insuranceReshipCount) >= 1) {
+    throw new InsuranceClaimError("RESHIP_LIMIT", "O seguro cobre so 1 reenvio.");
+  }
+  if (!insuranceChoiceStatusesFor({ requireConfirmedLoss: true }).includes(status)) {
+    throw new InsuranceClaimError(
+      "LOSS_NOT_CONFIRMED",
+      "A loja ainda nao confirmou o extravio deste pedido. Abra um chamado e aguarde a confirmacao.",
+    );
+  }
+  if (action === "choose_reship") {
+    assertInsuranceExtravioReshipAllowed(order, "extravio");
+  } else {
+    assertInsuranceProductRefundAllowed(order);
+  }
+  return action;
+}
