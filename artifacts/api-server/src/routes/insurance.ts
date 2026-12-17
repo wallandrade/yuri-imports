@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, ordersTable, customerUsersTable } from "@workspace/db";
 import { eq, inArray } from "drizzle-orm";
-import { requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
+import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
 import { requireCustomerAuth, getCustomerSession } from "../middlewares/customer-auth";
 import {
   applyStoreCredit,
@@ -19,6 +19,8 @@ import {
   markFirstLost,
   markSecondLost,
 } from "../lib/insurance-claims";
+import { forbidSellerStaff } from "../lib/seller-staff-access";
+import { decideInsuranceClaimAdminAccess } from "../lib/insurance-claim-admin-scope";
 
 const router: IRouter = Router();
 
@@ -139,11 +141,22 @@ router.post("/admin/store-credits/:userId/adjust", requirePrimaryAdmin, async (r
   }
 });
 
-router.post("/admin/orders/:id/insurance-claim", requireAdminAuth, async (req, res) => {
+router.post("/admin/orders/:id/insurance-claim", requireAdminAuth, forbidSellerStaff, async (req, res) => {
   try {
     const id = String(req.params.id || "").trim();
     const action = String(req.body?.action || "").trim();
     const ticketId = req.body?.supportTicketId ? String(req.body.supportTicketId) : null;
+    // Admin secundário só mexe no seguro dos pedidos do próprio seller; vendedora nunca.
+    const [scopedOrder] = await db
+      .select({ id: ordersTable.id, sellerCode: ordersTable.sellerCode })
+      .from(ordersTable)
+      .where(eq(ordersTable.id, id))
+      .limit(1);
+    const access = decideInsuranceClaimAdminAccess(getAdminScope(req), scopedOrder);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error, message: access.message });
+      return;
+    }
     if (action === "mark_first_lost") {
       res.json({ ok: true, ...(await markFirstLost(id)) });
       return;
