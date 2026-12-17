@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
-import { db, customChargesTable, ordersTable } from "@workspace/db";
-import { desc, and, gte, lte, eq, notInArray } from "drizzle-orm";
-import { affectedRowsOf, paymentEffectsAllowed, legacyBodyMayConfirm } from "../lib/pix-settlement";
+import { db, customChargesTable, ordersTable, sellersTable } from "@workspace/db";
+import { desc, and, gte, lte, eq, ne, notInArray } from "drizzle-orm";
+import { affectedRowsOf, legacyBodyMayConfirm } from "../lib/pix-settlement";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction, transactionWasIssuedWithSecret } from "../lib/pix-issue";
 import crypto from "crypto";
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
@@ -17,6 +17,11 @@ import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { consumePromoStockForPaidOrder } from "../lib/promo-stock";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { scheduleFilmagemPaidNotice } from "../lib/order-filmagem-whatsapp";
+import { appendChargeProof, applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
+import { adminProofDataError } from "../lib/admin-proof-data";
+import { acceptedPublicSellerCode } from "../lib/public-seller-code";
+import { chargeStatusLeavePaidBlocked, legacyChargeCallbackMayApply, manualChargeMayMarkPaid } from "../lib/order-edit-surplus-policy";
+import { hasValidDirectToken, hasValidWebhookSecret } from "./webhooks";
 
 const router: IRouter = Router();
 
@@ -118,7 +123,11 @@ router.post("/custom-charges", async (req, res) => {
       return;
     }
 
-    console.log(`[CustomCharge:${requestId}] Validation OK — amount=${amount} seller=${sellerCode || "none"}`);
+    const knownSellers = sellerCode
+      ? await db.select({ slug: sellersTable.slug }).from(sellersTable).where(eq(sellersTable.slug, String(sellerCode).trim().toLowerCase())).limit(1)
+      : [];
+    const publicSellerCode = acceptedPublicSellerCode(sellerCode, knownSellers.map((row) => row.slug));
+    console.log(`[CustomCharge:${requestId}] Validation OK — amount=${amount} seller=${publicSellerCode || "none"}`);
 
     const id = crypto.randomBytes(8).toString("hex");
     const gatewayProvider = await getChannelPixGateway("store");
@@ -172,7 +181,7 @@ router.post("/custom-charges", async (req, res) => {
       addressCity:         address?.city         || null,
       addressState:        address?.state        || null,
       description:         description || null,
-      sellerCode:          sellerCode  || null,
+      sellerCode:          publicSellerCode,
       amount:              String(amount),
       status:              "awaiting_payment",
       transactionId:       gatewayData.transactionId,
@@ -243,7 +252,12 @@ router.get("/custom-charges/status/:transactionId", async (req, res) => {
 // ---------------------------------------------------------------------------
 router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
   try {
-    const { chargeId } = req.params;
+    const token = String(Array.isArray(req.params.token) ? req.params.token[0] : req.params.token || "").trim();
+    const chargeId = String(Array.isArray(req.params.chargeId) ? req.params.chargeId[0] : req.params.chargeId || "").trim();
+    if (!hasValidWebhookSecret(req) && !hasValidDirectToken(token)) {
+      res.status(401).json({ ok: false, error: "UNTRUSTED_CALLBACK" });
+      return;
+    }
     const body = req.body as { transactionId?: string; status?: string };
     console.log("[CustomCharge] Legacy callback", { chargeId, status: body.status || null });
 
@@ -253,9 +267,13 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
         .from(customChargesTable)
         .where(eq(customChargesTable.id, chargeId))
         .limit(1);
+      if (!existing[0]) {
+        res.status(404).json({ ok: false, error: "NOT_FOUND" });
+        return;
+      }
 
-      const incomingBound = await transactionWasIssuedWithSecret(body.transactionId || existing[0]?.transactionId);
-      if (existing[0] && !legacyBodyMayConfirm({
+      const incomingBound = await transactionWasIssuedWithSecret(body.transactionId || existing[0].transactionId);
+      if (!legacyBodyMayConfirm({
         entitySecretBound: existing[0].pixSecretBound,
         incomingTransactionBound: incomingBound,
       })) {
@@ -263,45 +281,28 @@ router.post("/custom-charges/callback/:token/:chargeId", async (req, res) => {
         return;
       }
 
-      if (existing[0] && existing[0].status !== "paid") {
-        const updated = await db
-          .update(customChargesTable)
-          .set({ status: "paid", updatedAt: new Date() })
-          .where(and(eq(customChargesTable.id, chargeId), notInArray(customChargesTable.status, ["paid"])));
-        if (!paymentEffectsAllowed(affectedRowsOf(updated))) {
-          res.json({ ok: true, duplicate: true });
+      if (existing[0]) {
+        // O status do pedido não é lido nesta rota. A soma só acontece dentro da
+        // transação, com a cobrança e o pedido travados, e o UPDATE exige awaiting_payment.
+        const applied = await applyConfirmedDifferenceCharge({
+          chargeId,
+          gatewayAmount: null,
+          incomingTransactionId: body.transactionId,
+          onlyIfAwaitingPayment: true,
+        });
+        if (applied.chargeBecamePaid) {
+          broadcastNotification({ type: "charge_paid", data: { id: chargeId } });
+        }
+        if (applied.duplicate || !applied.applied) {
+          res.json({ ok: true, duplicate: applied.duplicate });
           return;
         }
-
-        broadcastNotification({ type: "charge_paid", data: { id: chargeId } });
-
-        // Propagate to parent order if this is a diff charge
-        if (existing[0].orderId) {
-          const parentOrder = await db
-            .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount })
-            .from(ordersTable)
-            .where(eq(ordersTable.id, existing[0].orderId))
-            .limit(1);
-
-          if (parentOrder[0] && parentOrder[0].status === "awaiting_payment") {
-            const orderTotal  = Number(parentOrder[0].total ?? 0);
-            const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-            const diffPaid    = Number(existing[0].amount ?? 0);
-            const totalPaid   = alreadyPaid + diffPaid;
-            const newOrderStatus = totalPaid >= orderTotal - 0.01 ? "paid" : "awaiting_payment";
-
-            await db
-              .update(ordersTable)
-              .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-              .where(eq(ordersTable.id, existing[0].orderId));
-
-            if (newOrderStatus === "paid") {
-              await consumePromoStockForPaidOrder(existing[0].orderId);
-              await scheduleFilmagemPaidNotice(existing[0].orderId);
-            }
-
-            broadcastNotification({ type: "order_paid", data: { id: existing[0].orderId, status: newOrderStatus } });
+        if (applied.orderId && applied.status) {
+          if (applied.status === "paid") {
+            await consumePromoStockForPaidOrder(applied.orderId);
+            await scheduleFilmagemPaidNotice(applied.orderId);
           }
+          broadcastNotification({ type: "order_paid", data: { id: applied.orderId, status: applied.status } });
         }
       }
     }
@@ -482,46 +483,47 @@ router.patch("/admin/custom-charges/:id/status", requireAdminAuth, async (req, r
     if (!scoped) return;
     const existing = scoped.charge;
 
-    await db
-      .update(customChargesTable)
-      .set({ status, updatedAt: new Date() })
-      .where(eq(customChargesTable.id, id));
+    if (chargeStatusLeavePaidBlocked(existing.status, status)) {
+      res.status(409).json({ error: "CHARGE_ALREADY_PAID", message: "Cobrança paga não volta para outro status." });
+      return;
+    }
+    if (status === "paid" && !manualChargeMayMarkPaid(Boolean(getAdminScope(req)?.isPrimary))) {
+      res.status(409).json({ error: "PRIMARY_REQUIRED", message: "Só o admin principal pode marcar esta cobrança como paga." });
+      return;
+    }
+    if (status !== "paid") {
+      const updated = await db.update(customChargesTable).set({ status, updatedAt: new Date() }).where(and(
+        eq(customChargesTable.id, id),
+        ne(customChargesTable.status, "paid"),
+      ));
+      if (affectedRowsOf(updated) !== 1) {
+        res.status(409).json({ error: "CHARGE_ALREADY_PAID", message: "Cobrança paga não volta para outro status." });
+        return;
+      }
+      broadcastNotification({ type: "charge_status_updated", data: { id, status } });
+      res.json({ ok: true, status });
+      return;
+    }
 
-    if (status === "paid") {
-      broadcastNotification({ type: "charge_paid", data: { id, status } });
-
-      // Propagate to parent order if this is a diff charge
-      if (existing.orderId && existing.status !== "paid") {
-        const parentOrder = await db
-          .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount })
-          .from(ordersTable)
-          .where(eq(ordersTable.id, existing.orderId))
-          .limit(1);
-
-        if (parentOrder[0]) {
-          const orderTotal  = Number(parentOrder[0].total ?? 0);
-          const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-          const diffPaid    = Number(existing.amount ?? 0);
-          const totalPaid   = alreadyPaid + diffPaid;
-          const newOrderStatus = totalPaid >= orderTotal - 0.01
-            ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-            : "awaiting_payment";
-
-          await db
-            .update(ordersTable)
-            .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-            .where(eq(ordersTable.id, existing.orderId));
-
-          broadcastNotification({
-            type: newOrderStatus === "paid" || newOrderStatus === "completed" ? "order_paid" : "order_status_updated",
-            data: { id: existing.orderId, status: newOrderStatus },
-          });
-          if (newOrderStatus === "paid" || newOrderStatus === "completed") {
-            await queueOrderPaidWhatsapp(
-              existing.orderId,
-              parentOrder[0].status !== "paid" && parentOrder[0].status !== "completed",
-            );
-          }
+    const applied = await applyConfirmedDifferenceCharge({ chargeId: id, gatewayAmount: null });
+    if (!applied.found) {
+      res.status(404).json({ error: "NOT_FOUND", message: "Cobrança não encontrada." });
+      return;
+    }
+    if (applied.chargeBecamePaid) {
+      broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
+    }
+    if (applied.applied) {
+      if (applied.orderId && applied.status) {
+        broadcastNotification({
+          type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
+          data: { id: applied.orderId, status: applied.status },
+        });
+        if (applied.status === "paid" || applied.status === "completed") {
+          await queueOrderPaidWhatsapp(
+            applied.orderId,
+            applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed",
+          );
         }
       }
     }
@@ -543,67 +545,61 @@ router.patch("/admin/custom-charges/:id/proof", requireAdminAuth, async (req, re
     if (Array.isArray(id)) id = id[0];
     const { proofData } = req.body as { proofData: string };
 
-    if (!proofData || !proofData.startsWith("data:")) {
-      res.status(400).json({ error: "INVALID_PROOF" });
+    const proofError = adminProofDataError(proofData);
+    if (proofError) {
+      res.status(400).json({ error: "INVALID_PROOF", message: proofError });
       return;
     }
 
     const scoped = await ensureChargeScopeOrReject(req, res, id);
     if (!scoped) return;
-    const existing = scoped.charge;
 
-    let urls: string[] = [];
-    if (existing.proofUrls) {
-      try { urls = JSON.parse(existing.proofUrls); } catch { urls = []; }
+    const isPrimary = manualChargeMayMarkPaid(Boolean(getAdminScope(req)?.isPrimary));
+    if (!isPrimary) {
+      const attached = await appendChargeProof({ chargeId: id, proofUrl: proofData });
+      if (!attached.found) {
+        res.status(404).json({ error: "NOT_FOUND" });
+        return;
+      }
+      if (!attached.proofSaved) {
+        res.status(500).json({ error: "PROOF_NOT_SAVED" });
+        return;
+      }
+      res.json({ ok: true, proofUrls: attached.proofUrls, propagated: false });
+      return;
     }
-    if (existing.proofUrl && !urls.includes(existing.proofUrl)) {
-      urls.unshift(existing.proofUrl);
+    const applied = await applyConfirmedDifferenceCharge({
+      chargeId: id,
+      gatewayAmount: null,
+      proofUrl: proofData,
+    });
+    if (!applied.found) {
+      res.status(404).json({ error: "NOT_FOUND" });
+      return;
     }
-    if (!urls.includes(proofData)) urls.push(proofData);
-
-    await db
-      .update(customChargesTable)
-      .set({ proofUrl: proofData, proofUrls: JSON.stringify(urls), status: "paid", updatedAt: new Date() })
-      .where(eq(customChargesTable.id, id));
-
-    broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
-
-    // If this charge is linked to an order, propagate cumulative paid amount.
-    if (existing.orderId && existing.status !== "paid") {
-      const parentOrder = await db
-        .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount })
-        .from(ordersTable)
-        .where(eq(ordersTable.id, existing.orderId))
-        .limit(1);
-
-      if (parentOrder[0]) {
-        const orderTotal = Number(parentOrder[0].total ?? 0);
-        const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-        const diffPaid = Number(existing.amount ?? 0);
-        const totalPaid = alreadyPaid + diffPaid;
-        const newOrderStatus = totalPaid >= orderTotal - 0.01
-          ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-          : "awaiting_payment";
-
-        await db
-          .update(ordersTable)
-          .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-          .where(eq(ordersTable.id, existing.orderId));
-
+    if (!applied.proofSaved) {
+      res.status(500).json({ error: "PROOF_NOT_SAVED" });
+      return;
+    }
+    if (applied.chargeBecamePaid) {
+      broadcastNotification({ type: "charge_paid", data: { id, status: "paid" } });
+    }
+    if (applied.applied) {
+      if (applied.orderId && applied.status) {
         broadcastNotification({
-          type: newOrderStatus === "paid" || newOrderStatus === "completed" ? "order_paid" : "order_status_updated",
-          data: { id: existing.orderId, status: newOrderStatus },
+          type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
+          data: { id: applied.orderId, status: applied.status },
         });
-        if (newOrderStatus === "paid" || newOrderStatus === "completed") {
+        if (applied.status === "paid" || applied.status === "completed") {
           await queueOrderPaidWhatsapp(
-            existing.orderId,
-            parentOrder[0].status !== "paid" && parentOrder[0].status !== "completed",
+            applied.orderId,
+            applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed",
           );
         }
       }
     }
 
-    res.json({ ok: true, proofUrls: urls });
+    res.json({ ok: true, proofUrls: applied.proofUrls, propagated: applied.applied });
   } catch (err) {
     console.error("[CustomCharge] proof upload error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR" });

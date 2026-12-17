@@ -25,6 +25,7 @@ import { sendOutboundWebhook } from "../lib/outbound-webhook";
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { queueReportanaOrderSync } from "../lib/reportana";
 import { recordAdminActivity } from "../lib/order-activity";
+import { coverageInputFromOrderRow, manualPaidAuditDetail, reconcileManualPaidAmount } from "../lib/order-edit-surplus-policy";
 import {
   inspectPaymentProof,
   openPaymentProof,
@@ -384,16 +385,53 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       ));
       const preconfirmRowsAffected = mysqlAffectedRows(preResult);
       if (preconfirmRowsAffected !== 1 || !eligible) {
-        return { preconfirmRowsAffected, orderRowsAffected: 0 };
+        return { preconfirmRowsAffected, orderRowsAffected: 0, confirmedDifference: 0, paidAmount: null as number | null };
       }
 
-      const currentTotal = Number(order.total ?? 0);
-      const currentPaid = Number(order.paidAmount ?? 0);
-      const reconciled = Math.max(currentPaid, currentTotal);
-      const updates: Record<string, unknown> = { status: "paid", updatedAt: new Date() };
-      if (reconciled > 0) updates.paidAmount = String(reconciled);
+      const [locked] = await tx.select({
+        status: ordersTable.status,
+        total: ordersTable.total,
+        paidAmount: ordersTable.paidAmount,
+        storeCreditUsed: ordersTable.storeCreditUsed,
+        storeCreditFromEdit: ordersTable.storeCreditFromEdit,
+        storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+        subtotal: ordersTable.subtotal,
+        shippingCost: ordersTable.shippingCost,
+        insuranceAmount: ordersTable.insuranceAmount,
+        discountAmount: ordersTable.discountAmount,
+        editDifferenceOpen: ordersTable.editDifferenceOpen,
+        surplusPendingReturn: ordersTable.surplusPendingReturn,
+        shopeeReturnedAmount: ordersTable.shopeeReturnedAmount,
+        shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
+        shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
+        proofUrl: ordersTable.proofUrl,
+      }).from(ordersTable).where(eq(ordersTable.id, orderId)).for("update").limit(1);
+      if (!locked || !isApprovalEligibleStatus(locked.status)) {
+        await tx.update(orderPaymentPreconfirmsTable).set({
+          status: "rejected",
+          reviewNote: reviewNote || obsoleteNote,
+        }).where(eq(orderPaymentPreconfirmsTable.id, pending[0].id));
+        return { preconfirmRowsAffected, orderRowsAffected: 0, confirmedDifference: 0, paidAmount: null as number | null };
+      }
+      const plan = reconcileManualPaidAmount({
+        isPrimary: true,
+        order: coverageInputFromOrderRow(locked),
+      });
+      if (plan.blocked) {
+        await tx.update(orderPaymentPreconfirmsTable).set({
+          status: "rejected",
+          reviewNote: reviewNote || obsoleteNote,
+        }).where(eq(orderPaymentPreconfirmsTable.id, pending[0].id));
+        return { preconfirmRowsAffected, orderRowsAffected: 0, confirmedDifference: 0, paidAmount: null as number | null };
+      }
+      const updates: Record<string, unknown> = {
+        status: "paid",
+        editDifferenceOpen: plan.editDifferenceOpen,
+        updatedAt: new Date(),
+      };
+      if (plan.paidAmount != null && plan.paidAmount > 0) updates.paidAmount = plan.paidAmount.toFixed(2);
       const copiedProof = orderProofFromPreconfirm(pending[0].proofUrl);
-      if (copiedProof && !order.proofUrl) updates.proofUrl = copiedProof;
+      if (copiedProof && !locked.proofUrl) updates.proofUrl = copiedProof;
 
       const orderResult = await tx.update(ordersTable).set(updates).where(and(
         eq(ordersTable.id, orderId),
@@ -405,8 +443,14 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
           status: "rejected",
           reviewNote: reviewNote || obsoleteNote,
         }).where(eq(orderPaymentPreconfirmsTable.id, pending[0].id));
+        return { preconfirmRowsAffected, orderRowsAffected, confirmedDifference: 0, paidAmount: null as number | null };
       }
-      return { preconfirmRowsAffected, orderRowsAffected };
+      return {
+        preconfirmRowsAffected,
+        orderRowsAffected,
+        confirmedDifference: plan.confirmedDifference,
+        paidAmount: plan.paidAmount,
+      };
     });
 
     const resolution = resolveApprovalClaim({
@@ -418,7 +462,13 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
 
     if (resolution.runSideEffects) {
       await runPaidSideEffects(orderId, order);
-      recordAdminActivity(req, orderId, "status", "Aprovou a pré-confirmação e marcou como pago", `De ${beforeStatus} para paid`);
+      const detail = manualPaidAuditDetail({
+        confirmedDifference: claim.confirmedDifference,
+        who: scope.username,
+        fromStatus: beforeStatus,
+        toStatus: "paid",
+      }) || `De ${beforeStatus} para paid`;
+      recordAdminActivity(req, orderId, "status", "Aprovou a pré-confirmação e marcou como pago", detail);
     } else if (resolution.reason === "rejected") {
       recordAdminActivity(req, orderId, "payment_preconfirm", "Rejeitou a pré-confirmação", reviewNote || "Sem observação");
     } else if (resolution.reason === "obsolete") {
@@ -443,6 +493,9 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
           preconfirmStatus: resolution.preconfirmStatus,
           confirmPayment: resolution.runSideEffects,
           reason: resolution.reason,
+          confirmedDifference: claim.confirmedDifference,
+          paidAmount: claim.paidAmount,
+          reviewedBy: scope.username,
         },
       });
     }

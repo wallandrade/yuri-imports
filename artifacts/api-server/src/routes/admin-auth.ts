@@ -320,7 +320,10 @@ export async function requireAdminAuth(req: Request, res: Response, next: NextFu
       return;
     }
 
-    const scope = resolveAdminScopeFromSession(sessionRows[0]);
+    const scope = resolveAdminScopeFromSession({
+      ...sessionRows[0],
+      isPrimary: Boolean(loaded.user.isPrimary),
+    });
 
     if (!scope.hasGlobalAccess && !scope.sellerCode) {
       res.status(403).json({
@@ -357,16 +360,16 @@ export async function requirePrimaryAdmin(req: Request, res: Response, next: Nex
     return;
   }
   const sessionRows = await db.select().from(adminSessionsTable).where(eq(adminSessionsTable.token, token)).limit(1);
-  if (!sessionRows[0] || !sessionRows[0].isPrimary) {
+  if (!sessionRows[0]) {
     res.status(403).json({ error: "FORBIDDEN", message: "Apenas o administrador principal pode realizar esta ação." });
     return;
   }
   const loaded = await loadUserAccess(sessionRows[0].username);
-  if (loaded && (!loaded.access.active || isSellerStaffRole(loaded.access.role))) {
+  if (!loaded || !loaded.access.active || isSellerStaffRole(loaded.access.role) || !loaded.user.isPrimary) {
     res.status(403).json({ error: "FORBIDDEN", message: "Apenas o administrador principal pode realizar esta ação." });
     return;
   }
-  const scope = resolveAdminScopeFromSession(sessionRows[0]);
+  const scope = resolveAdminScopeFromSession({ ...sessionRows[0], isPrimary: true });
   (req as any).adminSession = { ...sessionRows[0], ...scope, role: "admin" };
   next();
 }

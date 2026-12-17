@@ -4,7 +4,8 @@ import type { Request } from "express";
 import { recordAdminActivity, recordOrderActivity } from "./order-activity";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { toWhatsappPhone } from "./order-paid-whatsapp";
-import { applyStoreCredit, getStoreCreditBalance } from "./store-credits";
+import { getStoreCreditBalance } from "./store-credits";
+import { roundOrderMoney, shippingBlockedByOpenDifference } from "./order-edit-surplus-policy";
 import { sendCustomerWhatsapp } from "./whatsapp-dispatch";
 import { whatsappInstanceForSeller } from "./whatsapp-outbound-policy";
 import { readSiteSetting } from "./whatsapp-outbound-queue";
@@ -46,6 +47,9 @@ export type ShopeeRouteOrderRow = {
   shopeeOrderId: string | null;
   shopeeRouteReviewReason: string | null;
   shopeeWalletCreditedAt: Date | null;
+  shopeeSurplusQueuedAt: Date | null;
+  surplusPendingReturn: string | number | null;
+  shopeeReturnedAmount: string | number | null;
 };
 
 type AdminScope = {
@@ -71,6 +75,9 @@ const orderColumns = {
   shopeeOrderId: ordersTable.shopeeOrderId,
   shopeeRouteReviewReason: ordersTable.shopeeRouteReviewReason,
   shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
+  shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
+  surplusPendingReturn: ordersTable.surplusPendingReturn,
+  shopeeReturnedAmount: ordersTable.shopeeReturnedAmount,
 };
 
 function adminOrderWhere(orderId: string, scope: AdminScope) {
@@ -220,13 +227,36 @@ export async function phoneHasAwaitingShopeeRoute(telefone: string): Promise<boo
 }
 
 /** Marca enviado sem mexer em inventory_reserved nem no saldo dos depósitos. */
-export async function markOrderEnviadoWithoutInventory(orderId: string): Promise<{ already: boolean }> {
-  const now = new Date();
-  const result = await db
-    .update(ordersTable)
-    .set({ enviado: true, enviadoAt: now, updatedAt: now })
-    .where(and(eq(ordersTable.id, orderId), eq(ordersTable.enviado, false)));
-  return { already: mysqlAffectedRows(result) === 0 };
+export async function markOrderEnviadoWithoutInventory(orderId: string): Promise<{ already: boolean; blocked?: boolean }> {
+  return db.transaction(async (tx) => {
+    const [order] = await tx.select({
+      status: ordersTable.status,
+      total: ordersTable.total,
+      paidAmount: ordersTable.paidAmount,
+      storeCreditUsed: ordersTable.storeCreditUsed,
+      storeCreditFromEdit: ordersTable.storeCreditFromEdit,
+      storeCreditWithheldFromEdit: ordersTable.storeCreditWithheldFromEdit,
+      subtotal: ordersTable.subtotal,
+      shippingCost: ordersTable.shippingCost,
+      insuranceAmount: ordersTable.insuranceAmount,
+      discountAmount: ordersTable.discountAmount,
+      editDifferenceOpen: ordersTable.editDifferenceOpen,
+      surplusPendingReturn: ordersTable.surplusPendingReturn,
+      shopeeReturnedAmount: ordersTable.shopeeReturnedAmount,
+      shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
+      shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
+    }).from(ordersTable).where(eq(ordersTable.id, orderId)).for("update").limit(1);
+    if (!order) return { already: true };
+    if (shippingBlockedByOpenDifference(order)) {
+      return { already: false, blocked: true };
+    }
+    const now = new Date();
+    const result = await tx
+      .update(ordersTable)
+      .set({ enviado: true, enviadoAt: now, updatedAt: now })
+      .where(and(eq(ordersTable.id, orderId), eq(ordersTable.enviado, false)));
+    return { already: mysqlAffectedRows(result) === 0 };
+  });
 }
 
 const shopeeRouteInboundStore: ShopeeRouteInboundStore = {
@@ -358,41 +388,37 @@ export async function creditShopeeRouteWallet(order: ShopeeRouteOrderRow, req: R
   if (amount <= 0) {
     return { ok: false, status: 400, error: "INVALID_AMOUNT", message: "Este pedido não tem valor para creditar." };
   }
-  if (order.shopeeWalletCreditedAt) {
+  if (order.shopeeWalletCreditedAt || order.shopeeSurplusQueuedAt) {
     const availableCredit = await getStoreCreditBalance(userId);
     return { ok: true, already: true, amount, userId, availableCredit, order };
   }
-  const note = `Crédito da rota Shopee do pedido ${orderLabel(order)}`;
-  const key = shopeeRouteCreditKey(order.id);
-  const credited = await applyStoreCredit({
-    userId,
-    amount,
-    type: "shopee_route_credit",
-    orderId: order.id,
-    note,
-    id: key.length <= 255 ? key : undefined,
+  const queued = await db.transaction(async (tx) => {
+    const [locked] = await tx.select({
+      shopeeSurplusQueuedAt: ordersTable.shopeeSurplusQueuedAt,
+      shopeeWalletCreditedAt: ordersTable.shopeeWalletCreditedAt,
+      total: ordersTable.total,
+      paidAmount: ordersTable.paidAmount,
+    }).from(ordersTable).where(eq(ordersTable.id, order.id)).for("update").limit(1);
+    if (!locked) return { wrote: 0, amount };
+    if (locked.shopeeSurplusQueuedAt || locked.shopeeWalletCreditedAt) return { wrote: 0, amount };
+    const fixed = shopeeCreditAmount(locked.total, locked.paidAmount);
+    const wrote = await tx.update(ordersTable).set({
+      shopeeSurplusQueuedAt: new Date(),
+      shopeeReturnedAmount: fixed.toFixed(2),
+      updatedAt: new Date(),
+    }).where(and(
+      eq(ordersTable.id, order.id),
+      isNull(ordersTable.shopeeSurplusQueuedAt),
+      isNull(ordersTable.shopeeWalletCreditedAt),
+    ));
+    return { wrote: mysqlAffectedRows(wrote), amount: fixed };
   });
-  if (credited.duplicate && Math.abs(credited.applied - amount) > 0.009) {
-    return {
-      ok: false,
-      status: 409,
-      error: "IDEMPOTENCY_CONFLICT",
-      message: "Este pedido já teve crédito com outro valor.",
-    };
+  const saved = (await reloadOrder(order.id)) || order;
+  if (queued.wrote !== 1) {
+    const availableCredit = await getStoreCreditBalance(userId);
+    return { ok: true, already: true, amount: queued.amount, userId, availableCredit, order: saved };
   }
-  const already = credited.duplicate;
-  let saved = order;
-  if (!order.shopeeWalletCreditedAt) {
-    const now = new Date();
-    await db.update(ordersTable).set({
-      shopeeWalletCreditedAt: now,
-      updatedAt: now,
-    }).where(eq(ordersTable.id, order.id));
-    saved = (await reloadOrder(order.id)) || { ...order, shopeeWalletCreditedAt: now };
-  }
-  if (!already) {
-    recordAdminActivity(req, order.id, "shopee_wallet_credit", `Crédito de ${formatBrl(amount)}`);
-  }
+  recordAdminActivity(req, order.id, "shopee_wallet_credit", `Devolução de ${formatBrl(queued.amount)} ficou registrada`);
   const availableCredit = await getStoreCreditBalance(userId);
-  return { ok: true, already, amount, userId, availableCredit, order: saved };
+  return { ok: true, already: false, amount: queued.amount, userId, availableCredit, order: saved };
 }

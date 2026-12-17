@@ -10,7 +10,7 @@ import {
   normalizeCustomerEmail,
 } from "./claim-guest-orders-policy";
 import { resolveCustomerUserIdForOrder } from "./order-edit-surplus";
-import { applyStoreCreditToOrder, getStoreCreditBalance } from "./store-credits";
+import { applyStoreCredit, getStoreCreditBalance, type StoreCreditTx } from "./store-credits";
 
 export type OrderStoreCreditLookup = {
   userId: string | null;
@@ -137,13 +137,23 @@ export async function debitStoreCreditForOrder(input: {
   userId: string;
   orderId: string;
   requestedAmount: number;
+  tx?: StoreCreditTx;
 }): Promise<{ applied: number; balance: number }> {
-  const applied = await applyStoreCreditToOrder({
+  const available = await getStoreCreditBalance(input.userId, input.tx);
+  const requested = Number(input.requestedAmount);
+  const toApply = Math.round((Math.min(Math.max(0, available), Math.max(0, requested)) + Number.EPSILON) * 100) / 100;
+  if (!input.userId || !input.orderId || toApply <= 0) {
+    return { applied: 0, balance: available };
+  }
+  const result = await applyStoreCredit({
     userId: input.userId,
+    amount: -toApply,
+    type: "order_apply",
     orderId: input.orderId,
-    requestedAmount: input.requestedAmount,
+    note: `Uso no pedido ${input.orderId}`,
     accumulate: true,
-  });
-  const balance = await getStoreCreditBalance(input.userId);
-  return { applied, balance };
+  }, input.tx);
+  if (result.duplicate) return { applied: 0, balance: result.balance };
+  const applied = Math.round((Math.abs(result.applied) + Number.EPSILON) * 100) / 100;
+  return { applied, balance: result.balance };
 }
