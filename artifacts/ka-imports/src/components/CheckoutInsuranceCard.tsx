@@ -250,7 +250,7 @@ export function CheckoutInsuranceCard({ settings, loading, products, onSave }: P
           <p className="font-semibold">Devolver saldo se chegar certo</p>
           <p className="text-xs mt-0.5">
             {cashbackEnabled
-              ? "Ligado — o checkout explica o crédito. Completo devolve (cobrado − % da loja) quando entregar."
+              ? "Ligado — o checkout explica o crédito. Completo devolve (cobrado − % da loja) só quando o admin liberar no pedido, depois de entregue."
               : "Desligado — o checkout só diz o que cobre e por que o 100% custa mais. Sem texto de saldo ou estorno."}
           </p>
         </button>
