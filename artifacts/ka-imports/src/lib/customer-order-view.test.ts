@@ -184,7 +184,8 @@ test("pai enviado com filho de reenvio esconde o rastreio EnvioEcom do reenvio",
   const row = order({
     id: "853",
     enviado: true,
-    enviadoAt: "2026-09-10T18:00:00.000Z",
+    // Data relativa: com mais de 25 dias o envio manual vira "Entregue" (isManualDeliveredByAge).
+    enviadoAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
     status: "paid",
     hasReshipmentChild: true,
     envioecomBarcode: "888030925010467",
