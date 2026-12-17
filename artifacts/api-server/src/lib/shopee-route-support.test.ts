@@ -74,6 +74,25 @@ test("ID válido marca enviado sem mexer no estoque", async () => {
   assert.match(result.mensagem_para_cliente, /241116ABCDEFGH/);
 });
 
+test("diferença aberta não grava o ID e a próxima mensagem processa", async () => {
+  const store = memoryStore([blank("a")]);
+  const original = store.markEnviado.bind(store);
+  store.markEnviado = async () => ({ already: false, blocked: true });
+  const held = await executeShopeeRouteInbound({ telefone: "5500000000000", texto: "241116ABCDEFGH" }, store);
+  assert.equal(held.ok, true);
+  if (!held.ok) return;
+  assert.match(held.mensagem_para_cliente, /retido/);
+  assert.equal(store.rows[0]?.shopeeOrderId, null);
+  assert.equal(store.rows[0]?.enviado, false);
+  assert.equal((await store.listAwaiting()).length, 1);
+  store.markEnviado = original;
+  const next = await executeShopeeRouteInbound({ telefone: "5500000000000", texto: "241116ABCDEFGH" }, store);
+  assert.equal(next.ok, true);
+  assert.equal(store.rows[0]?.enviado, true);
+  assert.equal(store.rows[0]?.shopeeOrderId, "241116ABCDEFGH");
+  assert.equal((await store.listAwaiting()).length, 0);
+});
+
 test("o mesmo ID de novo não pede outra resposta", async () => {
   const row = blank("a");
   row.shopeeOrderId = "241116ABCDEFGH";

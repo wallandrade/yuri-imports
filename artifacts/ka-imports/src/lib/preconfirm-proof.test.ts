@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PRECONFIRM_PROOF_MAX_BYTES, preconfirmProofClientError, preconfirmProofOpenPath, preconfirmProofPath } from "./preconfirm-proof.ts";
+import { PRECONFIRM_PROOF_MAX_BYTES, PRECONFIRM_UPLOAD_MAX_CHARS, preconfirmProofClientError, preconfirmProofOpenPath, preconfirmProofPath, preconfirmProofPixelSize } from "./preconfirm-proof.ts";
 
 test("o celular avisa tipo inválido e arquivo grande antes de enviar", () => {
   assert.equal(preconfirmProofClientError({ size: 1200, type: "image/jpeg" }), null);
@@ -14,6 +14,13 @@ test("o celular avisa tipo inválido e arquivo grande antes de enviar", () => {
   );
   assert.equal(preconfirmProofClientError({ size: 0, type: "image/png" }), "Arquivo vazio.");
   assert.equal(preconfirmProofClientError(null), "Arquivo vazio.");
+});
+
+test("a foto do comprovante cabe no envio da Vercel", () => {
+  assert.equal(preconfirmProofPixelSize(4000, 3000, 1600).width, 1600);
+  assert.equal(preconfirmProofPixelSize(4000, 3000, 1600).height, 1200);
+  assert.deepEqual(preconfirmProofPixelSize(800, 600, 1600), { width: 800, height: 600 });
+  assert.ok(PRECONFIRM_UPLOAD_MAX_CHARS < 4_000_000);
 });
 
 test("o comprovante abre na rota autenticada do pedido", () => {

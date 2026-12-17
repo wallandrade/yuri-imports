@@ -60,14 +60,6 @@ function orderEditCreditParts(order: object | null | undefined): { wallet: numbe
   };
 }
 
-/** Já pago menos o que já foi para a carteira ou ficou na loja. Sem pago, usa o total do pedido. */
-function editPrepaidReference(order: { paidAmount?: number | null; total?: number | null }): number {
-  const paid = Number(order.paidAmount || 0);
-  if (!(paid > 0)) return Number(order.total || 0);
-  const { wallet, withheld } = orderEditCreditParts(order);
-  return Math.max(0, paid - wallet - withheld);
-}
-
 function daysSince(date: string | Date | undefined | null): number {
   if (!date) return 0;
   const d = typeof date === "string" ? new Date(date) : date;
@@ -97,6 +89,18 @@ function authHeaders(): Record<string, string> {
 
 // BASE URL para requisições (igual outros arquivos)
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+/** Cookie e Bearer juntos. O cookie entra mesmo se o proxy não repassar o Authorization. */
+function adminFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const call = globalThis.fetch.bind(globalThis);
+  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const localApi = url.startsWith("/") || (BASE.length > 0 && url.startsWith(BASE));
+  if (!localApi) return call(input, init);
+  const headers = new Headers(init?.headers);
+  const token = getToken();
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+  return call(input, { ...init, headers, credentials: "include" });
+}
 
 type AdminPanelNotice = {
   id: string;
@@ -385,6 +389,7 @@ function SendQueueCard<T extends {
   createdAt?: string | null;
   clientName?: string | null;
   total?: number | string | null;
+  editDifferenceOpen: boolean | number | null;
 }>({
   title,
   icon,
@@ -937,6 +942,7 @@ import { Button } from "@/components/ui/button";
 import { DeliveryCorrectionModal, type DeliveryCorrectionNotice } from "@/components/DeliveryCorrectionModal";
 import { AnimatePresence, motion } from "framer-motion";
 import { canSavePromoEnd, isPromoEndScheduleIncomplete, promoEndsAtFromParts, splitPromoEndsAt } from "@/lib/promo-ends-at";
+import { prepareAdminProofDataUrl } from "@/lib/admin-proof-file";
 import { DEFAULT_PHARMA_GREEN, normalizeThemeColor } from "@/lib/store-theme";
 import {
   SITE_PASSWORD_ACTIVE_LABEL,
@@ -978,7 +984,7 @@ import { AdminLayout } from "@/components/layout/AdminLayout";
 import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
-import { preconfirmProofClientError, readFileAsDataUrl } from "@/lib/preconfirm-proof";
+import { PreconfirmProofError, preconfirmProofClientError, preparePreconfirmProofFile } from "@/lib/preconfirm-proof";
 import { navItemByTab, pathForTab, PRIMARY_ONLY_TABS, resolveAdminPath, type TabType } from "@/pages/admin/adminNav";
 import AdminEnvioEcomTrackingPanel from "@/pages/AdminEnvioEcomTrackingPanel";
 import LossBlacklistBoard from "@/components/admin/LossBlacklistBoard";
@@ -1032,6 +1038,8 @@ import { AdminOrdersChargesSearchShell } from "@/components/AdminOrdersChargesSe
 import { AdminOrdersCopyBar } from "@/components/AdminOrdersCopyBar";
 import { EnvioEcomManageMenu, OrderCopyMenu } from "@/components/AdminOrderCardActionMenus";
 import { envioecomLabelTarget } from "@/lib/envioecom-label-target";
+import { mergeOrderPaymentProofs, openOrderEditBalance, orderEditRequiresResubmittedProofs, previewOrderEditSettlement } from "@/lib/order-edit-proofs";
+import { remainingOrderPayable } from "@/lib/order-store-credit-money";
 import { ShippingForecastField } from "@/components/ShippingForecastField";
 
 
@@ -1068,13 +1076,16 @@ function orderCustomerStoreCreditBalance(order: { customerStoreCreditBalance?: n
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-function remainingOrderPayableForWallet(order: { status?: string | null; total?: number | null; paidAmount?: number | null } | null | undefined): number {
-  const status = normalizeOrderStatus(order?.status);
-  if (status === "paid" || status === "completed" || isCancelledOrderStatus(status)) return 0;
-  const total = Number(order?.total || 0);
-  const paid = Number(order?.paidAmount || 0);
-  const remaining = Math.round((Math.max(0, total - paid) + Number.EPSILON) * 100) / 100;
-  return remaining > 0.01 ? remaining : 0;
+function remainingOrderPayableForWallet(order: {
+  status?: string | null;
+  total?: number | null;
+  paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
+  storeCreditUsed?: number | null;
+} | null | undefined): number {
+  if (!order) return 0;
+  return remainingOrderPayable(order);
 }
 
 function sameWalletCustomer(
@@ -1939,6 +1950,8 @@ export default function Admin() {
   const [shippingQueueMap, setShippingQueueMap] = useState<Record<string, { queueDate: string; queueSlot: number; deadlineHours: number; postingDeadlineAt: string }>>({});
   const [chargesReady, setChargesReady] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authAttempt, setAuthAttempt] = useState(0);
   const [isPrimary, setIsPrimary] = useState(getIsPrimary);
   const [preconfirmReload, setPreconfirmReload] = useState(0);
   const [adminRole, setAdminRole] = useState<"admin" | "vendedora">(
@@ -2168,6 +2181,7 @@ export default function Admin() {
   const sseRef = useRef<EventSource | null>(null);
   const sseReconnectTimerRef = useRef<number | null>(null);
   const sseUnauthorizedRef = useRef(false);
+  const unauthorizedLockRef = useRef(false);
   const sseCookieMismatchNotifiedRef = useRef(false);
   const swRef  = useRef<ServiceWorkerRegistration | null>(null);
   const pendingScrollOrderIdRef = useRef<string | null>(null);
@@ -2177,18 +2191,32 @@ export default function Admin() {
 
   // Agora sim, pode declarar os useCallback, useEffect, etc, que dependem dos states acima
   const handleUnauthorized = useCallback(() => {
-    if (sseReconnectTimerRef.current !== null) {
-      window.clearTimeout(sseReconnectTimerRef.current);
-      sseReconnectTimerRef.current = null;
-    }
-    sseRef.current?.close();
-    sseUnauthorizedRef.current = true;
-    sessionStorage.removeItem("adminToken");
-    localStorage.removeItem("adminToken");
-    localStorage.removeItem("adminIsPrimary");
-    localStorage.removeItem("adminRole");
-    localStorage.removeItem("adminUsername");
-    setLocation("/admin/login");
+    if (unauthorizedLockRef.current) return;
+    unauthorizedLockRef.current = true;
+    void (async () => {
+      try {
+        const res = await adminFetch(`${BASE}/api/admin/verify`, { cache: "no-store" });
+        if (res.ok || res.status !== 401) {
+          unauthorizedLockRef.current = false;
+          return;
+        }
+      } catch {
+        unauthorizedLockRef.current = false;
+        return;
+      }
+      if (sseReconnectTimerRef.current !== null) {
+        window.clearTimeout(sseReconnectTimerRef.current);
+        sseReconnectTimerRef.current = null;
+      }
+      sseRef.current?.close();
+      sseUnauthorizedRef.current = true;
+      sessionStorage.removeItem("adminToken");
+      localStorage.removeItem("adminToken");
+      localStorage.removeItem("adminIsPrimary");
+      localStorage.removeItem("adminRole");
+      localStorage.removeItem("adminUsername");
+      setLocation("/admin/login");
+    })();
   }, [setLocation]);
 
   const setTab = useCallback((next: TabType) => {
@@ -2253,7 +2281,7 @@ export default function Admin() {
     try {
       const params = new URLSearchParams({ dateFrom: statsDateFrom, dateTo: statsDateTo });
       if (statsSeller !== "all") params.set("sellerCode", statsSeller);
-      const res = await fetch(`${BASE}/api/admin/financial-summary?${params}`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/financial-summary?${params}`, { headers: authHeaders() });
       if (res.ok) {
         setFinancialSummary(await res.json());
       }
@@ -2267,7 +2295,7 @@ export default function Admin() {
       const params = new URLSearchParams({ dateFrom: expenseDateFrom, dateTo: expenseDateTo });
       if (expenseTypeFilter !== "all") params.set("expenseType", expenseTypeFilter);
       if (expenseStatusFilter !== "all") params.set("status", expenseStatusFilter);
-      const res = await fetch(`${BASE}/api/admin/expenses?${params.toString()}`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/expenses?${params.toString()}`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       const data = await res.json().catch(() => ({})) as { items?: ExpenseEntry[] };
       setExpenses(Array.isArray(data.items) ? data.items : []);
@@ -2292,7 +2320,7 @@ export default function Admin() {
 
     setExpensesSubmitting(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/expenses`, {
+      const res = await adminFetch(`${BASE}/api/admin/expenses`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -2339,7 +2367,7 @@ export default function Admin() {
 
     setExpenseDeletingId(expenseId);
     try {
-      const res = await fetch(`${BASE}/api/admin/expenses/${expenseId}`, {
+      const res = await adminFetch(`${BASE}/api/admin/expenses/${expenseId}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
@@ -2407,7 +2435,7 @@ export default function Admin() {
       if (methodFilter !== "all") params.set("paymentMethod", methodFilter);
       if (sellerFilter !== "all") params.set("sellerCode", sellerFilter);
       if (groupFilter !== "all") params.set("whatsappGroup", groupFilter);
-      const res = await fetch(`${BASE}/api/admin/orders?${params}`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders?${params}`, {
         headers: authHeaders(),
         cache: "no-store",
       });
@@ -2426,7 +2454,7 @@ export default function Admin() {
       if (paidIds.length > 0) {
         let queueMap: Record<string, QueueAlloc> = {};
         try {
-          const bulkRes = await fetch(`${BASE}/api/admin/shipping-queue`, { headers: authHeaders() });
+          const bulkRes = await adminFetch(`${BASE}/api/admin/shipping-queue`, { headers: authHeaders() });
           if (bulkRes.ok) {
             const bulkData = await bulkRes.json() as { allocations?: Record<string, QueueAlloc> };
             queueMap = bulkData.allocations || {};
@@ -2436,7 +2464,7 @@ export default function Admin() {
               const slice = paidIds.slice(i, i + BATCH);
               await Promise.all(slice.map(async (oid) => {
                 try {
-                  const qRes = await fetch(`${BASE}/api/admin/shipping-queue/${oid}`, { headers: authHeaders() });
+                  const qRes = await adminFetch(`${BASE}/api/admin/shipping-queue/${oid}`, { headers: authHeaders() });
                   if (!qRes.ok) return;
                   const qData = await qRes.json() as { allocation?: QueueAlloc | null };
                   if (qData.allocation) queueMap[oid] = qData.allocation;
@@ -2461,7 +2489,7 @@ export default function Admin() {
       const params = new URLSearchParams({ dateFrom, dateTo });
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (sellerFilter !== "all") params.set("sellerCode", sellerFilter);
-      const res = await fetch(`${BASE}/api/admin/custom-charges?${params}`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/custom-charges?${params}`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       const data = await res.json() as { charges: CustomCharge[] };
       const applyCharges = () => {
@@ -2481,7 +2509,7 @@ export default function Admin() {
       if (commissionDateTo) params.set("dateTo", commissionDateTo);
       if (commissionSellerFilter !== "all") params.set("sellerCode", commissionSellerFilter);
 
-      const res = await fetch(`${BASE}/api/admin/commissions?${params.toString()}`, {
+      const res = await adminFetch(`${BASE}/api/admin/commissions?${params.toString()}`, {
         headers: authHeaders(),
         cache: "no-store",
       });
@@ -2532,7 +2560,7 @@ export default function Admin() {
 
     setCommissionCreatingBatch(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/commissions/batches`, {
+      const res = await adminFetch(`${BASE}/api/admin/commissions/batches`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -2566,7 +2594,7 @@ export default function Admin() {
   const markCommissionBatchPaid = useCallback(async (batchId: string) => {
     setCommissionMarkingBatchId(batchId);
     try {
-      const res = await fetch(`${BASE}/api/admin/commissions/batches/${batchId}/mark-paid`, {
+      const res = await adminFetch(`${BASE}/api/admin/commissions/batches/${batchId}/mark-paid`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({}),
@@ -2589,8 +2617,8 @@ export default function Admin() {
   const fetchSellerData = useCallback(async () => {
     try {
       const [ordRes, chgRes] = await Promise.all([
-        fetch(`${BASE}/api/admin/orders`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/custom-charges`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/orders`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/custom-charges`, { headers: authHeaders() }),
       ]);
       if (ordRes.status === 401 || chgRes.status === 401) { handleUnauthorized(); return; }
       const [ordData, chgData] = await Promise.all([
@@ -2611,9 +2639,9 @@ export default function Admin() {
       const chgParams = new URLSearchParams({ dateFrom: statsDateFrom, dateTo: statsDateTo });
       if (statsSeller !== "all") chgParams.set("sellerCode", statsSeller);
       const [ordRes, chgRes, prodRes] = await Promise.all([
-        fetch(`${BASE}/api/admin/orders?${ordParams}`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/custom-charges?${chgParams}`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/products`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/orders?${ordParams}`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/custom-charges?${chgParams}`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/products`, { headers: authHeaders() }),
       ]);
       if (ordRes.status === 401 || chgRes.status === 401 || prodRes.status === 401) { handleUnauthorized(); return; }
       const [ordData, chgData, prodData] = await Promise.all([
@@ -2631,7 +2659,7 @@ export default function Admin() {
   const fetchUsers = useCallback(async () => {
     if (!isPrimary) return;
     try {
-      const res = await fetch(`${BASE}/api/admin/users`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/users`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json() as { users: AdminUser[] };
       setAdminUsers(data.users || []);
@@ -2641,7 +2669,7 @@ export default function Admin() {
   const fetchCustomers = useCallback(async () => {
     setCustomersLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/customers`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/customers`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json() as { customers: CustomerUserRecord[] };
       setCustomerUsers(data.customers || []);
@@ -2652,7 +2680,7 @@ export default function Admin() {
   const fetchRecurringCustomers = useCallback(async () => {
     setRecurringCustomersLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/customers/recurring`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/customers/recurring`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json() as { recurringCustomers: RecurringCustomerRecord[] };
       setRecurringCustomers(data.recurringCustomers || []);
@@ -2672,7 +2700,7 @@ export default function Admin() {
 
     setCustomerImpersonatingId(customer.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/customers/${customer.id}/impersonate`, {
+      const res = await adminFetch(`${BASE}/api/admin/customers/${customer.id}/impersonate`, {
         method: "POST",
         headers: authHeaders(),
       });
@@ -2711,7 +2739,7 @@ export default function Admin() {
 
     setCustomerPasswordResettingId(customer.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/customers/${customer.id}/set-password`, {
+      const res = await adminFetch(`${BASE}/api/admin/customers/${customer.id}/set-password`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(password ? { password } : {}),
@@ -2785,7 +2813,7 @@ export default function Admin() {
   const handleSyncCustomersBrevo = useCallback(async () => {
     setSyncingCustomersBrevo(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/brevo/sync-customers`, {
+      const res = await adminFetch(`${BASE}/api/admin/brevo/sync-customers`, {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({}),
@@ -2807,7 +2835,7 @@ export default function Admin() {
   const fetchSupportTickets = useCallback(async () => {
     setSupportLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/support-tickets`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/support-tickets`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       if (!res.ok) return;
       const data = await res.json() as { tickets: SupportTicketRecord[] };
@@ -2828,10 +2856,10 @@ export default function Admin() {
       if (to) qs.set("dateTo", to);
       const suffix = qs.toString() ? `?${qs.toString()}` : "";
       const [lojaRes, motoRes, minasRes, santaCatarinaRes] = await Promise.all([
-        fetch(`${BASE}/api/admin/inventory/overview${suffix}`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/inventory/motoboy/overview${suffix}`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/inventory/minas/overview${suffix}`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/inventory/santa_catarina/overview${suffix}`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/inventory/overview${suffix}`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/inventory/motoboy/overview${suffix}`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/inventory/minas/overview${suffix}`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/inventory/santa_catarina/overview${suffix}`, { headers: authHeaders() }),
       ]);
       if (lojaRes.status === 401 || motoRes.status === 401 || minasRes.status === 401 || santaCatarinaRes.status === 401) { handleUnauthorized(); return; }
       if (lojaRes.ok) {
@@ -2911,7 +2939,7 @@ export default function Admin() {
 
     setManualReshipmentSubmitting(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/reshipments/manual`, {
+      const res = await adminFetch(`${BASE}/api/admin/reshipments/manual`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify(payload),
@@ -2958,7 +2986,7 @@ export default function Admin() {
   const fetchCoupons = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/coupons`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/coupons`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json() as { coupons: Coupon[] };
       setCoupons(data.coupons || []);
@@ -2969,7 +2997,7 @@ export default function Admin() {
   const fetchProducts = useCallback(async () => {
     setProductsLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/products`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/products`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       if (!res.ok) return;
       const data = await res.json() as { products: AdminProduct[] };
@@ -2987,7 +3015,7 @@ export default function Admin() {
     const controller = new AbortController();
     settingsFetchAbort.current = controller;
     try {
-      const res = await fetch(`${BASE}/api/admin/settings`, { headers: authHeaders(), signal: controller.signal });
+      const res = await adminFetch(`${BASE}/api/admin/settings`, { headers: authHeaders(), signal: controller.signal });
       if (requestId !== settingsFetchSeq.current) return false;
       if (res.status === 401) { handleUnauthorized(); return false; }
       if (res.ok) {
@@ -2999,7 +3027,7 @@ export default function Admin() {
       if (options?.adminOnly) return false;
 
       // Fallback to public endpoint if admin endpoint is temporarily unavailable.
-      const publicRes = await fetch(`${BASE}/api/settings`, { signal: controller.signal });
+      const publicRes = await adminFetch(`${BASE}/api/settings`, { signal: controller.signal });
       if (requestId !== settingsFetchSeq.current) return false;
       if (publicRes.ok) {
         const data = await publicRes.json() as Record<string, string>;
@@ -3014,7 +3042,7 @@ export default function Admin() {
 
   const fetchBrevoStatus = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/brevo/config`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/brevo/config`, { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json() as {
           configured?: boolean;
@@ -3034,7 +3062,7 @@ export default function Admin() {
   const testBrevoConnection = useCallback(async () => {
     setBrevoTesting(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/brevo/config`, {
+      const res = await adminFetch(`${BASE}/api/admin/brevo/config`, {
         method: "PUT",
         headers: authHeaders(),
         body: JSON.stringify({ apiKey: brevoApiKey }),
@@ -3058,7 +3086,7 @@ export default function Admin() {
   const saveBrevoSender = useCallback(async () => {
     setBrevoSenderSaving(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/brevo/config`, {
+      const res = await adminFetch(`${BASE}/api/admin/brevo/config`, {
         method: "PUT",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -3084,7 +3112,7 @@ export default function Admin() {
   const fetchClientErrors = useCallback(async () => {
     setClientErrorsLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/client-errors?limit=60`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/client-errors?limit=60`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       if (!res.ok) return;
       const data = await res.json() as { events?: ClientErrorEvent[] };
@@ -3099,7 +3127,7 @@ export default function Admin() {
   const saveSetting = useCallback(async (key: string, value: string, options?: { quiet?: boolean }): Promise<boolean> => {
     setSettingsLoading((p) => ({ ...p, [key]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/settings/${key}`, {
+      const res = await adminFetch(`${BASE}/api/admin/settings/${key}`, {
         method: "PUT", headers: authHeaders(), body: JSON.stringify({ value }),
       });
       if (!res.ok) {
@@ -3124,7 +3152,7 @@ export default function Admin() {
   const deleteSetting = useCallback(async (key: string, options?: { quiet?: boolean }): Promise<boolean> => {
     setSettingsLoading((p) => ({ ...p, [key]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/settings/${key}`, { method: "DELETE", headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/settings/${key}`, { method: "DELETE", headers: authHeaders() });
       if (!res.ok) {
         const data = await res.json().catch(() => ({} as { message?: string }));
         toast.error(data.message || "Erro ao remover.");
@@ -3142,7 +3170,7 @@ export default function Admin() {
 
   const testOutboundWebhook = useCallback(async (event: "new_order" | "order_paid" | "order_cancelled" = "new_order") => {
     try {
-      const res = await fetch(`${BASE}/api/admin/outbound-webhook/test`, {
+      const res = await adminFetch(`${BASE}/api/admin/outbound-webhook/test`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ event }),
@@ -3165,7 +3193,7 @@ export default function Admin() {
   const fetchSellers = useCallback(async () => {
     setSellersLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/sellers`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/sellers`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       const data = await res.json() as { sellers: SavedSellerItem[] };
       let list = data.sellers || [];
@@ -3178,7 +3206,7 @@ export default function Admin() {
           if (localSellers.length > 0) {
             await Promise.all(
               localSellers.map((s) =>
-                fetch(`${BASE}/api/admin/sellers`, {
+                adminFetch(`${BASE}/api/admin/sellers`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ slug: s.slug, whatsapp: s.whatsapp, hasCommission: true, commissionRate: 5 }),
@@ -3186,7 +3214,7 @@ export default function Admin() {
               )
             );
             // Re-fetch after migration
-            const res2 = await fetch(`${BASE}/api/admin/sellers`, { headers: authHeaders() });
+            const res2 = await adminFetch(`${BASE}/api/admin/sellers`, { headers: authHeaders() });
             const data2 = await res2.json() as { sellers: SavedSellerItem[] };
             list = data2.sellers || [];
             localStorage.removeItem("savedSellersList");
@@ -3202,7 +3230,7 @@ export default function Admin() {
 
   const fetchShippingOptions = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/shipping-options`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/shipping-options`, { headers: authHeaders() });
       const data = await res.json() as { options: ShippingOption[] };
       setShippingOptions(data.options || []);
     } catch { /* ignore */ }
@@ -3211,7 +3239,7 @@ export default function Admin() {
 
   const fetchMotoboyNeighborhoods = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/motoboy-neighborhoods`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/motoboy-neighborhoods`, { headers: authHeaders() });
       const data = await res.json() as { neighborhoods: MotoboyNeighborhood[] };
       setMotoboyNeighborhoods(data.neighborhoods || []);
     } catch { /* ignore */ }
@@ -3219,7 +3247,7 @@ export default function Admin() {
 
   const fetchCepRanges = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/motoboy-cep-ranges`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/motoboy-cep-ranges`, { headers: authHeaders() });
       const data = await res.json() as { ranges: MotoboyCepRange[] };
       setCepRanges(data.ranges || []);
     } catch { /* ignore */ }
@@ -3227,7 +3255,7 @@ export default function Admin() {
 
   const fetchOrderBumpsData = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/order-bumps`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/order-bumps`, { headers: authHeaders() });
       const data = await res.json() as { bumps: OrderBump[] };
       setOrderBumps(data.bumps || []);
     } catch { /* ignore */ }
@@ -3237,7 +3265,7 @@ export default function Admin() {
   const fetchKycList = useCallback(async () => {
     setKycListLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/kyc`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/kyc`, { headers: authHeaders() });
       if (!res.ok) { toast.error("Erro ao carregar KYCs."); return; }
       const data = await res.json() as { kycs: KycListItem[] };
       setKycList(data.kycs ?? []);
@@ -3250,10 +3278,10 @@ export default function Admin() {
     setSpFakeEntriesLoading(true);
     try {
       const [settRes, fakeRes, realRes, autoCountRes] = await Promise.all([
-        fetch(`${BASE}/api/admin/social-proof/settings`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/social-proof/fake-entries`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/social-proof/real-entries`, { headers: authHeaders() }),
-        fetch(`${BASE}/api/admin/social-proof/auto-count`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/social-proof/settings`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/social-proof/fake-entries`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/social-proof/real-entries`, { headers: authHeaders() }),
+        adminFetch(`${BASE}/api/admin/social-proof/auto-count`, { headers: authHeaders() }),
       ]);
       if (settRes.ok) {
         const s = await settRes.json() as SocialProofSettings;
@@ -3270,7 +3298,7 @@ export default function Admin() {
   const fetchRaffles = useCallback(async () => {
     setRafflesLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/raffles`, { headers: authHeaders() });
       if (!res.ok) { toast.error("Erro ao carregar rifas."); return; }
       setRafflesList(await res.json() as AdminRaffle[]);
     } catch { toast.error("Erro ao carregar rifas."); }
@@ -3280,7 +3308,7 @@ export default function Admin() {
   const fetchRaffleReservations = useCallback(async (raffleId: string) => {
     setRaffleReservationsLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles/${raffleId}/reservations`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/reservations`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       if (!res.ok) { toast.error("Erro ao carregar reservas."); return; }
       setRaffleReservations(await res.json() as AdminRaffleReservation[]);
@@ -3299,7 +3327,7 @@ export default function Admin() {
 
     setRaffleCancelingReservationId(reservation.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles/${raffleId}/reservations/${reservation.id}/cancel`, {
+      const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/reservations/${reservation.id}/cancel`, {
         method: "PATCH",
         headers: authHeaders(),
       });
@@ -3336,7 +3364,7 @@ export default function Admin() {
 
     setRaffleMarkingPaidReservationId(reservation.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles/${raffleId}/reservations/${reservation.id}/mark-paid`, {
+      const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/reservations/${reservation.id}/mark-paid`, {
         method: "PATCH",
         headers: authHeaders(),
       });
@@ -3357,7 +3385,7 @@ export default function Admin() {
 
       toast.success("Reserva marcada como paga com sucesso.");
       try {
-        const rankingRes = await fetch(`${BASE}/api/admin/raffles/${raffleId}/ranking`, { headers: authHeaders() });
+        const rankingRes = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/ranking`, { headers: authHeaders() });
         if (rankingRes.ok) {
           const rankingData = await rankingRes.json() as { ranking?: AdminRaffleRankingEntry[] };
           setRaffleRanking(rankingData.ranking ?? []);
@@ -3374,7 +3402,7 @@ export default function Admin() {
 
   const fetchRafflePromotions = useCallback(async (raffleId: string) => {
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles/${raffleId}/promotions`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/promotions`, { headers: authHeaders() });
       if (!res.ok) { toast.error("Erro ao carregar promoções da rifa."); return; }
       const data = await res.json() as { promotions?: AdminRafflePromotion[] };
       setRafflePromotions(data.promotions ?? []);
@@ -3385,7 +3413,7 @@ export default function Admin() {
 
   const fetchRaffleRanking = useCallback(async (raffleId: string) => {
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles/${raffleId}/ranking`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/ranking`, { headers: authHeaders() });
       if (!res.ok) { toast.error("Erro ao carregar ranking da rifa."); return; }
       const data = await res.json() as { ranking?: AdminRaffleRankingEntry[] };
       setRaffleRanking(data.ranking ?? []);
@@ -3397,7 +3425,7 @@ export default function Admin() {
   const fetchRaffleResult = useCallback(async (raffleId: string) => {
     setRaffleResultLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/raffles/${raffleId}/result`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleId}/result`, { headers: authHeaders() });
       if (!res.ok) { toast.error("Erro ao carregar resultado da rifa."); return; }
       const data = await res.json() as { result?: AdminRaffleResult | null };
       setRaffleResult(data.result ?? null);
@@ -3414,7 +3442,7 @@ export default function Admin() {
   const generateAutoEntries = useCallback(async () => {
     setSpAutoGenerating(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/social-proof/generate`, {
+      const res = await adminFetch(`${BASE}/api/admin/social-proof/generate`, {
         method: "POST",
         headers: authHeaders(),
       });
@@ -3429,7 +3457,7 @@ export default function Admin() {
   const saveSpSettings = useCallback(async (patch: Partial<SocialProofSettings>) => {
     setSpSettingsSaving(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/social-proof/settings`, {
+      const res = await adminFetch(`${BASE}/api/admin/social-proof/settings`, {
         method: "PATCH",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(patch),
@@ -3449,7 +3477,7 @@ export default function Admin() {
     }
     setSpFakeCreating(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/social-proof/fake-entries`, {
+      const res = await adminFetch(`${BASE}/api/admin/social-proof/fake-entries`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(spFakeForm),
@@ -3469,7 +3497,7 @@ export default function Admin() {
     }
     setSpFakeCreating(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/social-proof/fake-entries/${id}`, {
+      const res = await adminFetch(`${BASE}/api/admin/social-proof/fake-entries/${id}`, {
         method: "PUT",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(spFakeForm),
@@ -3487,7 +3515,7 @@ export default function Admin() {
   const deleteSpFakeEntry = useCallback(async (id: number) => {
     setSpFakeDeleting(id);
     try {
-      await fetch(`${BASE}/api/admin/social-proof/fake-entries/${id}`, { method: "DELETE", headers: authHeaders() });
+      await adminFetch(`${BASE}/api/admin/social-proof/fake-entries/${id}`, { method: "DELETE", headers: authHeaders() });
       setSpFakeEntries((prev) => prev.filter((e) => e.id !== id));
       toast.success("Entrada removida!");
     } catch { toast.error("Erro ao remover."); }
@@ -3638,7 +3666,7 @@ export default function Admin() {
         if (!getToken() || sseUnauthorizedRef.current) return;
 
         try {
-          const verifyRes = await fetch(`${BASE}/api/admin/verify`, {
+          const verifyRes = await adminFetch(`${BASE}/api/admin/verify`, {
             credentials: "include",
             cache: "no-store",
           });
@@ -3646,7 +3674,7 @@ export default function Admin() {
           if (verifyRes.status === 401 || verifyRes.status === 403) {
             // SSE depends on cookie auth, while most admin requests still support bearer.
             // If bearer is still valid, keep user logged in and just stop SSE reconnect loop.
-            const bearerVerifyRes = await fetch(`${BASE}/api/admin/verify`, {
+            const bearerVerifyRes = await adminFetch(`${BASE}/api/admin/verify`, {
               headers: authHeaders(),
               credentials: "include",
               cache: "no-store",
@@ -3675,24 +3703,27 @@ export default function Admin() {
   // Mount
   // -------------------------------------------------------------------------
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
     const token = getToken();
-    console.log('[DEBUG] Token encontrado:', token);
     if (!token) {
-      console.log('[DEBUG] Nenhum token encontrado, redirecionando para login');
       setLocation("/admin/login");
       return;
     }
 
-    fetch(`${BASE}/api/admin/verify`, { headers: authHeaders(), credentials: "include" })
+    adminFetch(`${BASE}/api/admin/verify`, { headers: authHeaders(), credentials: "include", signal: controller.signal })
       .then(async (res) => {
-        console.log('[DEBUG] Resposta /api/admin/verify:', res.status);
+        if (cancelled) return;
         if (res.status === 401) {
-          console.log('[DEBUG] Não autorizado, chamando handleUnauthorized');
           handleUnauthorized();
           return;
         }
-        const data = await res.json() as { ok: boolean; isPrimary: boolean; username: string; role?: string };
-        console.log('[DEBUG] Dados recebidos do backend:', { ok: data.ok, isPrimary: data.isPrimary, username: data.username, role: data.role });
+        const data = await res.json().catch(() => null) as { ok?: boolean; isPrimary?: boolean; username?: string; role?: string; message?: string } | null;
+        if (!res.ok || !data?.ok) {
+          setAuthError(data?.message || "Não foi possível confirmar o acesso. A sessão continua salva.");
+          return;
+        }
+        setAuthError("");
         const role = data.role === "vendedora" ? "vendedora" : "admin";
         const primary = role === "vendedora" ? false : Boolean(data.isPrimary);
         setAdminRole(role);
@@ -3710,12 +3741,14 @@ export default function Admin() {
         connectSSE();
         requestNotifPermission();
       })
-      .catch((err) => {
-        console.log('[DEBUG] Erro no fetch /api/admin/verify:', err);
-        handleUnauthorized();
+      .catch((err: unknown) => {
+        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+        setAuthError("Não foi possível confirmar o acesso. A sessão continua salva.");
       });
 
     return () => {
+      cancelled = true;
+      controller.abort();
       sseRef.current?.close();
       if (sseReconnectTimerRef.current !== null) {
         window.clearTimeout(sseReconnectTimerRef.current);
@@ -3723,7 +3756,7 @@ export default function Admin() {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authAttempt]);
 
   useEffect(() => {
     if (authChecked) fetchAll();
@@ -3787,7 +3820,7 @@ export default function Admin() {
   // Handlers
   // -------------------------------------------------------------------------
   const handleLogout = async () => {
-    try { await fetch(`${BASE}/api/admin/logout`, { method: "POST", headers: authHeaders(), credentials: "include" }); } catch { /* ignore */ }
+    try { await adminFetch(`${BASE}/api/admin/logout`, { method: "POST", headers: authHeaders(), credentials: "include" }); } catch { /* ignore */ }
     sessionStorage.removeItem("adminToken");
     localStorage.removeItem("adminToken");
     localStorage.removeItem("adminIsPrimary");
@@ -3810,7 +3843,7 @@ export default function Admin() {
   ) => {
     setStatusUpdating(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${id}/status`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${id}/status`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ status, ...cardActuals, ...(opts?.adminPassword ? { adminPassword: opts.adminPassword } : {}) }),
@@ -3837,7 +3870,7 @@ export default function Admin() {
     }
     setStoreCreditApplying(order.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${order.id}/apply-store-credit`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/apply-store-credit`, {
         method: "POST",
         headers: authHeaders(),
       });
@@ -3899,7 +3932,7 @@ export default function Admin() {
 
   const updateOrderObservation = async (id: string, observation: string, observationVisibleToCustomer = false) => {
     try {
-      await fetch(`${BASE}/api/admin/orders/${id}/observation`, {
+      await adminFetch(`${BASE}/api/admin/orders/${id}/observation`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ observation, observationVisibleToCustomer }),
@@ -3913,7 +3946,7 @@ export default function Admin() {
     if (raw.length !== 8) { toast.error("CEP inválido."); return; }
     setCreateChargeCepLoading(true);
     try {
-      const r = await fetch(`https://viacep.com.br/ws/${raw}/json/`);
+      const r = await adminFetch(`https://viacep.com.br/ws/${raw}/json/`);
       const d = await r.json() as { logradouro?: string; bairro?: string; localidade?: string; uf?: string; erro?: boolean };
       if (d.erro) { toast.error("CEP não encontrado."); return; }
       setCreateChargeForm({ ...createChargeForm, cep: `${raw.slice(0,5)}-${raw.slice(5)}`, street: d.logradouro || createChargeForm.street, neighborhood: d.bairro || createChargeForm.neighborhood, city: d.localidade || createChargeForm.city, state: d.uf || createChargeForm.state });
@@ -3923,7 +3956,7 @@ export default function Admin() {
 
   const updateChargeObservation = async (id: string, observation: string) => {
     try {
-      await fetch(`${BASE}/api/admin/custom-charges/${id}/observation`, {
+      await adminFetch(`${BASE}/api/admin/custom-charges/${id}/observation`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ observation }),
       });
       setCharges((prev) => prev.map((c) => c.id === id ? { ...c, observation } : c));
@@ -3933,17 +3966,17 @@ export default function Admin() {
   const handleProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 5MB."); return; }
-    const reader = new FileReader();
-    reader.onload = (ev) => setProofFile(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    void prepareAdminProofDataUrl(file).then((url) => setProofFile(url)).catch((err: unknown) => {
+      toast.error(err instanceof Error ? err.message : "Comprovante inválido.");
+      e.target.value = "";
+    });
   };
 
   const submitProof = async () => {
     if (!proofModal || !proofFile) { toast.error("Selecione um comprovante."); return; }
     setProofUploading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${proofModal}/proof`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${proofModal}/proof`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ proofData: proofFile }),
       });
       if (!res.ok) { toast.error("Erro ao enviar comprovante."); return; }
@@ -3958,7 +3991,7 @@ export default function Admin() {
   const updateChargeStatus = async (id: string, status: string) => {
     setChargeStatusUpdating(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/custom-charges/${id}/status`, {
+      const res = await adminFetch(`${BASE}/api/admin/custom-charges/${id}/status`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ status }),
       });
       if (!res.ok) { toast.error("Erro ao atualizar status."); return; }
@@ -3972,17 +4005,17 @@ export default function Admin() {
   const handleChargeProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 5MB."); return; }
-    const reader = new FileReader();
-    reader.onload = (ev) => setChargeProofFile(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    void prepareAdminProofDataUrl(file).then((url) => setChargeProofFile(url)).catch((err: unknown) => {
+      toast.error(err instanceof Error ? err.message : "Comprovante inválido.");
+      e.target.value = "";
+    });
   };
 
   const submitChargeProof = async () => {
     if (!chargeProofModal || !chargeProofFile) { toast.error("Selecione um comprovante."); return; }
     setChargeProofUploading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/custom-charges/${chargeProofModal}/proof`, {
+      const res = await adminFetch(`${BASE}/api/admin/custom-charges/${chargeProofModal}/proof`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ proofData: chargeProofFile }),
       });
       if (!res.ok) { toast.error("Erro ao enviar comprovante."); return; }
@@ -4008,7 +4041,7 @@ export default function Admin() {
     }
 
     try {
-      const res = await fetch(`${endpoint}?${params.toString()}`, {
+      const res = await adminFetch(`${endpoint}?${params.toString()}`, {
         method: "GET",
         headers: authHeaders(),
         credentials: "include",
@@ -4127,7 +4160,7 @@ export default function Admin() {
     if (editCatalog.length === 0) {
       setEditCatalogLoading(true);
       try {
-        const res = await fetch(`${BASE}/api/products`, { headers: authHeaders(), credentials: "include" });
+        const res = await adminFetch(`${BASE}/api/products`, { headers: authHeaders(), credentials: "include" });
         if (!res.ok) {
           setEditCatalog([]);
           return;
@@ -4146,7 +4179,7 @@ export default function Admin() {
     setKycLoading(true);
     setKycLinkCopied(false);
     try {
-      const res = await fetch(`${BASE}/api/admin/kyc/${orderId}`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/kyc/${orderId}`, { headers: authHeaders() });
       const data = await res.json() as { kyc: KycDocument | null };
       setKycData(data.kyc);
       setKycEditForm({
@@ -4164,7 +4197,7 @@ export default function Admin() {
     if (!kycModal) return;
     setKycEditSaving(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/kyc/${kycModal}`, {
+      const res = await adminFetch(`${BASE}/api/admin/kyc/${kycModal}`, {
         method: "PATCH", headers: authHeaders(),
         body: JSON.stringify(kycEditForm),
       });
@@ -4287,7 +4320,7 @@ export default function Admin() {
     if (!orderId) return;
     setKycStatusUpdating(orderId);
     try {
-      const res = await fetch(`${BASE}/api/admin/kyc/${orderId}/status`, {
+      const res = await adminFetch(`${BASE}/api/admin/kyc/${orderId}/status`, {
         method: "PATCH", headers: authHeaders(),
         body: JSON.stringify({ action }),
       });
@@ -4310,6 +4343,30 @@ export default function Admin() {
       }
     } catch { toast.error("Erro ao atualizar status."); }
     finally { setKycStatusUpdating(null); }
+  };
+
+  const sendOrderSurplus = async (orderId: string, mode: "send" | "outside") => {
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${orderId}/surplus-return`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json().catch(() => ({})) as { message?: string; order?: AdminOrder; amount?: number };
+      if (!res.ok) {
+        toast.error(data.message || "Não foi possível devolver a sobra.");
+        return;
+      }
+      if (data.order) {
+        setOrders((prev) => prev.map((order) => order.id === orderId ? { ...order, ...data.order } : order));
+        setEditOrderModal((current) => current && current.id === orderId ? { ...current, ...data.order } : current);
+      }
+      toast.success(mode === "send"
+        ? `Sobra de ${formatCurrency(Number(data.amount || 0))} enviada para a carteira.`
+        : "Sobra marcada como devolvida por fora.");
+    } catch {
+      toast.error("Não foi possível devolver a sobra.");
+    }
   };
 
   const saveEditOrder = async () => {
@@ -4347,7 +4404,7 @@ export default function Admin() {
         insuranceAmount,
         total,
       };
-      const res = await fetch(`${BASE}/api/admin/orders/${editOrderModal.id}/edit`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${editOrderModal.id}/edit`, {
         method: "PATCH", headers: authHeaders(),
         body: JSON.stringify({
           products: editItems,
@@ -4382,53 +4439,49 @@ export default function Admin() {
         order: AdminOrder;
         walletCredit?: { credited?: number; skipped?: string | null };
       };
-      setOrders((prev) => prev.map((o) => o.id === editOrderModal.id ? { ...data.order, proofUrls: o.proofUrls } : o));
-      const creditedWallet = Number(data.walletCredit?.credited || 0);
-      if (creditedWallet > 0.01) {
-        toast.success(`Pedido editado. ${formatCurrency(creditedWallet)} creditado na carteira do cliente.`);
-      } else if (data.walletCredit?.skipped === "no_account") {
-        toast.success("Pedido editado. Cliente sem conta — a redução não foi para a carteira.");
-      } else if (data.walletCredit?.skipped === "admin_skipped") {
-        toast.success("Pedido editado. O saldo não foi para a carteira do cliente.");
-      } else if (data.walletCredit?.skipped === "credit_error") {
-        toast.success("Pedido editado. Não foi possível creditar a carteira agora — use o ajuste na aba Seguro.");
+      setOrders((prev) => prev.map((o) => {
+        if (o.id !== editOrderModal.id) return o;
+        const previousCount = mergeOrderPaymentProofs(o, {}).proofUrls.length;
+        let proofs = mergeOrderPaymentProofs(o, data.order);
+        if (orderEditRequiresResubmittedProofs({ previousProofCount: previousCount, nextProofCount: proofs.proofUrls.length })) {
+          proofs = mergeOrderPaymentProofs(o, o);
+        }
+        return { ...data.order, proofUrl: proofs.proofUrl, proofUrls: proofs.proofUrls };
+      }));
+      const pending = Number(data.order?.surplusPendingReturn || 0);
+      if (pending > 0.01) {
+        toast.success(`Pedido editado. Sobra de ${formatCurrency(pending)} ficou pendente para devolver.`);
       } else {
         toast.success("Pedido editado com sucesso!");
       }
-      const paidAmount = (data.order.paidAmount ?? editOrderModal.paidAmount) ?? null;
       const isPixOrder = editOrderModal.paymentMethod === "pix" || editOrderModal.paymentMethod === "whatsapp_pix";
-
-      if (paidAmount != null && paidAmount > 0) {
-        const effectivePaid = editPrepaidReference({
-          ...editOrderModal,
-          ...data.order,
-          paidAmount,
-          total: editOrderModal.total ?? 0,
+      const settlement = previewOrderEditSettlement({
+        newTotal: total,
+        keepInStore: skipEditWalletCredit,
+        paidAmount: editOrderModal.paidAmount,
+        orderTotal: originalTotal,
+        status: editOrderModal.status,
+        storeCreditUsed: editOrderModal.storeCreditUsed,
+        storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
+        storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+        surplusPendingReturn: editOrderModal.surplusPendingReturn,
+        subtotal: editOrderModal.subtotal,
+        shippingCost: editOrderModal.shippingCost,
+        insuranceAmount: editOrderModal.insuranceAmount,
+        discountAmount: editOrderModal.discountAmount,
+      });
+      const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
+      const neverPaid = editOrderModal.status === "pending" && !hasProof && settlement.covered <= 0.01;
+      if (settlement.replacesPendingPix && isPixOrder) {
+        setDiffOrder({ order: nextOrderSnapshot, diff: settlement.amountToCollect, isPaid: false });
+        setDiffPixResult(null);
+      } else if (settlement.increase > 0.01 && isPixOrder) {
+        setDiffOrder({
+          order: nextOrderSnapshot,
+          diff: neverPaid ? total : settlement.increase,
+          isPaid: !neverPaid,
         });
-        const diff = total - effectivePaid;
-        if (diff > 0.01) {
-          setDiffOrder({ order: nextOrderSnapshot, diff, isPaid: true });
-          setDiffPixResult(null);
-        }
-      } else {
-        // No paidAmount recorded — determine if the order was ever paid
-        const diff = total - Number(originalTotal || 0);
-        // "Never paid" = still in initial pending state with no proof of payment at all.
-        // awaiting_payment means a previous diff PIX was generated but not yet confirmed —
-        // the original payment already happened, so we still only charge the difference.
-        const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
-        const neverPaid = editOrderModal.status === "pending" && !hasProof;
-        if (diff > 0.01 && isPixOrder) {
-          if (neverPaid) {
-            // Truly unpaid PIX order → generate PIX for the full new total
-            setDiffOrder({ order: nextOrderSnapshot, diff: total, isPaid: false });
-          } else {
-            // Order was at some point paid (or diff is pending) → PIX only for the difference
-            setDiffOrder({ order: nextOrderSnapshot, diff, isPaid: true });
-          }
-          setDiffPixResult(null);
-        }
-        // Unpaid card order: just save, no PIX needed
+        setDiffPixResult(null);
       }
       setEditOrderModal(null);
     } catch { toast.error("Erro ao salvar edição."); }
@@ -4440,7 +4493,7 @@ export default function Admin() {
     setDiffPixLoading(true);
     setDiffPixCopied(false);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${diffOrder.order.id}/difference-charge`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${diffOrder.order.id}/difference-charge`, {
         method: "POST", headers: authHeaders(),
         body: JSON.stringify({ amount: diffOrder.diff }),
       });
@@ -4462,7 +4515,7 @@ export default function Admin() {
     if (!newUsername.trim() || !newPassword.trim()) { toast.error("Preencha usuário e senha."); return; }
     setUserCreating(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/users`, {
+      const res = await adminFetch(`${BASE}/api/admin/users`, {
         method: "POST", headers: authHeaders(),
         body: JSON.stringify({
           username: newUsername.trim(),
@@ -4483,7 +4536,7 @@ export default function Admin() {
   const toggleUserAccess = async (id: string, username: string, fullAccess: boolean) => {
     setUserAccessUpdating(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/users/${id}/access`, {
+      const res = await adminFetch(`${BASE}/api/admin/users/${id}/access`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ fullAccess }),
       });
       const data = await res.json() as { message?: string };
@@ -4498,7 +4551,7 @@ export default function Admin() {
     if (!confirm(`Remover usuário "${username}"?`)) return;
     setUserDeleting(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/users/${id}`, { method: "DELETE", headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/users/${id}`, { method: "DELETE", headers: authHeaders() });
       if (!res.ok) { const d = await res.json() as { message?: string }; toast.error(d.message || "Erro."); return; }
       toast.success(`Usuário "${username}" removido.`);
       setAdminUsers((prev) => prev.filter((u) => u.id !== id));
@@ -4509,7 +4562,7 @@ export default function Admin() {
   const setUserActive = async (id: string, username: string, active: boolean) => {
     setUserActiveUpdating(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/users/${id}/active`, {
+      const res = await adminFetch(`${BASE}/api/admin/users/${id}/active`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ active }),
@@ -4531,7 +4584,7 @@ export default function Admin() {
 
     setUserPasswordUpdating(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/users/${id}/password`, {
+      const res = await adminFetch(`${BASE}/api/admin/users/${id}/password`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ password: password.trim() }),
@@ -4556,7 +4609,7 @@ export default function Admin() {
     if (!couponForm.code.trim() || !couponForm.discountValue) { toast.error("Preencha código e valor."); return; }
     setCouponCreating(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/coupons`, {
+      const res = await adminFetch(`${BASE}/api/admin/coupons`, {
         method: "POST", headers: authHeaders(),
         body: JSON.stringify({
           code:          couponForm.code,
@@ -4596,7 +4649,7 @@ export default function Admin() {
 
   const toggleCoupon = async (id: string, isActive: boolean) => {
     try {
-      await fetch(`${BASE}/api/admin/coupons/${id}`, {
+      await adminFetch(`${BASE}/api/admin/coupons/${id}`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ isActive }),
       });
       setCoupons((prev) => prev.map((c) => c.id === id ? { ...c, isActive } : c));
@@ -4608,7 +4661,7 @@ export default function Admin() {
     if (!confirm(`Remover cupom "${code}"?`)) return;
     setCouponDeleting(id);
     try {
-      await fetch(`${BASE}/api/admin/coupons/${id}`, { method: "DELETE", headers: authHeaders() });
+      await adminFetch(`${BASE}/api/admin/coupons/${id}`, { method: "DELETE", headers: authHeaders() });
       setCoupons((prev) => prev.filter((c) => c.id !== id));
       toast.success(`Cupom "${code}" removido.`);
     } catch { toast.error("Erro ao remover cupom."); }
@@ -4621,7 +4674,7 @@ export default function Admin() {
   const saveSeller = async (name: string, whatsapp: string, hasCommission: boolean, commissionRate: number, manualCode: string) => {
     if (!name.trim()) return false;
     try {
-      const res = await fetch(`${BASE}/api/admin/sellers`, {
+      const res = await adminFetch(`${BASE}/api/admin/sellers`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ name, manualCode, whatsapp, hasCommission, commissionRate }),
@@ -4652,7 +4705,7 @@ export default function Admin() {
 
   const removeSeller = async (slug: string) => {
     try {
-      await fetch(`${BASE}/api/admin/sellers/${slug}`, { method: "DELETE", headers: authHeaders() });
+      await adminFetch(`${BASE}/api/admin/sellers/${slug}`, { method: "DELETE", headers: authHeaders() });
       setSellers((prev) => prev.filter((s) => s.slug !== slug));
       toast.info("Link removido.");
     } catch { toast.error("Erro ao remover vendedor."); }
@@ -4664,7 +4717,7 @@ export default function Admin() {
     setSellerCommissionUpdatingSlug(clean);
     try {
       const normalizedRate = hasCommission ? Math.max(0, Number(commissionRate || 0)) : 0;
-      const res = await fetch(`${BASE}/api/admin/sellers`, {
+      const res = await adminFetch(`${BASE}/api/admin/sellers`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ slug: clean, whatsapp: whatsapp || "", hasCommission, commissionRate: normalizedRate }),
@@ -4706,10 +4759,28 @@ export default function Admin() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/30">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className="w-10 h-10 text-primary animate-spin" />
-          <p className="text-muted-foreground font-medium">Verificando acesso...</p>
+      <div className="min-h-screen flex items-center justify-center bg-muted/30 px-4">
+        <div className="flex flex-col items-center gap-3 text-center max-w-sm">
+          {authError ? (
+            <>
+              <p className="text-foreground font-medium">{authError}</p>
+              <button
+                type="button"
+                className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                onClick={() => {
+                  setAuthError("");
+                  setAuthAttempt((attempt) => attempt + 1);
+                }}
+              >
+                Tentar de novo
+              </button>
+            </>
+          ) : (
+            <>
+              <Loader2 className="w-10 h-10 text-primary animate-spin" />
+              <p className="text-muted-foreground font-medium">Verificando acesso...</p>
+            </>
+          )}
         </div>
       </div>
     );
@@ -4808,7 +4879,7 @@ export default function Admin() {
     setSellerAllOrders(apply);
     setStatsOrdersData(apply);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${encodeURIComponent(order.id)}/shipping-channel`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${encodeURIComponent(order.id)}/shipping-channel`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ shippingVia }),
@@ -4839,7 +4910,7 @@ export default function Admin() {
     ));
     setShopeeBoardSentId(order.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${encodeURIComponent(order.id)}/enviado`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${encodeURIComponent(order.id)}/enviado`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ enviado: true }),
@@ -4914,7 +4985,7 @@ export default function Admin() {
     let balancesSnapshot = inventoryBalances;
     if (isPrimary && balancesSnapshot.length === 0) {
       try {
-        const res = await fetch(`${BASE}/api/admin/inventory/overview`, { headers: authHeaders() });
+        const res = await adminFetch(`${BASE}/api/admin/inventory/overview`, { headers: authHeaders() });
         if (res.ok) {
           const data = await res.json() as { balances?: InventoryBalanceRecord[] };
           if (Array.isArray(data?.balances)) {
@@ -5184,7 +5255,7 @@ export default function Admin() {
     event?.preventDefault();
     event?.stopPropagation();
     try {
-      await fetch(`${BASE}/api/admin/shipping-queue/bootstrap`, { method: "POST", headers: authHeaders() });
+      await adminFetch(`${BASE}/api/admin/shipping-queue/bootstrap`, { method: "POST", headers: authHeaders() });
       toast.success("Fila reprocessada! Recarregue os pedidos em instantes.");
       setTimeout(() => fetchOrders(true), 3000);
     } catch {
@@ -5980,6 +6051,10 @@ export default function Admin() {
             sellerStaff={sellerStaff}
             sellers={sellers}
             onEditOrder={openEditOrder}
+            onOpenDifference={(order, diff) => {
+              setDiffOrder({ order, diff, isPaid: true });
+              setDiffPixResult(null);
+            }}
             onOpenKycModal={openKycModal}
             onSetOrderEnviado={(id, enviado) => {
               setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, enviado, ...(enviado ? { aguardandoEstoque: false } : {}) } : o)));
@@ -5992,7 +6067,7 @@ export default function Admin() {
               if (!reshipmentId) return;
               setReshipmentUpdatingId(reshipmentId);
               try {
-                const res = await fetch(`${BASE}/api/admin/reshipments/${reshipmentId}/status`, {
+                const res = await adminFetch(`${BASE}/api/admin/reshipments/${reshipmentId}/status`, {
                   method: "PATCH",
                   headers: authHeaders(),
                   body: JSON.stringify({ status }),
@@ -6086,7 +6161,7 @@ export default function Admin() {
               setCreateChargeSubmitting(true);
               const address = (cep || street || city) ? { cep: cep.replace(/\D/g, ""), street, number, complement, neighborhood, city, state } : undefined;
               try {
-                const res = await fetch(`${BASE}/api/custom-charges`, {
+                const res = await adminFetch(`${BASE}/api/custom-charges`, {
                   method: "POST", headers: authHeaders(),
                   body: JSON.stringify({ client: { name: name.trim(), email: email.trim(), phone, document }, amount: amountCents / 100, description: description.trim(), address }),
                 });
@@ -6572,7 +6647,7 @@ export default function Admin() {
             onRefresh={fetchSupportTickets}
             onSetStatus={async (id, status) => {
               try {
-                const res = await fetch(`${BASE}/api/admin/support-tickets/${id}/status`, {
+                const res = await adminFetch(`${BASE}/api/admin/support-tickets/${id}/status`, {
                   method: "PATCH",
                   headers: authHeaders(),
                   body: JSON.stringify({ status }),
@@ -6623,7 +6698,7 @@ export default function Admin() {
               }
 
               try {
-                const res = await fetch(`${BASE}/api/admin/support-tickets/${id}`, {
+                const res = await adminFetch(`${BASE}/api/admin/support-tickets/${id}`, {
                   method: "DELETE",
                   headers: authHeaders(),
                 });
@@ -6640,7 +6715,7 @@ export default function Admin() {
             }}
             onReenviar={async (id, selectedProducts, opts) => {
               try {
-                const res = await fetch(`${BASE}/api/admin/support-tickets/${id}/reenviar`, {
+                const res = await adminFetch(`${BASE}/api/admin/support-tickets/${id}/reenviar`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ products: selectedProducts, ...(opts?.force ? { force: true } : {}) }),
@@ -6720,7 +6795,7 @@ export default function Admin() {
               }
               setInventorySubmitting(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/inventory/entries`, {
+                const res = await adminFetch(`${BASE}/api/admin/inventory/entries`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ productId, quantity, reason, movementType, entrySource, clientName, clientPhone }),
@@ -6732,7 +6807,7 @@ export default function Admin() {
                 }
 
                 if (movementType === "entry" && entrySource === "customer_return" && activeManualReturnItemId) {
-                  await fetch(`${BASE}/api/admin/manual-return-items/${activeManualReturnItemId}/status`, {
+                  await adminFetch(`${BASE}/api/admin/manual-return-items/${activeManualReturnItemId}/status`, {
                     method: "PATCH",
                     headers: authHeaders(),
                     body: JSON.stringify({ status: "done" }),
@@ -6772,7 +6847,7 @@ export default function Admin() {
               }
               setInventorySubmitting(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/inventory/motoboy/entries`, {
+                const res = await adminFetch(`${BASE}/api/admin/inventory/motoboy/entries`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ productId, quantity, reason, movementType }),
@@ -6802,7 +6877,7 @@ export default function Admin() {
               }
               setInventorySubmitting(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/inventory/minas/entries`, {
+                const res = await adminFetch(`${BASE}/api/admin/inventory/minas/entries`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ productId, quantity, reason, movementType }),
@@ -6832,7 +6907,7 @@ export default function Admin() {
               }
               setInventorySubmitting(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/inventory/santa_catarina/entries`, {
+                const res = await adminFetch(`${BASE}/api/admin/inventory/santa_catarina/entries`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ productId, quantity, reason, movementType }),
@@ -6854,7 +6929,7 @@ export default function Admin() {
             onZeroBalances={async (pool) => {
               setInventorySubmitting(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/inventory/zero-balances`, {
+                const res = await adminFetch(`${BASE}/api/admin/inventory/zero-balances`, {
                   method: "POST",
                   headers: authHeaders(),
                   body: JSON.stringify({ pool }),
@@ -6875,7 +6950,7 @@ export default function Admin() {
             }}
             onCreateManualReshipment={createManualReshipment}
             onUndoMovement={async (pool, movementId) => {
-              const res = await fetch(`${BASE}/api/admin/inventory/${pool}/movements/${encodeURIComponent(movementId)}/undo`, {
+              const res = await adminFetch(`${BASE}/api/admin/inventory/${pool}/movements/${encodeURIComponent(movementId)}/undo`, {
                 method: "POST",
                 headers: authHeaders(),
               });
@@ -6914,7 +6989,7 @@ export default function Admin() {
                   setActiveManualReturnItemId(manualReturnId);
                   toast.success("Dados preenchidos. Clique em Dar Entrada para confirmar.");
                 } else {
-                  const statusRes = await fetch(`${BASE}/api/admin/manual-return-items/${manualReturnId}/status`, {
+                  const statusRes = await adminFetch(`${BASE}/api/admin/manual-return-items/${manualReturnId}/status`, {
                     method: "PATCH",
                     headers: authHeaders(),
                     body: JSON.stringify({ status: "done" }),
@@ -6988,7 +7063,7 @@ export default function Admin() {
                   ...productForm,
                   variantGroups: parseVariantGroups(draftGroups),
                 };
-                const res = await fetch(url, { method, headers: authHeaders(), body: JSON.stringify(payload) });
+                const res = await adminFetch(url, { method, headers: authHeaders(), body: JSON.stringify(payload) });
                 if (!res.ok) {
                   const err = await res.json() as { message?: string };
                   toast.error(err.message || "Erro ao salvar produto.");
@@ -7006,7 +7081,7 @@ export default function Admin() {
               if (!confirm("Apagar este produto?")) return;
               setProductDeleting(id);
               try {
-                await fetch(`${BASE}/api/admin/products/${id}`, { method: "DELETE", headers: authHeaders() });
+                await adminFetch(`${BASE}/api/admin/products/${id}`, { method: "DELETE", headers: authHeaders() });
                 toast.success("Produto removido.");
                 fetchProducts();
               } catch { toast.error("Erro ao apagar produto."); }
@@ -7014,7 +7089,7 @@ export default function Admin() {
             }}
             onToggle={async (id: string, isActive: boolean) => {
               try {
-                await fetch(`${BASE}/api/admin/products/${id}`, { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ isActive }) });
+                await adminFetch(`${BASE}/api/admin/products/${id}`, { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ isActive }) });
                 fetchProducts();
               } catch { toast.error("Erro ao atualizar produto."); }
             }}
@@ -7037,7 +7112,7 @@ export default function Admin() {
               if (shippingForm.price === "" || Number(shippingForm.price) < 0) { toast.error("Preço inválido."); return; }
               setShippingCreating(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/shipping-options`, {
+                const res = await adminFetch(`${BASE}/api/admin/shipping-options`, {
                   method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify({ name: shippingForm.name, description: shippingForm.description, price: Number(shippingForm.price), sortOrder: Number(shippingForm.sortOrder) }),
                 });
@@ -7049,7 +7124,7 @@ export default function Admin() {
             onUpdate={async (id: string, patch: Partial<ShippingOption>) => {
               setShippingUpdating(id);
               try {
-                const res = await fetch(`${BASE}/api/admin/shipping-options/${id}`, {
+                const res = await adminFetch(`${BASE}/api/admin/shipping-options/${id}`, {
                   method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify(patch),
                 });
@@ -7061,7 +7136,7 @@ export default function Admin() {
             onDelete={async (id: string) => {
               setShippingDeleting(id);
               try {
-                await fetch(`${BASE}/api/admin/shipping-options/${id}`, { method: "DELETE", headers: authHeaders() });
+                await adminFetch(`${BASE}/api/admin/shipping-options/${id}`, { method: "DELETE", headers: authHeaders() });
                 toast.success("Frete excluído!");
                 fetchShippingOptions();
               } catch { toast.error("Erro ao excluir."); }
@@ -7080,7 +7155,7 @@ export default function Admin() {
               if (motoboyForm.price === "" || Number(motoboyForm.price) < 0) { toast.error("Preço inválido."); return; }
               setMotoboyCreating(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/motoboy-neighborhoods`, {
+                const res = await adminFetch(`${BASE}/api/admin/motoboy-neighborhoods`, {
                   method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify({ neighborhoodName: motoboyForm.neighborhoodName, city: motoboyForm.city, price: Number(motoboyForm.price), sortOrder: Number(motoboyForm.sortOrder), notes: motoboyForm.notes }),
                 });
@@ -7092,7 +7167,7 @@ export default function Admin() {
             onMotoboyUpdate={async (id: string, patch: Partial<MotoboyNeighborhood>) => {
               setMotoboyUpdating(id);
               try {
-                const res = await fetch(`${BASE}/api/admin/motoboy-neighborhoods/${id}`, {
+                const res = await adminFetch(`${BASE}/api/admin/motoboy-neighborhoods/${id}`, {
                   method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify(patch),
                 });
@@ -7104,7 +7179,7 @@ export default function Admin() {
             onMotoboyDelete={async (id: string) => {
               setMotoboyDeleting(id);
               try {
-                await fetch(`${BASE}/api/admin/motoboy-neighborhoods/${id}`, { method: "DELETE", headers: authHeaders() });
+                await adminFetch(`${BASE}/api/admin/motoboy-neighborhoods/${id}`, { method: "DELETE", headers: authHeaders() });
                 toast.success("Bairro excluído!");
                 fetchMotoboyNeighborhoods();
               } catch { toast.error("Erro ao excluir."); }
@@ -7123,7 +7198,7 @@ export default function Admin() {
               if (cepRangeForm.price === "" || Number(cepRangeForm.price) < 0) { toast.error("Preço inválido."); return; }
               setCepRangeCreating(true);
               try {
-                const res = await fetch(`${BASE}/api/admin/motoboy-cep-ranges`, {
+                const res = await adminFetch(`${BASE}/api/admin/motoboy-cep-ranges`, {
                   method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify({ label: cepRangeForm.label, city: cepRangeForm.city, cepStart: cepRangeForm.cepStart, cepEnd: cepRangeForm.cepEnd, price: Number(cepRangeForm.price), intervalHours: Number(cepRangeForm.intervalHours), notes: cepRangeForm.notes }),
                 });
@@ -7135,7 +7210,7 @@ export default function Admin() {
             onCepRangeUpdate={async (id: string, patch: Partial<MotoboyCepRange>) => {
               setCepRangeUpdating(id);
               try {
-                const res = await fetch(`${BASE}/api/admin/motoboy-cep-ranges/${id}`, {
+                const res = await adminFetch(`${BASE}/api/admin/motoboy-cep-ranges/${id}`, {
                   method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify(patch),
                 });
@@ -7147,7 +7222,7 @@ export default function Admin() {
             onCepRangeDelete={async (id: string) => {
               setCepRangeDeleting(id);
               try {
-                await fetch(`${BASE}/api/admin/motoboy-cep-ranges/${id}`, { method: "DELETE", headers: authHeaders() });
+                await adminFetch(`${BASE}/api/admin/motoboy-cep-ranges/${id}`, { method: "DELETE", headers: authHeaders() });
                 toast.success("Faixa excluída!");
                 fetchCepRanges();
               } catch { toast.error("Erro ao excluir."); }
@@ -7223,7 +7298,7 @@ export default function Admin() {
                   body.tiers = bumpForm.tiers.filter((t) => t.qty && t.price).map((t) => ({ qty: Number(t.qty), price: Number(t.price), image: t.image?.trim() || undefined }));
                   body.discountTagType = bumpForm.discountTagType || "none";
                 }
-                const res = await fetch(`${BASE}/api/admin/order-bumps/${bumpEditingId}`, {
+                const res = await adminFetch(`${BASE}/api/admin/order-bumps/${bumpEditingId}`, {
                   method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify(body),
                 });
@@ -7259,7 +7334,7 @@ export default function Admin() {
                   body.tiers = bumpForm.tiers.filter((t) => t.qty && t.price).map((t) => ({ qty: Number(t.qty), price: Number(t.price), image: t.image?.trim() || undefined }));
                   body.discountTagType = bumpForm.discountTagType || "none";
                 }
-                const res = await fetch(`${BASE}/api/admin/order-bumps`, {
+                const res = await adminFetch(`${BASE}/api/admin/order-bumps`, {
                   method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify(body),
                 });
@@ -7271,7 +7346,7 @@ export default function Admin() {
             onToggle={async (id, active) => {
               setBumpToggling(id);
               try {
-                await fetch(`${BASE}/api/admin/order-bumps/${id}`, {
+                await adminFetch(`${BASE}/api/admin/order-bumps/${id}`, {
                   method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" },
                   body: JSON.stringify({ isActive: active }),
                 });
@@ -7282,7 +7357,7 @@ export default function Admin() {
             onDelete={async (id) => {
               setBumpDeleting(id);
               try {
-                await fetch(`${BASE}/api/admin/order-bumps/${id}`, { method: "DELETE", headers: authHeaders() });
+                await adminFetch(`${BASE}/api/admin/order-bumps/${id}`, { method: "DELETE", headers: authHeaders() });
                 toast.success("Bump excluído!");
                 if (bumpEditingId === id) { setBumpEditingId(null); setBumpForm(EMPTY_BUMP_FORM); }
                 fetchOrderBumpsData();
@@ -8003,7 +8078,7 @@ export default function Admin() {
                           }
                           setRaffleSavingResult(true);
                           try {
-                            const res = await fetch(`${BASE}/api/admin/raffles/${raffleViewId}/result`, {
+                            const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleViewId}/result`, {
                               method: "PUT",
                               headers: { ...authHeaders(), "Content-Type": "application/json" },
                               body: JSON.stringify({ winnerNumber, notes: raffleDrawForm.notes.trim() || null, drawMethod: "manual" }),
@@ -8078,7 +8153,7 @@ export default function Admin() {
                         }
                         setRafflePromotionSaving(true);
                         try {
-                          const res = await fetch(`${BASE}/api/admin/raffles/${raffleViewId}/promotions`, {
+                          const res = await adminFetch(`${BASE}/api/admin/raffles/${raffleViewId}/promotions`, {
                             method: "POST",
                             headers: { ...authHeaders(), "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -8124,7 +8199,7 @@ export default function Admin() {
                               onClick={async () => {
                                 if (!raffleViewId) return;
                                 try {
-                                  await fetch(`${BASE}/api/admin/raffles/${raffleViewId}/promotions/${promo.id}`, {
+                                  await adminFetch(`${BASE}/api/admin/raffles/${raffleViewId}/promotions/${promo.id}`, {
                                     method: "PATCH",
                                     headers: { ...authHeaders(), "Content-Type": "application/json" },
                                     body: JSON.stringify({ isActive: !promo.isActive }),
@@ -8145,7 +8220,7 @@ export default function Admin() {
                                 if (!raffleViewId) return;
                                 if (!confirm("Excluir esta promoção?")) return;
                                 try {
-                                  await fetch(`${BASE}/api/admin/raffles/${raffleViewId}/promotions/${promo.id}`, {
+                                  await adminFetch(`${BASE}/api/admin/raffles/${raffleViewId}/promotions/${promo.id}`, {
                                     method: "DELETE",
                                     headers: authHeaders(),
                                   });
@@ -8394,7 +8469,7 @@ export default function Admin() {
                         try {
                           const url = raffleEditingId ? `${BASE}/api/admin/raffles/${raffleEditingId}` : `${BASE}/api/admin/raffles`;
                           const method = raffleEditingId ? "PATCH" : "POST";
-                          const res = await fetch(url, {
+                          const res = await adminFetch(url, {
                             method,
                             headers: { ...authHeaders(), "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -8477,7 +8552,7 @@ export default function Admin() {
                               onClick={async () => {
                                 setRaffleCloningId(raffle.id);
                                 try {
-                                  const res = await fetch(`${BASE}/api/admin/raffles`, {
+                                  const res = await adminFetch(`${BASE}/api/admin/raffles`, {
                                     method: "POST",
                                     headers: { ...authHeaders(), "Content-Type": "application/json" },
                                     body: JSON.stringify({
@@ -8732,7 +8807,7 @@ export default function Admin() {
                       if (!raffleDeleteConfirm) return;
                       setRaffleDeleting(true);
                       try {
-                        await fetch(`${BASE}/api/admin/raffles/${raffleDeleteConfirm.id}`, { method: "DELETE", headers: authHeaders() });
+                        await adminFetch(`${BASE}/api/admin/raffles/${raffleDeleteConfirm.id}`, { method: "DELETE", headers: authHeaders() });
                         toast.success("Rifa excluída.");
                         setRaffleDeleteConfirm(null);
                         setRaffleDeleteInput("");
@@ -9167,8 +9242,26 @@ export default function Admin() {
                     const total = Math.max(0, subtotal + Number(editOrderModal.shippingCost || 0) + insuranceAmount - (editDiscount || 0));
                     const hasPaidAmount = (editOrderModal.paidAmount ?? 0) > 0;
                     const { wallet: alreadyInWallet, withheld: alreadyWithheld } = orderEditCreditParts(editOrderModal);
-                    const refValue = editPrepaidReference(editOrderModal);
-                    const diff = total - refValue;
+                    const settlement = previewOrderEditSettlement({
+                      newTotal: total,
+                      keepInStore: skipEditWalletCredit,
+                      paidAmount: editOrderModal.paidAmount,
+                      orderTotal: editOrderModal.total,
+                      status: editOrderModal.status,
+                      storeCreditUsed: editOrderModal.storeCreditUsed,
+                      storeCreditFromEdit: editOrderModal.storeCreditFromEdit,
+                      storeCreditWithheldFromEdit: editOrderModal.storeCreditWithheldFromEdit,
+                      surplusPendingReturn: editOrderModal.surplusPendingReturn,
+                      subtotal: editOrderModal.subtotal,
+                      shippingCost: editOrderModal.shippingCost,
+                      insuranceAmount: editOrderModal.insuranceAmount,
+                      discountAmount: editOrderModal.discountAmount,
+                    });
+                    const diff = settlement.increase > 0.01
+                      ? settlement.increase
+                      : settlement.pendingReturn > 0.01
+                        ? -settlement.pendingReturn
+                        : 0;
                     return (
                       <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
                         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>
@@ -9192,32 +9285,29 @@ export default function Admin() {
                             <span>Ficou na loja</span><span>{formatCurrency(alreadyWithheld)}</span>
                           </div>
                         )}
+                        {settlement.replacesPendingPix && (
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-blue-800 bg-blue-50">
+                            <span>Novo PIX (substitui o pendente)</span>
+                            <span>{formatCurrency(settlement.amountToCollect)}</span>
+                          </div>
+                        )}
                         {Math.abs(diff) > 0.01 && (
-                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : skipEditWalletCredit ? "text-stone-700 bg-stone-100" : "text-green-700 bg-green-50"}`}>
-                            <span>{diff > 0 ? (hasPaidAmount ? "PIX de diferença" : "Acréscimo") : (skipEditWalletCredit ? "Não vai para a carteira" : "Vai para a carteira")}</span>
+                          <div className={`flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 ${diff > 0 ? "text-orange-700 bg-orange-50" : "text-stone-700 bg-stone-100"}`}>
+                            <span>{diff > 0 ? (settlement.covered > 0.01 ? "PIX de diferença" : "Acréscimo") : "Sobra a devolver"}</span>
                             <span>{diff > 0 ? "+" : ""}{formatCurrency(diff)}</span>
                           </div>
                         )}
                         {diff < -0.01 && (
-                          <label className="flex items-start gap-2 pt-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              className="mt-0.5 rounded border-border"
-                              checked={skipEditWalletCredit}
-                              onChange={(e) => setSkipEditWalletCredit(e.target.checked)}
-                            />
-                            <span className="text-xs text-foreground leading-snug">
-                              Não enviar saldo para a carteira do cliente
-                            </span>
-                          </label>
-                        )}
-                        {diff < -0.01 && (
-                          <p className={`text-[11px] flex items-start gap-1 pt-1 ${skipEditWalletCredit ? "text-stone-600" : "text-emerald-800"}`}>
+                          <p className="text-[11px] flex items-start gap-1 pt-1 text-stone-600">
                             <Wallet className="w-3 h-3 mt-0.5 shrink-0" />
-                            {skipEditWalletCredit
-                              ? "Ao salvar, este saldo fica na loja e não entra na carteira do cliente."
-                              : "Ao salvar, a redução entra na carteira se o cliente tiver conta na loja."}
+                            Ao salvar, a sobra fica pendente no pedido. Não entra na carteira agora.
                           </p>
+                        )}
+                        {Number(editOrderModal.surplusPendingReturn || 0) > 0.01 && isPrimary && (
+                          <div className="flex gap-2 pt-2">
+                            <Button type="button" size="sm" variant="outline" onClick={() => { void sendOrderSurplus(editOrderModal.id, "send"); }}>Enviar sobra para a carteira</Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => { void sendOrderSurplus(editOrderModal.id, "outside"); }}>Devolvido por fora</Button>
+                          </div>
                         )}
                       </div>
                     );
@@ -9253,6 +9343,7 @@ export default function Admin() {
                       <p className="text-sm text-orange-700 mb-1">Diferença a cobrar</p>
                       <p className="text-3xl font-bold text-orange-800">{formatCurrency(diffOrder.diff)}</p>
                       <p className="text-xs text-orange-600 mt-1">Pedido #{getOrderReference(diffOrder.order)} · {diffOrder.order.clientName}</p>
+                      <p className="text-xs text-orange-700 mt-2">Fechar esta tela não apaga a diferença. O botão Cobrar diferença no pedido abre de novo.</p>
                     </div>
                   ) : (
                     <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-center">
@@ -10595,7 +10686,7 @@ function InventoryPanel({
     }
 
     try {
-      const res = await fetch(`${BASE}/api/admin/manual-return-items`, {
+      const res = await adminFetch(`${BASE}/api/admin/manual-return-items`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -11581,7 +11672,7 @@ function OrdersPanel({
   gatewayFeeMin,
   orders, statusUpdating, storeCreditApplying, applyCustomerStoreCredit, expandedOrder, setExpandedOrder,
   updateOrderStatus, setProofModal, setProofViewer, openWhatsApp,
-  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenKycModal,
+  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenDifference, onOpenKycModal,
   onSetOrderEnviado, onSetOrderPatched, availableWhatsappGroups,   onSetReshipmentStatus, onRemoveOrder,
   shippingQueueMap, onRefreshInventory, onRefreshOrders,
   emptyMessage,
@@ -11621,6 +11712,7 @@ function OrdersPanel({
   sellerStaff?: boolean;
   sellers: SavedSellerItem[];
   onEditOrder: (order: AdminOrder) => void;
+  onOpenDifference: (order: AdminOrder, diff: number) => void;
   onOpenKycModal: (orderId: string) => void;
   onSetOrderEnviado: (id: string, enviado: boolean) => void;
   onSetOrderPatched: (order: AdminOrder) => void;
@@ -11796,7 +11888,7 @@ function OrdersPanel({
     if (!sellerChangeOrder || !sellerChangeTarget) return;
     setSellerChangeSaving(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${sellerChangeOrder.id}/seller`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${sellerChangeOrder.id}/seller`, {
         method: "PATCH",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ sellerCode: sellerChangeTarget }),
@@ -11821,7 +11913,7 @@ function OrdersPanel({
     const key = packageId ? `${order.id}:${packageId}` : order.id;
     setShippingForecastSaving((prev) => ({ ...prev, [key]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${order.id}/shipping-forecast`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/shipping-forecast`, {
         method: "PATCH",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ shippingForecastDate: date, packageId: packageId || null }),
@@ -11845,7 +11937,7 @@ function OrdersPanel({
     const code = trackingCode !== undefined ? trackingCode : manualTrackingModal.code;
     setManualTrackingSaving(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${manualTrackingModal.order.id}/manual-tracking`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${manualTrackingModal.order.id}/manual-tracking`, {
         method: "PATCH",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -11872,10 +11964,10 @@ function OrdersPanel({
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(`${BASE}/api/admin/envioecom/accounts`, { headers: authHeaders() });
+        const res = await adminFetch(`${BASE}/api/admin/envioecom/accounts`, { headers: authHeaders() });
         const data = await res.json() as { accounts?: EnvioEcomAccountPublic[] };
         if (!cancelled && res.ok) setEnvioecomAccounts(data.accounts || []);
-        const sf = await fetch(`${BASE}/api/admin/superfrete/accounts`, { headers: authHeaders() });
+        const sf = await adminFetch(`${BASE}/api/admin/superfrete/accounts`, { headers: authHeaders() });
         const sfData = await sf.json() as { accounts?: SuperfreteAccountPublic[] };
         if (!cancelled && sf.ok) setSuperfreteAccounts(sfData.accounts || []);
       } catch {
@@ -11891,7 +11983,7 @@ function OrdersPanel({
 
   const refreshEnvioEcomAccounts = async (): Promise<EnvioEcomAccountPublic[]> => {
     try {
-      const res = await fetch(`${BASE}/api/admin/envioecom/accounts`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/accounts`, { headers: authHeaders() });
       const data = await res.json() as { accounts?: EnvioEcomAccountPublic[] };
       const list = res.ok ? (data.accounts || []) : envioecomAccounts;
       setEnvioecomAccounts(list);
@@ -11912,7 +12004,7 @@ function OrdersPanel({
     if (!deliveryCorrection) return;
     setDeliveryCorrectionBusy(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${deliveryCorrection.orderId}/delivery-correction/resend`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${deliveryCorrection.orderId}/delivery-correction/resend`, {
         method: "POST",
         headers: authHeaders(),
       });
@@ -11933,7 +12025,7 @@ function OrdersPanel({
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
       const selected = (carriers ?? envioecomSelectedCarriers).filter(Boolean);
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/quote`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/quote`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12006,7 +12098,7 @@ function OrdersPanel({
   ) => {
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/loss-blacklist`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/loss-blacklist`, {
         method: listed ? "POST" : "DELETE",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12132,7 +12224,7 @@ function OrdersPanel({
   const quoteSuperfrete = async (order: AdminOrder, accountId: string, packageId?: string | null) => {
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/superfrete/orders/${order.id}/quote`, {
+      const res = await adminFetch(`${BASE}/api/admin/superfrete/orders/${order.id}/quote`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ accountId, ...(packageId ? { packageId } : {}) }),
@@ -12184,7 +12276,7 @@ function OrdersPanel({
     if (!superfreteQuoteModal) return;
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/superfrete/orders/${order.id}/create`, {
+      const res = await adminFetch(`${BASE}/api/admin/superfrete/orders/${order.id}/create`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12237,7 +12329,7 @@ function OrdersPanel({
   ) => {
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/superfrete/orders/${order.id}/${action}`, {
+      const res = await adminFetch(`${BASE}/api/admin/superfrete/orders/${order.id}/${action}`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(packageId ? { packageId } : {}),
@@ -12305,7 +12397,7 @@ function OrdersPanel({
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
       const cepOrigem = String(originZipcode || "").replace(/\D/g, "");
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/create`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/create`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12430,7 +12522,7 @@ function OrdersPanel({
 
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/sync`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/sync`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12519,7 +12611,7 @@ function OrdersPanel({
               ...(target.accountId ? { accountId: target.accountId } : {}),
             }
           : (knownShipmentId ? { shipment_id: knownShipmentId } : {});
-        const syncRes = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/sync`, {
+        const syncRes = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/sync`, {
           method: "POST",
           headers: { ...authHeaders(), "Content-Type": "application/json" },
           body: JSON.stringify(syncBody),
@@ -12557,7 +12649,7 @@ function OrdersPanel({
         return;
       }
 
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/labels`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/labels`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(target.scoped
@@ -12664,7 +12756,7 @@ function OrdersPanel({
     try {
       const body: Record<string, string> = knownId ? { shipment_id: knownId } : knownBarcode ? { barcode: knownBarcode } : {};
       if (packageId) body.packageId = packageId;
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/sync`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/sync`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -12724,7 +12816,7 @@ function OrdersPanel({
 
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/cancel`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/cancel`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12776,7 +12868,7 @@ function OrdersPanel({
 
     setEnvioecomBusy((prev) => ({ ...prev, [order.id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/envioecom/orders/${order.id}/unlink`, {
+      const res = await adminFetch(`${BASE}/api/admin/envioecom/orders/${order.id}/unlink`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12818,7 +12910,7 @@ function OrdersPanel({
   ) => {
     setSplitShipmentSaving(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${order.id}/shipments`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/shipments`, {
         method: "PUT",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ packages }),
@@ -12933,7 +13025,7 @@ function OrdersPanel({
     const loadTrackingInventory = async () => {
       setTrackingInventoryLoading(true);
       try {
-        const res = await fetch(`${BASE}/api/admin/inventory/overview`, { headers: authHeaders() });
+        const res = await adminFetch(`${BASE}/api/admin/inventory/overview`, { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json().catch(() => ({})) as { balances?: InventoryBalanceRecord[] };
         if (cancelled) return;
@@ -12961,7 +13053,7 @@ function OrdersPanel({
 
     setWhatsappGroupUpdating((prev) => ({ ...prev, [id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${encodeURIComponent(id)}/whatsapp-group`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${encodeURIComponent(id)}/whatsapp-group`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ whatsappGroup }),
@@ -13046,7 +13138,7 @@ function OrdersPanel({
 
     setOrderPriorityUpdating((prev) => ({ ...prev, [id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${id}/prioridade`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${id}/prioridade`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ isPrioridade: next }),
@@ -13090,7 +13182,7 @@ function OrdersPanel({
 
     setAguardandoEstoqueUpdating((prev) => ({ ...prev, [id]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${id}/aguardando-estoque`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${id}/aguardando-estoque`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ aguardandoEstoque: next }),
@@ -13190,7 +13282,7 @@ function OrdersPanel({
       ...prev,
       [orderId]: { loading: true, events: prev[orderId]?.events || [] },
     }));
-    void fetch(`${BASE}/api/admin/orders/${encodeURIComponent(orderId)}/activity`, { headers: authHeaders() })
+    void adminFetch(`${BASE}/api/admin/orders/${encodeURIComponent(orderId)}/activity`, { headers: authHeaders() })
       .then(async (res) => {
         const data = await res.json().catch(() => ({})) as { events?: OrderActivityEventView[] };
         if (cancelled) return;
@@ -13272,7 +13364,7 @@ function OrdersPanel({
     const reserveNow = opts?.reserveNow === true;
     setInventoryPoolSaving((prev) => ({ ...prev, [orderId]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${orderId}/inventory-pool`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${orderId}/inventory-pool`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -13350,7 +13442,7 @@ function OrdersPanel({
     const busyKey = `${orderId}:${packageId}`;
     setInventoryPoolSaving((prev) => ({ ...prev, [busyKey]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${orderId}/shipments/${packageId}/inventory`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${orderId}/shipments/${packageId}/inventory`, {
         method: "PATCH",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ reserveNow: true, ...(typed || password ? { password: typed || password } : {}) }),
@@ -13442,7 +13534,7 @@ function OrdersPanel({
 
     setEnviando(prev => ({ ...prev, [orderId]: true }));
     try {
-      const res = await fetch(`${BASE}/api/admin/orders/${orderId}/enviado`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${orderId}/enviado`, {
         method: "PATCH",
         headers: {
           ...authHeaders(),
@@ -13790,7 +13882,7 @@ function OrdersPanel({
       const rawDataUrl = await fileToDataUrl(file);
       const imageData = await compressImageDataUrl(rawDataUrl);
       
-      const res = await fetch(`${BASE}/api/admin/orders/tracking-label/parse`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/tracking-label/parse`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ imageData }), // No orderId - triggers auto-match
@@ -13872,7 +13964,7 @@ function OrdersPanel({
     try {
       const rawDataUrl = await fileToDataUrl(file);
       const imageData = await compressImageDataUrl(rawDataUrl);
-      const res = await fetch(`${BASE}/api/admin/orders/tracking-label/parse`, {
+      const res = await adminFetch(`${BASE}/api/admin/orders/tracking-label/parse`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ orderId, imageData }),
@@ -13949,7 +14041,7 @@ function OrdersPanel({
 
     setTrackingSaving(true);
     try {
-      const saveRes = await fetch(`${BASE}/api/admin/orders/${targetOrderId}/tracking-code`, {
+      const saveRes = await adminFetch(`${BASE}/api/admin/orders/${targetOrderId}/tracking-code`, {
         method: "PATCH",
         headers: authHeaders(),
         body: JSON.stringify({ trackingCode: normalized, overwrite }),
@@ -13965,7 +14057,7 @@ function OrdersPanel({
       // Marca Enviado após confirmar o rastreio. Não baixa estoque — isso é o botão Dar baixa agora.
       if (!enviados[targetOrderId]) {
         const inventoryPool = resolveInventoryPoolForOrder(targetOrderId);
-        const envioRes = await fetch(`${BASE}/api/admin/orders/${targetOrderId}/enviado`, {
+        const envioRes = await adminFetch(`${BASE}/api/admin/orders/${targetOrderId}/enviado`, {
           method: "PATCH",
           headers: {
             ...authHeaders(),
@@ -14543,7 +14635,7 @@ function OrdersPanel({
                         {preconfirmProofName ? (
                           <p className="truncate text-xs text-emerald-800">{preconfirmProofName}</p>
                         ) : (
-                          <p className="text-xs text-muted-foreground">Nenhum arquivo selecionado · até 8 MB</p>
+                          <p className="text-xs text-muted-foreground">Nenhum arquivo selecionado · a foto grande é reduzida</p>
                         )}
                         {preconfirmProofPreview ? (
                           <img src={preconfirmProofPreview} alt="Prévia do comprovante" className="max-h-32 w-full rounded-lg border object-contain" />
@@ -14563,9 +14655,9 @@ function OrdersPanel({
                                   if (file) {
                                     const problem = preconfirmProofClientError(file);
                                     if (problem) { toast.error(problem); return; }
-                                    proofUrl = await readFileAsDataUrl(file);
+                                    proofUrl = await preparePreconfirmProofFile(file);
                                   }
-                                  const res = await fetch(`${BASE}/api/admin/orders/${order.id}/payment-preconfirm`, {
+                                  const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/payment-preconfirm`, {
                                     method: "POST",
                                     headers: authHeaders(),
                                     body: JSON.stringify({ note: preconfirmNote, proofUrl }),
@@ -14580,8 +14672,8 @@ function OrdersPanel({
                                   preconfirmFileRef.current = null;
                                   setPreconfirmProofName("");
                                   setPreconfirmProofPreview("");
-                                } catch {
-                                  toast.error("Não foi possível pré-confirmar.");
+                                } catch (err) {
+                                  toast.error(err instanceof PreconfirmProofError ? err.message : "Não foi possível pré-confirmar.");
                                 } finally {
                                   setPreconfirmSaving(false);
                                 }
@@ -15222,6 +15314,12 @@ function OrdersPanel({
                   <Button size="sm" variant="outline" className="gap-1.5 text-violet-600 border-violet-200 hover:bg-violet-50"
                     onClick={() => onEditOrder(order)}>
                     <Pencil className="w-3.5 h-3.5" />Editar Pedido
+                  </Button>
+                )}
+                {!sellerStaff && openOrderEditBalance(order) > 0.01 && (
+                  <Button size="sm" variant="outline" className="gap-1.5 text-orange-800 border-orange-300 hover:bg-orange-50"
+                    onClick={() => onOpenDifference(order, openOrderEditBalance(order))}>
+                    Cobrar diferença {formatCurrency(openOrderEditBalance(order))}
                   </Button>
                 )}
                 {isPrimary && (
@@ -17479,7 +17577,7 @@ function CustomersPanel({
     }
     setPeptideAccessId(customer.id);
     try {
-      const res = await fetch(`${BASE}/api/admin/customers/${encodeURIComponent(customer.id)}/peptide-access`, {
+      const res = await adminFetch(`${BASE}/api/admin/customers/${encodeURIComponent(customer.id)}/peptide-access`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ action }),
@@ -17528,7 +17626,7 @@ function CustomersPanel({
 
     setWalletAdjusting(action);
     try {
-      const res = await fetch(`${BASE}/api/admin/customers/${encodeURIComponent(walletModalCustomer.id)}/store-credit`, {
+      const res = await adminFetch(`${BASE}/api/admin/customers/${encodeURIComponent(walletModalCustomer.id)}/store-credit`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -19129,7 +19227,7 @@ function ProductsPanel({
 
   const saveBrandsSetting = React.useCallback(async (brands: string[]) => {
     const payload = JSON.stringify(normalizeOptions(brands));
-    await fetch(`${BASE}/api/admin/settings/admin_saved_brands`, {
+    await adminFetch(`${BASE}/api/admin/settings/admin_saved_brands`, {
       method: "PUT",
       headers: authHeaders(),
       body: JSON.stringify({ value: payload }),
@@ -19140,7 +19238,7 @@ function ProductsPanel({
     let active = true;
     (async () => {
       try {
-        const res = await fetch(`${BASE}/api/admin/settings`, { headers: authHeaders() });
+        const res = await adminFetch(`${BASE}/api/admin/settings`, { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json() as Record<string, string>;
         const raw = String(data?.admin_saved_brands || "").trim();
@@ -19168,7 +19266,7 @@ function ProductsPanel({
     setCostHistory([]);
     setCostHistoryLoading(true);
     try {
-      const res = await fetch(`${BASE}/api/admin/products/${productId}/cost-history`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/products/${productId}/cost-history`, { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json() as { history: Array<{ id: number; costPrice: number; changedAt: string }> };
         setCostHistory(data.history);
@@ -19231,12 +19329,12 @@ function ProductsPanel({
       setProductBackupExporting(true);
       const selectedIds = selectedBackupProductIds.filter(Boolean);
       const res = selectedIds.length > 0
-        ? await fetch(`${BASE}/api/admin/products/export-backup`, {
+        ? await adminFetch(`${BASE}/api/admin/products/export-backup`, {
             method: "POST",
             headers: authHeaders(),
             body: JSON.stringify({ ids: selectedIds }),
           })
-        : await fetch(`${BASE}/api/admin/products/export-backup`, { headers: authHeaders() });
+        : await adminFetch(`${BASE}/api/admin/products/export-backup`, { headers: authHeaders() });
       const data = await res.json().catch(() => ({})) as { message?: string; exportedAt?: string; productCount?: number } & Record<string, unknown>;
 
       if (!res.ok) {
@@ -19311,7 +19409,7 @@ function ProductsPanel({
 
         try {
           setProductImageUploading(true);
-          const res = await fetch(`${BASE}/api/admin/products/upload-image`, {
+          const res = await adminFetch(`${BASE}/api/admin/products/upload-image`, {
             method: "POST",
             headers: authHeaders(),
             body: JSON.stringify({ imageData: compressedImage, productId: productForm.id ?? null }),
@@ -19367,7 +19465,7 @@ function ProductsPanel({
         const compressedImage = ctx ? canvas.toDataURL("image/jpeg", 0.82) : src;
         try {
           setVariantImageUploadingKey(uploadKey);
-          const res = await fetch(`${BASE}/api/admin/products/upload-image`, {
+          const res = await adminFetch(`${BASE}/api/admin/products/upload-image`, {
             method: "POST",
             headers: authHeaders(),
             body: JSON.stringify({ imageData: compressedImage, productId: (productFormRef.current as { id?: string }).id ?? null }),
@@ -19434,7 +19532,7 @@ function ProductsPanel({
       );
       if (!confirmed) return;
 
-      const res = await fetch(`${BASE}/api/admin/products/restore-backup`, {
+      const res = await adminFetch(`${BASE}/api/admin/products/restore-backup`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ backup: parsed }),
@@ -19516,7 +19614,7 @@ function ProductsPanel({
 
     try {
       for (const product of affectedProducts) {
-        const res = await fetch(`${BASE}/api/admin/products/${product.id}`, {
+        const res = await adminFetch(`${BASE}/api/admin/products/${product.id}`, {
           method: "PATCH",
           headers: authHeaders(),
           body: JSON.stringify({ category: "Sem categoria" }),
@@ -19567,7 +19665,7 @@ function ProductsPanel({
 
     try {
       for (const product of affectedProducts) {
-        const res = await fetch(`${BASE}/api/admin/products/${product.id}`, {
+        const res = await adminFetch(`${BASE}/api/admin/products/${product.id}`, {
           method: "PATCH",
           headers: authHeaders(),
           body: JSON.stringify({ brand: null }),
@@ -20958,7 +21056,7 @@ function ReportanaSettingsCard() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/reportana/config`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/reportana/config`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json() as {
         enabled?: boolean;
@@ -20980,7 +21078,7 @@ function ReportanaSettingsCard() {
   const save = async () => {
     setBusy("save");
     try {
-      const res = await fetch(`${BASE}/api/admin/reportana/config`, {
+      const res = await adminFetch(`${BASE}/api/admin/reportana/config`, {
         method: "PUT",
         headers: authHeaders(),
         body: JSON.stringify({
@@ -21008,7 +21106,7 @@ function ReportanaSettingsCard() {
   const run = async (path: string, body: Record<string, unknown> | undefined, label: string) => {
     setBusy(path);
     try {
-      const res = await fetch(`${BASE}/api/admin/reportana/${path}`, {
+      const res = await adminFetch(`${BASE}/api/admin/reportana/${path}`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify(body || {}),
@@ -21211,7 +21309,7 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
     siteProtectionRequest.current = requestId;
     setSiteProtection(null);
     try {
-      const res = await fetch(`${BASE}/api/is-protected`, { cache: "no-store" });
+      const res = await adminFetch(`${BASE}/api/is-protected`, { cache: "no-store" });
       if (requestId !== siteProtectionRequest.current) return;
       if (!res.ok) return;
       const data = await res.json() as { site?: boolean; configuredSite?: boolean; release?: unknown };
@@ -22997,7 +23095,7 @@ function FretePanel({
 
   const fetchMotoboyProposals = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/admin/motoboy-proposals?status=pending`, { headers: authHeaders() });
+      const res = await adminFetch(`${BASE}/api/admin/motoboy-proposals?status=pending`, { headers: authHeaders() });
       if (!res.ok) return;
       const data = await res.json() as { proposals: typeof motoboyProposals };
       setMotoboyProposals(data.proposals || []);
@@ -23042,7 +23140,7 @@ function FretePanel({
   const reviewProposal = async (id: string, action: "approve" | "reject") => {
     setProposalBusy(id);
     try {
-      const res = await fetch(`${BASE}/api/admin/motoboy-proposals/${id}/${action}`, {
+      const res = await adminFetch(`${BASE}/api/admin/motoboy-proposals/${id}/${action}`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),

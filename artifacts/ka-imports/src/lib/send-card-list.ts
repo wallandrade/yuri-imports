@@ -1,5 +1,6 @@
 /** Fila do card Pedidos para Enviar. Não altera a cópia 48h. */
 
+import { openOrderEditBalance } from "./order-edit-proofs";
 import { superfreteLeavesSendCard } from "./superfrete-status";
 
 export type SendCardPackageItem = {
@@ -37,6 +38,12 @@ export type SendCardOrder = {
   parentOrderId?: string | null;
   reshipment?: { id?: string | null; status?: string | null } | null;
   envioecomPackages?: SendCardPackage[] | null;
+  total?: number | null;
+  paidAmount?: number | null;
+  storeCreditFromEdit?: number | null;
+  storeCreditWithheldFromEdit?: number | null;
+  storeCreditUsed?: number | null;
+  editDifferenceOpen: boolean | number | null;
 };
 
 export type SendCardCatalogProduct = {
@@ -174,6 +181,7 @@ function isCancelledStatus(status: string | null | undefined): boolean {
 }
 
 export function isOnSendCard(order: SendCardOrder): boolean {
+  if (openOrderEditBalance(order) > 0) return false;
   if (isSendCardOpenReshipment(order)) return true;
   if (isCancelledStatus(order.status)) return false;
   const status = String(order.status || "").trim().toLowerCase();
@@ -196,6 +204,7 @@ export function isOnMotoboySendCard(order: SendCardOrder & {
   shippingType?: string | null;
   motoboySlotDate?: string | null;
 }): boolean {
+  if (openOrderEditBalance(order) > 0) return false;
   if (!isCheckoutMotoboyOrder(order)) return false;
   if (isOnSendCard(order)) return true;
   if (isCancelledStatus(order.status)) return false;

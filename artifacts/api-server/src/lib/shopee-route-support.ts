@@ -27,7 +27,7 @@ export type ShopeeRouteInboundStore = {
   reload(id: string): Promise<ShopeeRouteInboundOrder | null>;
   assignShopeeOrderId(id: string, shopeeOrderId: string): Promise<void>;
   markReview(id: string, motivo: string): Promise<{ changed: boolean }>;
-  markEnviado(id: string): Promise<{ already: boolean }>;
+  markEnviado(id: string): Promise<{ already: boolean; blocked?: boolean }>;
   addEvent(event: {
     orderId: string;
     action: string;
@@ -135,6 +135,15 @@ export async function executeShopeeRouteInbound(
   if (!current || !phonesMatch(current.clientPhone, telefone)) {
     return { ok: false, motivo: "nenhum_pedido" };
   }
+  const marked = await store.markEnviado(current.id);
+  if (marked.blocked) {
+    return {
+      ok: true,
+      ja_processado: false,
+      order: current,
+      mensagem_para_cliente: "Seu pedido está retido até a diferença ser paga. Quando o pagamento for confirmado, envie o ID da Shopee de novo.",
+    };
+  }
   const alreadySame = String(current.shopeeOrderId || "") === decision.shopeeOrderId;
   if (!alreadySame || current.shopeeRouteReviewReason) {
     await store.assignShopeeOrderId(current.id, decision.shopeeOrderId);
@@ -146,7 +155,6 @@ export async function executeShopeeRouteInbound(
       payload: { shopeeOrderId: decision.shopeeOrderId, summary: `ID ${decision.shopeeOrderId}` },
     });
   }
-  const marked = await store.markEnviado(current.id);
   if (!marked.already) {
     await store.addEvent({
       orderId: current.id,

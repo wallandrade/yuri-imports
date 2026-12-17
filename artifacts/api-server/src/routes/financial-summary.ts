@@ -11,6 +11,7 @@ import {
   qtyByProductId,
   summarizeReshipmentExtra,
 } from "../lib/reshipment-profit";
+import { recognizedOrderReceipt } from "../lib/order-edit-surplus-policy";
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
 
 const router: IRouter = Router();
@@ -91,8 +92,15 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
     const conditions = [...sellerConditions];
     if (dateFrom) conditions.push(gte(ordersTable.createdAt, toUTC(dateFrom, "00", "00", "00")));
     if (dateTo) conditions.push(lte(ordersTable.createdAt, toUTC(dateTo, "23", "59", "59")));
-    // Considera apenas pedidos pagos
-    conditions.push(inArray(ordersTable.status, ["paid", "completed"]));
+    // Pago, concluído, ou diferença de edição de um pedido que já estava pago.
+    const receivedStatus = or(
+      inArray(ordersTable.status, ["paid", "completed"]),
+      and(
+        eq(ordersTable.status, "awaiting_payment"),
+        eq(ordersTable.editDifferenceOpen, true),
+      ),
+    );
+    conditions.push(receivedStatus!);
 
     // Seguro pago no período selecionado — só insurance_amount, sem reenvio filho.
     const insuranceConditions = [
@@ -155,7 +163,13 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
 
     if (dateFrom && periodCustomerKeys.size > 0) {
       const historyConditions = [
-        inArray(ordersTable.status, ["paid", "completed"]),
+        or(
+          inArray(ordersTable.status, ["paid", "completed"]),
+          and(
+            eq(ordersTable.status, "awaiting_payment"),
+            eq(ordersTable.editDifferenceOpen, true),
+          ),
+        )!,
         lt(ordersTable.createdAt, toUTC(dateFrom, "00", "00", "00")),
       ];
 
@@ -203,7 +217,7 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
     for (const order of orders) {
       const amount = isReshipmentChildOrder(order)
         ? summarizeReshipmentExtra(parseReshipmentProducts(order.products), parentQtyFor(order)).revenue
-        : parseFloat(order.total || "0");
+        : recognizedOrderReceipt(order);
       const fee = gatewayFeeForAmount(amount, fees);
       if (fee <= 0) continue;
       // Se for WhatsApp, acumula a economia; senao, acumula a taxa real
@@ -297,7 +311,7 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
     for (const order of orders) {
       const amount = isReshipmentChildOrder(order)
         ? summarizeReshipmentExtra(parseReshipmentProducts(order.products), parentQtyFor(order)).revenue
-        : parseFloat(order.total || "0");
+        : recognizedOrderReceipt(order);
       let rate = 0;
 
       // Prioriza snapshot histórico (não altera pedidos que já têm taxa travada)
@@ -367,7 +381,11 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
       .map(([channelName, channelTotal]) => ({ channel: channelName, total: channelTotal }))
       .sort((a, b) => b.total - a.total);
 
-    const totalPaid = orders.reduce((sum, o) => sum + parseFloat(o.total || "0"), 0);
+    const totalPaid = orders.reduce((sum, o) => sum + (
+      isReshipmentChildOrder(o)
+        ? summarizeReshipmentExtra(parseReshipmentProducts(o.products), parentQtyFor(o)).revenue
+        : recognizedOrderReceipt(o)
+    ), 0);
     const realNetRevenue = totalPaid - totalCost - totalCommission - totalGatewayFees - totalWithdrawFees - totalMarketingExpenses;
     const topProducts = aggregateTopSoldProducts(
       orders.flatMap((order) => {

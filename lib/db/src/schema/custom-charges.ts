@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, text, mediumtext, decimal, int, timestamp } from "drizzle-orm/mysql-core";
+import { mysqlTable, varchar, text, mediumtext, decimal, int, boolean, timestamp } from "drizzle-orm/mysql-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -25,6 +25,8 @@ export const customChargesTable = mysqlTable("custom_charges", {
   proofUrl: mediumtext("proof_url"),
   proofUrls: mediumtext("proof_urls"),
   observation: text("observation"),
+  /** 1 depois que o valor desta cobrança já entrou no paidAmount do pedido. Não soma de novo. */
+  orderBalanceApplied: boolean("order_balance_applied").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

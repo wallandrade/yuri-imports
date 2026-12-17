@@ -35,6 +35,8 @@ import { markSubscriptionFromWebhook } from "../lib/customer-subscription";
 import { confirmRaffleReservationPayment } from "../lib/raffle-payment";
 import { isOutboundRealEvent } from "../lib/outbound-webhook-url";
 import { requirePrimaryAdmin } from "./admin-auth";
+import { paidAmountForConfirmedPix } from "../lib/order-edit-surplus-policy";
+import { applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
 
 const router: IRouter = Router();
 
@@ -78,14 +80,14 @@ function readWebhookSecret(req: Request): string {
   return typeof querySecret === "string" ? querySecret.trim() : "";
 }
 
-function hasValidWebhookSecret(req: Request): boolean {
+export function hasValidWebhookSecret(req: Request): boolean {
   if (!WEBHOOK_SHARED_SECRET) {
     return !SECURITY_REQUIRE_WEBHOOK_SHARED_SECRET;
   }
   return safeTokenEquals(WEBHOOK_SHARED_SECRET, readWebhookSecret(req));
 }
 
-function hasValidDirectToken(token: string | undefined): boolean {
+export function hasValidDirectToken(token: string | undefined): boolean {
   return safeTokenEquals(WEBHOOK_DIRECT_TOKEN, String(token || "").trim());
 }
 
@@ -119,7 +121,8 @@ async function handleCallback(body: GatewayCallback) {
       if (row.status !== "paid" && row.status !== "completed") {
         const newStatus = confirmed ? "paid" : cancelled ? "cancelled" : row.status;
         if (newStatus !== row.status) {
-          const setPaidAmount = confirmed && !row.paidAmount && row.total ? { paidAmount: row.total } : {};
+          const pixCash = confirmed ? paidAmountForConfirmedPix({ gatewayAmount: body.amount, orderTotal: row.total, existingPaidAmount: row.paidAmount }) : null;
+          const setPaidAmount = pixCash ? { paidAmount: pixCash } : {};
           const updated = await db
             .update(ordersTable)
             .set({ status: newStatus, ...setPaidAmount, updatedAt: new Date() })
@@ -190,78 +193,47 @@ async function handleCallback(body: GatewayCallback) {
 
     if (rows.length > 0) {
       const row = rows[0]!;
-      if (row.status !== "paid") {
-        const newStatus = confirmed ? "paid" : cancelled ? "cancelled" : row.status;
-        if (newStatus !== row.status) {
-          const updated = await db
-            .update(customChargesTable)
-            .set({ status: newStatus, updatedAt: new Date() })
-            .where(and(eq(customChargesTable.id, row.id), notInArray(customChargesTable.status, ["paid"])));
-          if (!paymentEffectsAllowed(affectedRowsOf(updated))) {
-            chargeUpdated = true;
-          } else {
+      if (confirmed) {
+        const applied = await applyConfirmedDifferenceCharge({
+          chargeId: row.id,
+          gatewayAmount: body.amount,
+          incomingTransactionId: transactionId,
+        });
+        if (applied.chargeBecamePaid) {
+          broadcastNotification({ type: "charge_paid", data: { id: row.id, transactionId, status: "paid" } });
+        }
+        if (applied.applied && applied.orderId && applied.status) {
           broadcastNotification({
-            type: confirmed ? "charge_paid" : "charge_status_updated",
-            data: { id: row.id, transactionId, status: newStatus },
+            type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
+            data: { id: applied.orderId, status: applied.status },
           });
-
-          console.log(`[WEBHOOK] Charge ${row.id} updated to ${newStatus}`);
-
-          if (confirmed && row.orderId) {
-            const parentOrder = await db
-              .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount, clientName: ordersTable.clientName })
-              .from(ordersTable)
-              .where(eq(ordersTable.id, row.orderId))
-              .limit(1);
-
-            if (parentOrder[0]) {
-              const orderTotal = Number(parentOrder[0].total ?? 0);
-              const alreadyPaid = Number(parentOrder[0].paidAmount ?? 0);
-              const diffPaid = Number(row.amount ?? 0);
-              const totalPaid = alreadyPaid + diffPaid;
-
-              // If cumulative payments cover the order total, mark as paid
-              let newOrderStatus = totalPaid >= orderTotal - 0.01
-                ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-                : "awaiting_payment";
-              if ((parentOrder[0].status === "paid" || parentOrder[0].status === "completed") && newOrderStatus === "awaiting_payment") {
-                newOrderStatus = parentOrder[0].status;
-              }
-              await db
-                .update(ordersTable)
-                .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-                .where(eq(ordersTable.id, row.orderId));
-
-              broadcastNotification({
-                type: newOrderStatus === "paid" || newOrderStatus === "completed" ? "order_paid" : "order_status_updated",
-                data: { id: row.orderId, status: newOrderStatus },
-              });
-              if (newOrderStatus === "paid" || newOrderStatus === "completed") {
-                void sendOutboundWebhook("order_paid", {
-                  id: row.orderId,
-                  status: newOrderStatus,
-                  clientName: parentOrder[0].clientName,
-                  total: parentOrder[0].total,
-                  source: "difference_charge",
-                });
-                await queueOrderPaidWhatsapp(
-                  row.orderId,
-                  parentOrder[0].status !== "paid" && parentOrder[0].status !== "completed",
-                );
-                recordPixPaid(row.orderId, "Cobrança de diferença");
-              }
-              queueReportanaOrderSync(row.orderId);
-
-              if (newOrderStatus === "paid" || newOrderStatus === "completed") {
-                await ensureOrderCommission(row.orderId);
-                const parentWasPaid = parentOrder[0].status === "paid" || parentOrder[0].status === "completed";
-                if (!parentWasPaid) await consumePromoStockForPaidOrder(row.orderId);
-              }
-
-              console.log(`[WEBHOOK] Order ${row.orderId} auto-updated to ${newOrderStatus} after diff charge paid (paid=${totalPaid}, total=${orderTotal})`);
+          if (applied.status === "paid" || applied.status === "completed") {
+            void sendOutboundWebhook("order_paid", {
+              id: applied.orderId,
+              status: applied.status,
+              clientName: applied.clientName,
+              total: applied.orderTotal,
+              source: "difference_charge",
+            });
+            await queueOrderPaidWhatsapp(
+              applied.orderId,
+              applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed",
+            );
+            recordPixPaid(applied.orderId, "Cobrança de diferença");
+            await ensureOrderCommission(applied.orderId);
+            if (applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed") {
+              await consumePromoStockForPaidOrder(applied.orderId);
             }
           }
-          }
+          queueReportanaOrderSync(applied.orderId);
+        }
+      } else if (row.status !== "paid" && cancelled) {
+        const cancelledCharge = await db.update(customChargesTable).set({ status: "cancelled", updatedAt: new Date() }).where(and(
+          eq(customChargesTable.id, row.id),
+          notInArray(customChargesTable.status, ["paid"]),
+        ));
+        if (affectedRowsOf(cancelledCharge) > 0) {
+          broadcastNotification({ type: "charge_status_updated", data: { id: row.id, transactionId, status: "cancelled" } });
         }
       }
       chargeUpdated = true;
@@ -473,7 +445,12 @@ router.post("/webhook", async (req, res) => {
         const newStatus = isConfirmed ? "paid" : isCanceled ? "cancelled" : row.status;
         if (newStatus !== row.status) {
           const setFields: Record<string, unknown> = { status: newStatus, updatedAt: new Date() };
-          if (isConfirmed && !row.paidAmount && row.total) setFields.paidAmount = row.total;
+          const pixCash = isConfirmed ? paidAmountForConfirmedPix({
+            gatewayAmount: typeof body.amount === "number" ? body.amount : null,
+            orderTotal: row.total,
+            existingPaidAmount: row.paidAmount,
+          }) : null;
+          if (pixCash) setFields.paidAmount = pixCash;
           const updated = await db.update(ordersTable).set(setFields).where(and(
             eq(ordersTable.id, rawOrderId),
             notInArray(ordersTable.status, ["paid", "completed"]),
@@ -549,7 +526,12 @@ router.post("/webhook/pix/order/:token/:orderId", async (req, res) => {
         .limit(1);
       const row = rows[0];
       if (row && row.status !== "paid" && row.status !== "completed") {
-        const paidNow = !row.paidAmount && row.total ? { paidAmount: row.total } : {};
+        const pixCash = paidAmountForConfirmedPix({
+          gatewayAmount: typeof raw.amount === "number" ? raw.amount : null,
+          orderTotal: row.total,
+          existingPaidAmount: row.paidAmount,
+        });
+        const paidNow = pixCash ? { paidAmount: pixCash } : {};
         const updated = await db
           .update(ordersTable)
           .set({ status: "paid", ...(incomingTx ? { transactionId: incomingTx } : {}), ...paidNow, updatedAt: new Date() })
@@ -612,71 +594,44 @@ router.post("/webhook/pix/charge/:token/:chargeId", async (req, res) => {
         .limit(1);
       const row = rows[0];
 
-      if (row && row.status !== "paid") {
-        const updated = await db
-          .update(customChargesTable)
-          .set({ status: "paid", ...(incomingTx ? { transactionId: incomingTx } : {}), updatedAt: new Date() })
-          .where(and(eq(customChargesTable.id, chargeId), notInArray(customChargesTable.status, ["paid"])));
-        if (!paymentEffectsAllowed(affectedRowsOf(updated))) {
-          res.json({ ok: true, duplicate: true });
+      if (row && isPaymentConfirmed(String(raw.status || ""))) {
+        const gatewayAmount = Number(raw.amount ?? raw.value ?? 0);
+        const applied = await applyConfirmedDifferenceCharge({
+          chargeId,
+          gatewayAmount,
+          incomingTransactionId: incomingTx,
+        });
+        if (applied.chargeBecamePaid) {
+          broadcastNotification({ type: "charge_paid", data: { id: chargeId, status: "paid" } });
+        }
+        if (applied.duplicate || !applied.applied) {
+          res.json({ ok: true, duplicate: applied.duplicate });
           return;
         }
-
-        broadcastNotification({ type: "charge_paid", data: { id: chargeId, status: "paid" } });
-        console.log(`[WEBHOOK] Charge ${chargeId} paid via direct URL`);
-
-        // Propagate to parent order if this is a diff charge
-        if (rows[0]!.orderId) {
-          const parentOrder = await db
-            .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total, paidAmount: ordersTable.paidAmount, clientName: ordersTable.clientName })
-            .from(ordersTable)
-            .where(eq(ordersTable.id, rows[0]!.orderId))
-            .limit(1);
-
-          if (parentOrder[0]) {
-            const orderTotal   = Number(parentOrder[0].total ?? 0);
-            const alreadyPaid  = Number(parentOrder[0].paidAmount ?? 0);
-            const diffPaid     = Number(rows[0]!.amount ?? 0);
-            const totalPaid    = alreadyPaid + diffPaid;
-            let newOrderStatus = totalPaid >= orderTotal - 0.01
-              ? (parentOrder[0].status === "completed" ? "completed" : "paid")
-              : "awaiting_payment";
-            if ((parentOrder[0].status === "paid" || parentOrder[0].status === "completed") && newOrderStatus === "awaiting_payment") {
-              newOrderStatus = parentOrder[0].status;
-            }
-
-            await db
-              .update(ordersTable)
-              .set({ status: newOrderStatus, paidAmount: String(totalPaid), updatedAt: new Date() })
-              .where(eq(ordersTable.id, rows[0]!.orderId));
-
-            broadcastNotification({
-              type: newOrderStatus === "paid" || newOrderStatus === "completed" ? "order_paid" : "order_status_updated",
-              data: { id: rows[0]!.orderId, status: newOrderStatus },
+        if (applied.orderId && applied.status) {
+          broadcastNotification({
+            type: applied.status === "paid" || applied.status === "completed" ? "order_paid" : "order_status_updated",
+            data: { id: applied.orderId, status: applied.status },
+          });
+          if (applied.status === "paid" || applied.status === "completed") {
+            void sendOutboundWebhook("order_paid", {
+              id: applied.orderId,
+              status: applied.status,
+              clientName: applied.clientName,
+              total: applied.orderTotal,
+              source: "direct_charge_webhook",
             });
-            if (newOrderStatus === "paid" || newOrderStatus === "completed") {
-              void sendOutboundWebhook("order_paid", {
-                id: rows[0]!.orderId,
-                status: newOrderStatus,
-                clientName: parentOrder[0].clientName,
-                total: parentOrder[0].total,
-                source: "direct_charge_webhook",
-              });
-              await queueOrderPaidWhatsapp(
-                rows[0]!.orderId,
-                parentOrder[0].status !== "paid" && parentOrder[0].status !== "completed",
-              );
-              recordPixPaid(rows[0]!.orderId, "Cobrança de diferença");
-            }
-            queueReportanaOrderSync(rows[0]!.orderId);
-            console.log(`[WEBHOOK] Order ${rows[0]!.orderId} auto-updated to ${newOrderStatus} after diff charge (direct URL)`);
-
-            if (newOrderStatus === "paid" || newOrderStatus === "completed") {
-              await ensureOrderCommission(rows[0]!.orderId);
-              const parentWasPaid = parentOrder[0].status === "paid" || parentOrder[0].status === "completed";
-              if (!parentWasPaid) await consumePromoStockForPaidOrder(rows[0]!.orderId);
+            await queueOrderPaidWhatsapp(
+              applied.orderId,
+              applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed",
+            );
+            recordPixPaid(applied.orderId, "Cobrança de diferença");
+            await ensureOrderCommission(applied.orderId);
+            if (applied.previousOrderStatus !== "paid" && applied.previousOrderStatus !== "completed") {
+              await consumePromoStockForPaidOrder(applied.orderId);
             }
           }
+          queueReportanaOrderSync(applied.orderId);
         }
       }
     }
