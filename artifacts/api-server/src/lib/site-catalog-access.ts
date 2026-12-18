@@ -80,6 +80,9 @@ export function isFullCatalogRequest(
   if (verb === "GET" && (clean === "/api/order-bumps" || clean === "/order-bumps")) {
     return parseCatalogIds(query.productId).length === 0 && parseCatalogIds(query.productIds).length === 0;
   }
+  if (verb === "GET" && (clean === "/api/catalogo" || clean === "/catalogo" || clean === "/api/catalogo/pdf" || clean === "/catalogo/pdf")) {
+    return true;
+  }
   if (verb === "GET" && (clean === "/api/social-proof/feed" || clean === "/social-proof/feed")) return true;
   if (verb === "POST" && (clean === "/api/flash-offers/draw" || clean === "/flash-offers/draw")) return true;
   return false;

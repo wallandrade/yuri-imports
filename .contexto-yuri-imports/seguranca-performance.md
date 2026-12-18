@@ -1,6 +1,6 @@
 # Segurança e performance — Yuri Import
 
-> **Última atualização:** 2026-12-14
+> **Última atualização:** 2026-12-18
 
 Controles de segurança/performance **no código** (`artifacts/api-server/src/app.ts` e afins).
 
@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-18 | PDF do catálogo não puxa foto interna nem gera dois ao mesmo tempo | `GET /api/catalogo` e `GET /api/catalogo/pdf` exigem a vitrine aberta (401 `SITE_LOCKED`). Foto só de URL http(s) pública; localhost, rede privada e metadata ficam de fora. Cada foto tem teto de tamanho e de tempo. Uma montagem por vez; a segunda escolha diferente responde 429. O arquivo fica em cache privado por 10 minutos | PIX, senha de baixa e o `GET /api/products` iguais. Sem escrita no banco |
 | 2026-12-14 | Sobra da edição não segue e-mail ou CPF do corpo | O destino é o cliente gravado, congelado quando a sobra nasce. Vendedor limitado não grava e-mail, CPF nem desconto por essa rota. Nenhum caminho automático credita a sobra | PIX antigo, compra de esgotado, expiração de reserva e a senha de baixa iguais. Sem n8n |
 | 2026-12-06 | Bump rejeitado avisa a linha do carrinho | Sem oferta ativa, o `PRICE_CHANGED` leva `lineKey` e `bumpLine`. O retry manda o catálogo | Webhook de PIX, senha de baixa e a reserva da página iguais |
 | 2026-12-06 | Preço PIX do bump não vem do cartão | O carrinho recalcula a linha com a oferta, a tabela e o pacote guardados. Sem a tabela, a quantidade do bump não muda. O sync do cartão não substitui a oferta | Webhook de PIX, senha de baixa, cupom e compra de esgotado iguais |

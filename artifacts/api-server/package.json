@@ -17,25 +17,28 @@
     "test:motoboy-slots": "node --test --import tsx ./src/lib/motoboy-slot-time.test.ts ./src/lib/motoboy-slot-window.test.ts",
     "test:security": "node --test --import tsx ./src/lib/insurance-cashback-manual.test.ts ./src/lib/admin-password.test.ts ./src/lib/admin-session-token.test.ts ./src/lib/checkout-token-secret.test.ts ./src/lib/checkout-write-guard.test.ts ./src/lib/inventory-exit-access.test.ts ./src/lib/order-bump-price.test.ts ./src/lib/password-reset.test.ts ./src/lib/freight-data-error.test.ts",
     "test:site-release": "node --test --import tsx ./src/lib/site-release.test.ts ./src/lib/site-access-cookie.test.ts ./src/lib/site-password-secret.test.ts ./src/lib/site-password-attempts.test.ts ./src/lib/site-catalog-access.test.ts ./src/lib/client-ip.test.ts ./src/lib/server-to-server-paths.test.ts",
+    "test:catalogo": "node --test --import tsx ./src/lib/store-catalog.test.ts ./src/lib/store-catalog-pdf.test.ts",
     "test:shopee-route": "node --test --import tsx ./src/lib/shopee-route-core.test.ts ./src/lib/shopee-route-support.test.ts ./src/lib/shopee-route-send.test.ts",
     "test:whatsapp-muse": "node --test --import tsx ./src/lib/whatsapp-muse-read.test.ts",
     "test:insurance": "node --test --import tsx ./src/lib/insurance-claims.test.ts ./src/lib/insurance-claim-customer-gate.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.916.0",
-    "@workspace/db": "workspace:*",
     "@workspace/api-zod": "workspace:*",
-    "drizzle-orm": "catalog:",
-    "drizzle-kit": "^0.31.9",
-    "express": "^5",
+    "@workspace/db": "workspace:*",
     "cookie-parser": "^1.4.7",
-    "cors": "^2"
+    "cors": "^2",
+    "drizzle-kit": "^0.31.9",
+    "drizzle-orm": "catalog:",
+    "express": "^5",
+    "pdfkit": "^0.21.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "@types/node": "catalog:",
-    "@types/express": "^5.0.6",
-    "@types/cors": "^2.8.19",
     "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "catalog:",
     "esbuild": "^0.27.3",
     "tsx": "catalog:"
   }

@@ -15,6 +15,8 @@ test("a vitrine fechada esconde a lista e o checkout com ids continua", () => {
   assert.equal(isFullCatalogRequest("GET", "/api/products", { ids: "abc,def" }), false);
   assert.equal(isFullCatalogRequest("GET", "/api/order-bumps", {}), true);
   assert.equal(isFullCatalogRequest("GET", "/api/order-bumps", { productIds: "abc" }), false);
+  assert.equal(isFullCatalogRequest("GET", "/api/catalogo", {}), true);
+  assert.equal(isFullCatalogRequest("GET", "/api/catalogo/pdf", {}), true);
   assert.equal(isFullCatalogRequest("GET", "/api/social-proof/feed", {}), true);
   assert.equal(isFullCatalogRequest("POST", "/api/flash-offers/draw", {}), true);
   assert.deepEqual(parseCatalogIds(" a, b, a "), ["a", "b"]);

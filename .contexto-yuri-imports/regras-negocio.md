@@ -1,6 +1,6 @@
 # Regras de negócio — Yuri Import
 
-> **Última atualização:** 2026-12-14
+> **Última atualização:** 2026-12-18
 
 Descreve o que **já existe no código** do e-commerce Yuri Import (grafia no app/domínio frequentemente **Yury**). Não especula features futuras.
 
@@ -19,6 +19,18 @@ No painel, só o admin principal vê o card **Pré-confirmados** (violeta), na m
 **Liberar site automaticamente** usa `site_release_enabled` (`1`/`0`; ausente = desligado), `site_release_at` (`YYYY-MM-DDTHH:mm` em America/Sao_Paulo) e `site_release_message` (até 80 caracteres; vazio vira “Promoção começa em”). Sem essas chaves, o site continua só com a senha salva. Desligado, a data gravada não entra na conta. Ligado e com data válida no futuro, a resposta traz `release` (`message`, `releaseAt`, `serverNow`) e a tela mostra o cronômetro. No instante (relógio do servidor, inclusive o exato), `site` fica `false` e a senha continua no banco. Data inválida com o interruptor ligado mantém a senha e não mostra contagem. Sem senha, o agendamento não tranca a loja. A senha de `/pagamento` (`payment_password`) não muda. `/admin`, `/kyc`, `/motoboy`, checkout, PIX (`/pix`), `/success`, `/pagamento`, `/payment-link`, `/redefinir-senha` e `/corrigir-entrega` continuam fora da senha do site.
 
 As três chaves ficam fora de `PUBLIC_KEYS`. O botão **Salvar liberação** grava em sequência e só então relê `GET /api/admin/settings`. Se essa leitura falha, o mapa público não substitui a tela. Desligar começa pelo interruptor. Ligar grava a data e a mensagem antes do interruptor. “Proteção ativa” só se `GET /api/is-protected` devolver `site: true`. Com senha salva e `site: false`, o texto é “Senha salva, mas a loja está liberada (liberação automática na data marcada)”. “Liberação automática ligada” só aparece quando a resposta traz `release`. Ao zerar, a tela pergunta de novo ao `GET` e abre sem recarregar. Prova social, promoção relâmpago e o chat de compostos não montam em cima de “Acesso Restrito”, nem enquanto essa consulta ainda não voltou. O `POST /api/flash-offers/draw` só começa com a vitrine aberta.
+
+## Catálogo em PDF
+
+A página pública é `/catalogo`. O link fica no rodapé, no menu do celular e, no tema farmácia, na faixa de categorias. `catalogo` não é slug de vendedor.
+
+`GET /api/catalogo` devolve os cartões (nome, contagem, uma foto http). `GET /api/catalogo/pdf?preco=normal|faixas&categorias=` gera o arquivo. Sem categorias, ou com `completo`, entra tudo o que a regra deixa. A loja trancada responde 401, igual a `GET /api/products`.
+
+Entra produto ativo, inclusive esgotado. Não entra inativo. Não entra a categoria Ergogenicos (também Ergogênicos, anabolizantes, esteroides) nem produto de outra categoria cujo nome cai em `anabolicExclusion` ou no complemento da vitrine (Durateston, trembolona, oxandrolona, landerlan no nome, clembuterol, trestolona e as outras grafias de `catalogAnabolicReason`). A marca sozinha não exclui: suplemento LANDERFIT da marca Landerlan continua. Nada é apagado nem alterado no banco.
+
+O preço normal é o de 1 unidade da página do produto: faixa de 1 caixa se estiver ligada, senão promoção ainda válida, senão a tabela. Promoção vencida, sem saldo ou com estoque da página em zero não vale. "Preço e faixas" imprime a mesma unidade e, se o produto tem faixa, a linha 1cx, 2cx, 3cx e 4cx+. A escolha não remove produto.
+
+O PDF agrupa por categoria e marca, em A4. Cada linha leva foto (quando a URL pública responde), nome, marca, SKU, preço e um link para `https://www.compras-yu.com/produto/{id}`. Uma geração por vez. Repetir a mesma escolha em 10 minutos reusa o arquivo na memória.
 
 ## Invariante — cópia 48h × etiqueta EnvioEcom (não regressar)
 
@@ -63,6 +75,7 @@ Reenvio aberto vira `reenvio_enviado` na API quando a etiqueta existe e o rastre
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-18 | Catálogo em PDF na loja | Página pública `/catalogo`. Cartões com as categorias reais e a contagem. "Completo" junta tudo; dá para marcar uma ou mais. O PDF é A4, no servidor, com foto, nome, marca, SKU, preço e link `https://www.compras-yu.com/produto/{id}`. Agrupa por categoria e marca. Esgotado entra. A categoria Ergogenicos inteira fica de fora, e esteroide em outra categoria também (`catalogAnabolicReason`, reusando `anabolicExclusion`). A marca Landerlan sozinha não tira suplemento. Preço normal = 1 unidade (promoção ativa, ou a faixa de 1 caixa se ela existir). Preço e faixas acrescenta 1cx, 2cx, 3cx e 4cx+ só quando o produto tem faixa. A faixa não filtra produto | Nada é apagado no banco. PIX antigo, compra de esgotado, senha de baixa, filial e n8n iguais |
 | 2026-12-14 | Edição não deixa o vendedor limitado escolher o destino da sobra | E-mail, CPF e desconto do corpo não valem para o vendedor limitado. O admin principal pode corrigir e-mail e CPF, mas a sobra congela o cliente que já estava no pedido (`surplus_credit_*`) e só ele envia, com o nome de quem fez. O UPDATE da fila exige o valor lido na trava. Cadastro e login não creditam sobra | PIX antigo, compra de esgotado, reserva e a senha de baixa iguais |
 | 2026-12-14 | Subida de preço consome a sobra pendente | A edição que sobe o total abate `surplusPendingReturn` primeiro, na mesma transação, e só o resto vira diferença. Status e marcador usam essa conta. Resumo, DRE e histórico só incluem `awaiting_payment` com `edit_difference_open`. Checkout com carteira e PIX em aberto fica de fora | Sobra já enviada pelo admin principal não é reconsumida. A edição continua sem creditar a carteira |
 | 2026-12-14 | Abate usa a mesma cobertura do marcador | Com diferença aberta, status, quitação, marcador e efeitos de pago saem da cobertura depois do débito. Se a sobra ainda falta, fica aguardando, sem comissão, estoque ou WhatsApp. Sem marcador, o abate não muda | Envio continua travado enquanto o marcador está ligado |

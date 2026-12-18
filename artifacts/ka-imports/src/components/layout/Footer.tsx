@@ -1,3 +1,4 @@
+import { Link } from "wouter";
 import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getActiveSellerCode, getActiveWhatsApp, sellerHomePath, whatsAppSendUrl } from "@/lib/utils";
@@ -20,6 +21,9 @@ const RESERVED_FIRST_SEGMENTS = new Set([
   "rifas",
   "produto",
   "frete",
+  "catalogo",
+  "ofertas",
+  "categoria",
 ]);
 
 function getSellerSlugFromPathname(pathname: string): string | null {
@@ -75,6 +79,7 @@ export function Footer() {
             <h3 className="font-bold text-foreground mb-4">Links Úteis</h3>
             <ul className="space-y-2 text-sm text-muted-foreground">
               <li><a href={sellerHomePath(getActiveSellerCode())} className="hover:text-primary transition-colors">Produtos</a></li>
+              <li><Link href="/catalogo" className="hover:text-primary transition-colors">Catálogo em PDF</Link></li>
               <li>
                 <button
                   type="button"
