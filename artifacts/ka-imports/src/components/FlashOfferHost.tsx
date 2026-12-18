@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/utils";
 import { useCart } from "@/store/use-cart";
@@ -35,6 +35,10 @@ export function FlashOfferHost() {
   const [claiming, setClaiming] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const flashReservationIds = useRef<string[]>([]);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const primaryRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const allowed = flashOfferAllowedPath(location);
   const flashLine = items.find((item) => item.flashOffer && item.flashExpiresAt && item.flashReservationId);
@@ -92,12 +96,16 @@ export function FlashOfferHost() {
     setOfferIndex(0);
   }
 
+  function goToOffer(next: number) {
+    const count = offers.length;
+    const target = count < 2 ? 0 : ((next % count) + count) % count;
+    setOfferIndex(target);
+    const el = scrollerRef.current;
+    if (el) el.scrollTo({ left: target * el.clientWidth, behavior: "smooth" });
+  }
+
   function stepOffer(direction: -1 | 1) {
-    setOfferIndex((current) => {
-      const count = offers.length;
-      if (count < 2) return 0;
-      return (current + direction + count) % count;
-    });
+    goToOffer(offerIndex + direction);
   }
 
   async function acceptOffer() {
@@ -133,78 +141,218 @@ export function FlashOfferHost() {
   const showModal = Boolean(offer) && allowed;
   const remaining = flashLine?.flashExpiresAt ? formatRemaining(flashLine.flashExpiresAt, now) : "";
 
+  // Cores do tema: verde da loja (pharma) ou laranja (padrão). "strong" é o tom
+  // usado em fundo de botão e no preço grande; "ink" em texto pequeno.
+  const accent = pharma
+    ? { strong: "var(--pharma-green-strong)", ink: "var(--pharma-green-ink)", dot: "var(--pharma-green)", dotIdle: "#d4d4d4" }
+    : { strong: "#ea580c", ink: "#c2410c", dot: "#ff6a00", dotIdle: "#d4d4d4" };
+
+  useEffect(() => {
+    if (!showModal) return;
+    const root = document.documentElement;
+    const previousRoot = root.style.overflow;
+    const previousBody = document.body.style.overflow;
+    root.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+    returnFocusRef.current = document.activeElement as HTMLElement | null;
+    window.requestAnimationFrame(() => primaryRef.current?.focus({ preventScroll: true }));
+    return () => {
+      root.style.overflow = previousRoot;
+      document.body.style.overflow = previousBody;
+      returnFocusRef.current?.focus?.({ preventScroll: true });
+    };
+  }, [showModal]);
+
+  useEffect(() => {
+    if (!showModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (claiming) return;
+        event.preventDefault();
+        closeOffers();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>("button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])"),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showModal, claiming]);
+
+  // Quando a lista muda (oferta aceita ou removida), alinha o carrossel sem animação.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollTo({ left: offerIndex * el.clientWidth });
+  }, [offers.length]);
+
+  function syncIndexFromScroll() {
+    const el = scrollerRef.current;
+    if (!el || offers.length === 0) return;
+    const width = el.clientWidth || 1;
+    const next = Math.min(offers.length - 1, Math.max(0, Math.round(el.scrollLeft / width)));
+    setOfferIndex((current) => (current === next ? current : next));
+  }
+
   return (
     <>
       {showModal && offer ? (
-        <div className={`fixed inset-0 z-[80] flex justify-center ${pharma ? "items-center bg-black/45 p-4" : "items-center bg-black/45 p-4"}`}>
-          <div className={`w-full max-w-[340px] bg-white px-5 pt-4 text-center shadow-2xl ${pharma ? "max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[28px] pb-5 sm:pt-6" : "rounded-[28px] pb-5 pt-6"}`}>
-            <p className={`text-[13px] font-bold uppercase tracking-wide ${pharma ? "text-[var(--pharma-green-ink)]" : "text-[#ff6a00]"}`}>
-              {carousel ? `Promoção relâmpago · ${offerIndex + 1} de ${offers.length}` : "Promoção relâmpago"}
-            </p>
-            <h2 className={`mt-1 font-black leading-tight text-neutral-950 ${pharma ? "text-xl sm:text-[28px]" : "text-[28px]"}`}>Essa oferta é sua</h2>
-            <p className="mx-auto mt-2 max-w-[280px] text-[15px] leading-snug text-neutral-600">
-              Aparece uma vez. Se aceitar, tem 1 hora para pagar no PIX ou no WhatsApp.
-            </p>
-            <div className={`mt-4 overflow-hidden rounded-2xl p-3 text-left ${pharma ? "bg-[var(--pharma-green-soft)]" : "bg-[#fff4ea]"}`}>
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center overflow-hidden bg-black/55"
+          style={{
+            height: "100dvh",
+            maxHeight: "100svh",
+            paddingTop: "max(0.75rem, env(safe-area-inset-top))",
+            paddingRight: "max(0.75rem, env(safe-area-inset-right))",
+            paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+            paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !claiming) closeOffers();
+          }}
+        >
+          <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="flash-offer-title"
+            aria-describedby="flash-offer-desc"
+            className="flex max-h-full min-h-0 w-full max-w-[23.5rem] flex-col overflow-hidden rounded-[1.75rem] bg-white shadow-2xl sm:max-w-[28rem]"
+          >
+            <div className="shrink-0 px-2 pt-2">
+              <div className="grid grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-start">
+                <span aria-hidden="true" />
+                <div className="px-1 pt-2 text-center">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.08em] sm:text-xs" style={{ color: accent.ink }}>
+                    Promoção relâmpago{carousel ? ` · ${offerIndex + 1} de ${offers.length}` : ""}
+                  </p>
+                  <h2 id="flash-offer-title" className="mt-0.5 text-[1.375rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-[1.6rem]">
+                    Essa oferta é sua
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  disabled={claiming}
+                  onClick={closeOffers}
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-neutral-100 text-neutral-800 transition-colors hover:bg-neutral-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900 disabled:opacity-40"
+                >
+                  <X className="h-5 w-5" strokeWidth={2.25} />
+                </button>
+              </div>
+              <p id="flash-offer-desc" className="mx-auto mt-1 max-w-[18rem] px-2 pb-2 text-center text-[13px] leading-snug text-neutral-600 sm:max-w-[20rem] sm:text-sm">
+                Aparece uma vez. Se aceitar, tem 1 hora para pagar no PIX ou no WhatsApp.
+              </p>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 sm:px-5">
               <div className="relative">
-                {offer.image ? (
-                  <img src={offer.image} alt="" className={`mx-auto w-full rounded-xl bg-white object-contain ${pharma ? "h-28 sm:h-44" : "h-44"}`} />
-                ) : (
-                  <div className={`mx-auto w-full rounded-xl bg-white ${pharma ? "h-28 sm:h-44" : "h-44"}`} />
-                )}
+                <div
+                  ref={scrollerRef}
+                  onScroll={syncIndexFromScroll}
+                  className="flex min-w-0 snap-x snap-mandatory overflow-x-auto touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                >
+                  {offers.map((item, index) => (
+                    <div
+                      key={item.campaignId}
+                      className="w-full shrink-0 snap-center"
+                      aria-hidden={index === offerIndex ? undefined : true}
+                    >
+                      <div className="rounded-2xl border border-neutral-200 bg-neutral-50 px-2 pb-3 pt-2">
+                        <div className="flex h-60 max-h-[36dvh] items-center justify-center overflow-hidden rounded-xl bg-white sm:h-72">
+                          {item.image ? (
+                            <img src={item.image} alt="" className="h-full w-full object-contain" />
+                          ) : (
+                            <div className="h-full w-full rounded-xl bg-neutral-100" />
+                          )}
+                        </div>
+                        <p className="mt-2 line-clamp-2 px-1 text-center text-[15px] font-semibold leading-snug text-neutral-900 sm:text-base">{item.name}</p>
+                        <p className="mt-1 text-center text-[13px] leading-none text-neutral-500 line-through">{formatCurrency(item.chargedPrice)}</p>
+                        <p className="mt-1.5 text-center text-[1.85rem] font-extrabold leading-none sm:text-[2.1rem]" style={{ color: accent.strong }}>
+                          {formatCurrency(item.flashPrice)}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 {carousel ? (
                   <>
                     <button
                       type="button"
                       aria-label="Oferta anterior"
+                      disabled={claiming}
                       onClick={() => stepOffer(-1)}
-                      className={`absolute left-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border bg-white ${pharma ? "border-[var(--pharma-green)]/30 text-[var(--pharma-green-ink)]" : "border-[#ffd7b8] text-[#ff6a00]"}`}
+                      className="absolute left-1.5 top-[calc(0.5rem+min(7.5rem,18dvh))] z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white shadow-md ring-1 ring-black/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900 disabled:opacity-40 sm:top-[calc(0.5rem+min(9rem,18dvh))]"
+                      style={{ color: accent.strong }}
                     >
-                      <ChevronLeft className="h-5 w-5" />
+                      <ChevronLeft className="h-5 w-5" strokeWidth={2.5} />
                     </button>
                     <button
                       type="button"
                       aria-label="Próxima oferta"
+                      disabled={claiming}
                       onClick={() => stepOffer(1)}
-                      className={`absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border bg-white ${pharma ? "border-[var(--pharma-green)]/30 text-[var(--pharma-green-ink)]" : "border-[#ffd7b8] text-[#ff6a00]"}`}
+                      className="absolute right-1.5 top-[calc(0.5rem+min(7.5rem,18dvh))] z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white shadow-md ring-1 ring-black/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900 disabled:opacity-40 sm:top-[calc(0.5rem+min(9rem,18dvh))]"
+                      style={{ color: accent.strong }}
                     >
-                      <ChevronRight className="h-5 w-5" />
+                      <ChevronRight className="h-5 w-5" strokeWidth={2.5} />
                     </button>
                   </>
                 ) : null}
               </div>
-              <p className="mt-3 text-[15px] font-bold leading-tight text-neutral-950">{offer.name}</p>
-              <p className="mt-1 text-sm text-neutral-600 line-through">{formatCurrency(offer.chargedPrice)}</p>
-              <p className={`font-black leading-none ${pharma ? "text-2xl text-[var(--pharma-green)] sm:text-[26px]" : "text-[26px] text-[#ff6a00]"}`}>{formatCurrency(offer.flashPrice)}</p>
+              {carousel ? (
+                <div className="flex items-center justify-center pt-1">
+                  {offers.map((item, index) => (
+                    <button
+                      key={`${item.campaignId}-dot`}
+                      type="button"
+                      aria-label={`Oferta ${index + 1} de ${offers.length}`}
+                      aria-current={index === offerIndex ? "true" : undefined}
+                      onClick={() => goToOffer(index)}
+                      className="flex h-9 w-7 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-neutral-900"
+                    >
+                      <span
+                        className={`h-2 rounded-full transition-all ${index === offerIndex ? "w-5" : "w-2"}`}
+                        style={{ backgroundColor: index === offerIndex ? accent.dot : accent.dotIdle }}
+                      />
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
-            {carousel ? (
-              <div className="mt-3 flex items-center justify-center gap-1.5">
-                {offers.map((item, index) => (
-                  <button
-                    key={item.campaignId}
-                    type="button"
-                    aria-label={`Oferta ${index + 1}`}
-                    onClick={() => setOfferIndex(index)}
-                    className={`h-1.5 rounded-full ${index === offerIndex ? (pharma ? "w-4 bg-[var(--pharma-green)]" : "w-4 bg-[#ff6a00]") : (pharma ? "w-1.5 bg-[var(--pharma-green)]/30" : "w-1.5 bg-[#ffd7b8]")}`}
-                  />
-                ))}
-              </div>
-            ) : null}
-            <button
-              type="button"
-              disabled={claiming}
-              onClick={() => void acceptOffer()}
-              className={`mt-4 h-14 w-full rounded-full text-lg font-bold text-white disabled:opacity-60 ${pharma ? "bg-[var(--pharma-green)]" : "bg-[#ff6a00]"}`}
-            >
-              {claiming ? "Reservando..." : "Quero essa oferta"}
-            </button>
-            <button
-              type="button"
-              onClick={closeOffers}
-              className="mt-2 inline-flex h-11 w-full items-center justify-center text-base font-medium text-neutral-600"
-            >
-              Agora não
-            </button>
+            <div className="shrink-0 px-3.5 pb-2 pt-2 sm:px-5 sm:pb-3">
+              <button
+                ref={primaryRef}
+                type="button"
+                disabled={claiming}
+                onClick={() => void acceptOffer()}
+                className="h-12 w-full rounded-full text-[19px] font-bold text-white transition-opacity hover:opacity-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900 disabled:opacity-60 sm:h-14"
+                style={{ backgroundColor: accent.strong }}
+              >
+                {claiming ? "Reservando..." : "Quero essa oferta"}
+              </button>
+              <button
+                type="button"
+                disabled={claiming}
+                onClick={closeOffers}
+                className="mt-1 h-11 w-full rounded-full text-[15px] font-medium text-neutral-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-neutral-900"
+              >
+                Agora não
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
