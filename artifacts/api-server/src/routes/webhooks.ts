@@ -37,6 +37,7 @@ import { isOutboundRealEvent } from "../lib/outbound-webhook-url";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { paidAmountForConfirmedPix } from "../lib/order-edit-surplus-policy";
 import { applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
+import { pixDuplicateHold } from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
 
@@ -120,7 +121,8 @@ async function handleCallback(body: GatewayCallback) {
       const row = existing[0]!;
       if (row.status !== "paid" && row.status !== "completed") {
         const newStatus = confirmed ? "paid" : cancelled ? "cancelled" : row.status;
-        if (newStatus !== row.status) {
+        const heldDuplicate = confirmed && newStatus === "paid" && (await pixDuplicateHold(row.id)).hold;
+        if (newStatus !== row.status && !heldDuplicate) {
           const pixCash = confirmed ? paidAmountForConfirmedPix({ gatewayAmount: body.amount, orderTotal: row.total, existingPaidAmount: row.paidAmount }) : null;
           const setPaidAmount = pixCash ? { paidAmount: pixCash } : {};
           const updated = await db
@@ -443,7 +445,8 @@ router.post("/webhook", async (req, res) => {
       const row = rows[0];
       if (row && row.status !== "paid" && row.status !== "completed") {
         const newStatus = isConfirmed ? "paid" : isCanceled ? "cancelled" : row.status;
-        if (newStatus !== row.status) {
+        const heldDuplicate = isConfirmed && newStatus === "paid" && (await pixDuplicateHold(rawOrderId)).hold;
+        if (newStatus !== row.status && !heldDuplicate) {
           const setFields: Record<string, unknown> = { status: newStatus, updatedAt: new Date() };
           const pixCash = isConfirmed ? paidAmountForConfirmedPix({
             gatewayAmount: typeof body.amount === "number" ? body.amount : null,
@@ -480,7 +483,14 @@ router.post("/webhook", async (req, res) => {
             console.log(`[WEBHOOK/universal] Order ${rawOrderId} → ${newStatus}`);
           }
         }
-        res.json({ ok: true, matched: true, updated: "order", id: rawOrderId, status: newStatus });
+        res.json({
+          ok: true,
+          matched: true,
+          updated: heldDuplicate ? "held" : "order",
+          id: rawOrderId,
+          status: heldDuplicate ? row.status : newStatus,
+          held: heldDuplicate || undefined,
+        });
         return;
       }
     }
@@ -526,6 +536,10 @@ router.post("/webhook/pix/order/:token/:orderId", async (req, res) => {
         .limit(1);
       const row = rows[0];
       if (row && row.status !== "paid" && row.status !== "completed") {
+        if ((await pixDuplicateHold(String(orderId))).hold) {
+          res.json({ ok: true, held: true });
+          return;
+        }
         const pixCash = paidAmountForConfirmedPix({
           gatewayAmount: typeof raw.amount === "number" ? raw.amount : null,
           orderTotal: row.total,

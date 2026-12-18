@@ -16,6 +16,14 @@ import {
 import { getCustomerSession, requireCustomerAuth } from "../middlewares/customer-auth";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction } from "../lib/pix-issue";
 import { adminProofDataError } from "../lib/admin-proof-data";
+import { paymentProofSha256 } from "../lib/duplicate-order-payment";
+import {
+  duplicateErrorCode,
+  duplicateHttpStatus,
+  loadDuplicateDecision,
+  recordPaymentProofHash,
+} from "../lib/duplicate-order-payment-store";
+import { inspectPaymentProof } from "../lib/payment-proof";
 import { acceptSelectedVariants, buildVariantLabel, parseVariantGroups, resolveLineImage, resolveOrderEditLineVariants, snapshotSelectedVariants, variantImageUrl } from "../lib/variant-groups";
 import {
   ensureOrderCommission,
@@ -2193,12 +2201,13 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
 
     let id = req.params.id;
     if (Array.isArray(id)) id = id[0];
-    const { status, cardInstallmentsActual, cardInstallmentValue, cardTotalActual, adminPassword } = req.body as {
+    const { status, cardInstallmentsActual, cardInstallmentValue, cardTotalActual, adminPassword, releaseLegitimate } = req.body as {
       status: string;
       cardInstallmentsActual?: number;
       cardInstallmentValue?: number;
       cardTotalActual?: number;
       adminPassword?: string;
+      releaseLegitimate?: boolean;
     };
 
     const allowed = ["pending", "awaiting_payment", "paid", "cancelled", "completed"];
@@ -2274,6 +2283,8 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       shippingType: string | null;
     };
     let paidCommit: PaidCommit | null = null;
+    let duplicateConflicts: Array<{ orderId: string; orderNumber: string | number | null; sellerName: string; state: string }> = [];
+    let duplicateMessage = "";
     const isPrimaryAdmin = Boolean(getAdminScope(req)?.isPrimary);
     const statusMoneyColumns = {
       status: ordersTable.status,
@@ -2297,6 +2308,30 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     };
 
     if (isBeingPaid) {
+      if (!wasAlreadyPaid) {
+        const duplicate = await loadDuplicateDecision({
+          orderId: id,
+          actor: "trusted_mark_paid",
+          actorIsPrimary: isPrimaryAdmin,
+          releaseLegitimate: releaseLegitimate === true,
+        });
+        if (duplicate) {
+          const blocked = duplicateHttpStatus(duplicate);
+          if (blocked) {
+            recordAdminActivity(req, id, "status", "Pagamento segurado", duplicate.message);
+            res.status(blocked).json({
+              ok: false,
+              error: duplicateErrorCode(duplicate),
+              message: duplicate.message,
+              conflicts: duplicate.conflicts,
+              held: duplicate.outcome === "hold",
+            });
+            return;
+          }
+          duplicateConflicts = duplicate.conflicts;
+          duplicateMessage = duplicate.message;
+        }
+      }
       const decided = await db.transaction(async (tx) => {
         await lockOrderForWallet(tx, id);
         const [locked] = await tx.select(statusMoneyColumns).from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
@@ -2471,7 +2506,12 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     if (detail) {
       recordAdminActivity(req, id, "status", statusLabels[nextStatus] || `Status: ${nextStatus}`, detail);
     }
-    res.json({ ok: true, id, status });
+    res.json({
+      ok: true,
+      id,
+      status,
+      ...(duplicateConflicts.length ? { conflicts: duplicateConflicts, message: duplicateMessage } : {}),
+    });
   } catch (err) {
     console.error("Update order status error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao atualizar status." });
@@ -2769,6 +2809,35 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       return;
     }
 
+    const inspectedProof = inspectPaymentProof(proofData);
+    const proofHash = inspectedProof.ok ? paymentProofSha256(inspectedProof.buffer) : null;
+    const currentProofStatus = String(existing[0].status || "").trim().toLowerCase();
+    const proofAlreadyPaid = currentProofStatus === "paid" || currentProofStatus === "completed";
+    if (proofHash) {
+      const duplicate = await loadDuplicateDecision({
+        orderId: id,
+        actor: "proof_upload",
+        incomingProofHash: proofHash,
+        actorIsPrimary: Boolean(getAdminScope(req)?.isPrimary),
+      });
+      if (duplicate) {
+        const blocked = duplicateHttpStatus(duplicate);
+        const blocksThisUpload = duplicate.outcome === "block_same_proof"
+          || duplicate.outcome === "registry_missing"
+          || (!proofAlreadyPaid && duplicate.outcome === "hold");
+        if (blocked && blocksThisUpload) {
+          res.status(blocked).json({
+            ok: false,
+            error: duplicateErrorCode(duplicate),
+            message: duplicate.message,
+            conflicts: duplicate.conflicts,
+            held: duplicate.outcome === "hold",
+          });
+          return;
+        }
+      }
+    }
+
     const proofSave = await db.transaction(async (tx) => {
       await lockOrderForWallet(tx, id);
       const [proofRow] = await tx.select({
@@ -2834,6 +2903,7 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       }
     }
     recordAdminActivity(req, id, "proof", "Enviou comprovante");
+    if (proofHash) await recordPaymentProofHash(id, proofHash, "order_proof");
     queueReportanaOrderSync(id);
     res.json({ ok: true, proofUrls: urls });
   } catch (err) {

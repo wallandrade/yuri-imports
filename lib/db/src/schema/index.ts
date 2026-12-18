@@ -10,6 +10,7 @@ export * from "./admin-users";
 export * from "./admin-user-roles";
 export * from "./admin-audit-log";
 export * from "./order-payment-preconfirms";
+export * from "./order-payment-proof-hashes";
 export * from "./coupons";
 export * from "./products";
 export * from "./product-stock-reservations";

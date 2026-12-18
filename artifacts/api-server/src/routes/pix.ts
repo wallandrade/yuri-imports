@@ -22,6 +22,7 @@ import { recordOrderActivity } from "../lib/order-activity";
 import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { allocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
 import { rememberIssuedPixTransaction } from "../lib/pix-issue";
+import { pixDuplicateHold } from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
 
@@ -266,6 +267,13 @@ router.post("/pix/callback/:token", async (req, res) => {
         .from(ordersTable)
         .where(eq(ordersTable.transactionId, body.transactionId))
         .limit(1);
+
+      if (existing[0] && existing[0].status !== "paid" && existing[0].status !== "completed") {
+        if ((await pixDuplicateHold(existing[0].id)).hold) {
+          res.json({ ok: true, held: true });
+          return;
+        }
+      }
 
       const updated = await db
         .update(ordersTable)

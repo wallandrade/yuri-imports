@@ -985,6 +985,7 @@ import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
 import { PreconfirmProofError, preconfirmProofClientError, preparePreconfirmProofFile } from "@/lib/preconfirm-proof";
+import { duplicateWarningFromConflicts, type PaymentConflict } from "@/lib/duplicate-payment-warning";
 import { navItemByTab, pathForTab, PRIMARY_ONLY_TABS, resolveAdminPath, type TabType } from "@/pages/admin/adminNav";
 import AdminEnvioEcomTrackingPanel from "@/pages/AdminEnvioEcomTrackingPanel";
 import LossBlacklistBoard from "@/components/admin/LossBlacklistBoard";
@@ -3839,19 +3840,35 @@ export default function Admin() {
     id: string,
     status: string,
     cardActuals?: { cardInstallmentsActual?: number; cardInstallmentValue?: number; cardTotalActual?: number },
-    opts?: { adminPassword?: string },
+    opts?: { adminPassword?: string; releaseLegitimate?: boolean },
   ) => {
     setStatusUpdating(id);
     try {
       const res = await adminFetch(`${BASE}/api/admin/orders/${id}/status`, {
         method: "PATCH",
         headers: authHeaders(),
-        body: JSON.stringify({ status, ...cardActuals, ...(opts?.adminPassword ? { adminPassword: opts.adminPassword } : {}) }),
+        body: JSON.stringify({
+          status,
+          ...cardActuals,
+          ...(opts?.adminPassword ? { adminPassword: opts.adminPassword } : {}),
+          ...(opts?.releaseLegitimate ? { releaseLegitimate: true } : {}),
+        }),
       });
+      const data = await res.json().catch(() => ({} as { message?: string; error?: string; conflicts?: PaymentConflict[] }));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({} as { message?: string }));
+        if (data?.error === "DUPLICATE_PAYMENT_HOLD" && isPrimary && !opts?.releaseLegitimate) {
+          const yes = window.confirm(`${data.message || "Este cliente já tem outro pedido pago."}\n\nEste é um segundo pedido de verdade?`);
+          if (yes) {
+            setStatusUpdating(null);
+            await updateOrderStatus(id, status, cardActuals, { ...opts, releaseLegitimate: true });
+            return;
+          }
+        }
         toast.error(data?.message || "Erro ao atualizar status.");
         return;
+      }
+      if (Array.isArray(data.conflicts) && data.conflicts.length > 0) {
+        toast.warning(data.message || duplicateWarningFromConflicts(data.conflicts), { duration: 12000 });
       }
       toast.success("Status atualizado!");
       setOrders((prev) => prev.map((o) => o.id === id ? { ...o, status, ...cardActuals } : o));
@@ -3979,8 +3996,8 @@ export default function Admin() {
       const res = await adminFetch(`${BASE}/api/admin/orders/${proofModal}/proof`, {
         method: "PATCH", headers: authHeaders(), body: JSON.stringify({ proofData: proofFile }),
       });
-      if (!res.ok) { toast.error("Erro ao enviar comprovante."); return; }
-      const data = await res.json() as { ok: boolean; proofUrls?: string[] };
+      const data = await res.json().catch(() => ({} as { message?: string; proofUrls?: string[]; conflicts?: PaymentConflict[] }));
+      if (!res.ok) { toast.error(data.message || "Erro ao enviar comprovante."); return; }
       toast.success("Comprovante adicionado!");
       setOrders((prev) => prev.map((o) => o.id === proofModal ? { ...o, status: "completed", proofUrl: proofFile!, proofUrls: data.proofUrls || [proofFile!] } : o));
       setProofModal(null); setProofFile(null);
@@ -11724,7 +11741,7 @@ function OrdersPanel({
     id: string,
     status: string,
     cardActuals?: { cardInstallmentsActual?: number; cardInstallmentValue?: number; cardTotalActual?: number },
-    opts?: { adminPassword?: string },
+    opts?: { adminPassword?: string; releaseLegitimate?: boolean },
   ) => Promise<void>;
   setProofModal: (id: string) => void;
   setProofViewer: (url: string) => void;
@@ -14685,8 +14702,11 @@ function OrdersPanel({
                                     headers: authHeaders(),
                                     body: JSON.stringify({ note: preconfirmNote, proofUrl }),
                                   });
-                                  const data = await res.json().catch(() => ({})) as { message?: string };
+                                  const data = await res.json().catch(() => ({})) as { message?: string; conflicts?: PaymentConflict[] };
                                   if (!res.ok) { toast.error(data.message || "Não foi possível pré-confirmar."); return; }
+                                  if (data.conflicts && data.conflicts.length > 0) {
+                                    toast.warning(data.message || duplicateWarningFromConflicts(data.conflicts), { duration: 12000 });
+                                  }
                                   toast.success(file ? "Pré-confirmação enviada com o comprovante." : "Pré-confirmação enviada. Aguardando o admin.");
                                   setPreconfirmedIds((prev) => ({ ...prev, [order.id]: true }));
                                   setPreconfirmOrderId(null);

@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import crypto from "crypto";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, orderPaymentPreconfirmsTable, ordersTable } from "@workspace/db";
+import { db, orderPaymentPreconfirmsTable, ordersTable, sellersTable } from "@workspace/db";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
 import {
   APPROVAL_ELIGIBLE_STATUSES,
@@ -39,6 +39,13 @@ import {
   type ProofBlobStore,
 } from "../lib/payment-proof";
 import { getR2ObjectPrivate, isR2Configured, putR2ObjectPrivate } from "../lib/r2";
+import { paymentProofSha256, type DuplicateConflict } from "../lib/duplicate-order-payment";
+import {
+  duplicateErrorCode,
+  duplicateHttpStatus,
+  loadDuplicateDecision,
+  recordPaymentProofHash,
+} from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
 const NOTE_MAX = 2000;
@@ -144,16 +151,37 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
           status: ordersTable.status,
           createdAt: ordersTable.createdAt,
           products: ordersTable.products,
+          sellerCode: ordersTable.sellerCode,
         })
         .from(ordersTable)
         .where(inArray(ordersTable.id, orderIds))
       : [];
     const byId = new Map(orders.map((order) => [order.id, order]));
+    let sellerNames = new Map<string, string>();
+    try {
+      const sellerRows = await db.select({ slug: sellersTable.slug, displayName: sellersTable.displayName }).from(sellersTable);
+      sellerNames = new Map(sellerRows.map((seller) => [String(seller.slug || "").trim().toLowerCase(), String(seller.displayName || "").trim()]));
+    } catch {
+      sellerNames = new Map();
+    }
+    const conflictLists = await Promise.all(rows.map(async (row) => {
+      try {
+        const decision = await loadDuplicateDecision({
+          orderId: row.orderId,
+          actor: "primary_approve",
+          actorIsPrimary: true,
+        });
+        return decision?.conflicts || [];
+      } catch {
+        return [] as DuplicateConflict[];
+      }
+    }));
 
     res.json({
-      items: rows.map((row) => {
+      items: rows.map((row, index) => {
         const order = byId.get(row.orderId);
         const proof = preconfirmListProofFields(includeProof, row.proofHint, Boolean(Number(row.hasProof)), row.orderId);
+        const sellerCode = String(order?.sellerCode || "").trim().toLowerCase();
         return {
           id: row.id,
           orderId: row.orderId,
@@ -173,7 +201,10 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
           total: order?.total ?? null,
           orderStatus: order?.status ?? null,
           orderCreatedAt: order?.createdAt ?? null,
+          sellerCode: sellerCode || null,
+          sellerName: sellerNames.get(sellerCode) || sellerCode || null,
           products: preconfirmListProducts(order?.products),
+          conflicts: conflictLists[index] || [],
         };
       }),
     });
@@ -202,6 +233,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
   const body = (req.body || {}) as { note?: string; proofUrl?: string };
   const note = String(body.note || "").trim();
   const proofUrl = String(body.proofUrl || "").trim();
+  let incomingProofHash: string | null = null;
   if (note.length > NOTE_MAX) {
     res.status(400).json({ error: "INVALID_INPUT", message: "Observação longa demais." });
     return;
@@ -212,6 +244,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       res.status(checked.status).json({ error: checked.error, message: checked.message });
       return;
     }
+    incomingProofHash = paymentProofSha256(checked.buffer);
   }
 
   try {
@@ -243,6 +276,23 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
     });
     if (!decision.ok) {
       res.status(409).json({ error: decision.error, message: decision.message });
+      return;
+    }
+
+    const duplicate = await loadDuplicateDecision({
+      orderId,
+      actor: "limited_preconfirm",
+      incomingProofHash,
+    });
+    const duplicateStatus = duplicate ? duplicateHttpStatus(duplicate) : null;
+    if (duplicate && duplicateStatus) {
+      res.status(duplicateStatus).json({
+        ok: false,
+        error: duplicateErrorCode(duplicate),
+        message: duplicate.message,
+        conflicts: duplicate.conflicts,
+        held: duplicate.outcome === "hold",
+      });
       return;
     }
 
@@ -295,6 +345,18 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       return;
     }
 
+    if (incomingProofHash) {
+      const recorded = await recordPaymentProofHash(orderId, incomingProofHash, "preconfirm");
+      if (recorded === "missing") {
+        await db.delete(orderPaymentPreconfirmsTable).where(eq(orderPaymentPreconfirmsTable.id, id));
+        res.status(503).json({
+          error: "MIGRATION_REQUIRED",
+          message: "Falta aplicar a migration do comprovante duplicado. Nenhum pedido foi alterado.",
+        });
+        return;
+      }
+    }
+
     recordAdminActivity(
       req,
       orderId,
@@ -312,6 +374,8 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       confirmedAt,
       hasProof: Boolean(proofReference),
       proofPath: proofReference ? preconfirmProofPath(orderId) : null,
+      conflicts: duplicate?.conflicts || [],
+      message: duplicate?.outcome === "warn" ? duplicate.message : undefined,
     });
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -331,7 +395,9 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
     return;
   }
   const orderId = routeId(req.params.id);
-  const reviewNote = String((req.body as { note?: string } | undefined)?.note || "").trim().slice(0, NOTE_MAX);
+  const reviewBody = (req.body || {}) as { note?: string; releaseLegitimate?: boolean };
+  const reviewNote = String(reviewBody.note || "").trim().slice(0, NOTE_MAX);
+  const releaseLegitimate = reviewBody.releaseLegitimate === true;
 
   try {
     const pending = await db
@@ -368,6 +434,35 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
 
     const order = orderRows[0];
     const beforeStatus = order.status;
+    let duplicateConflicts: DuplicateConflict[] = [];
+    let duplicateMessage = "";
+    if (decision === "approve") {
+      const duplicate = await loadDuplicateDecision({
+        orderId,
+        actor: "primary_approve",
+        actorIsPrimary: true,
+        releaseLegitimate,
+      });
+      if (duplicate) {
+        const blocked = duplicateHttpStatus(duplicate);
+        if (blocked) {
+          recordAdminActivity(req, orderId, "payment_preconfirm", "Aprovação segurada", duplicate.message);
+          res.status(blocked).json({
+            ok: false,
+            error: duplicateErrorCode(duplicate),
+            message: duplicate.message,
+            conflicts: duplicate.conflicts,
+            held: duplicate.outcome === "hold",
+            preconfirmStatus: "pending_admin",
+            orderStatus: beforeStatus,
+            confirmPayment: false,
+          });
+          return;
+        }
+        duplicateConflicts = duplicate.conflicts;
+        duplicateMessage = duplicate.message;
+      }
+    }
     const reviewedAt = new Date();
     const eligible = decision === "approve" && isApprovalEligibleStatus(order.status);
     const obsoleteNote = "Pedido não está pendente de pagamento. Pré-confirmação obsoleta.";
@@ -506,7 +601,10 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
         ? (resolution.reason === "lost_race" ? "NOT_PENDING" : "NOT_ELIGIBLE")
         : undefined,
       orderId,
-      message: resolution.message,
+      message: resolution.runSideEffects && duplicateMessage
+        ? `Pagamento confirmado. ${duplicateMessage}`
+        : resolution.message,
+      conflicts: duplicateConflicts,
       preconfirmStatus: resolution.preconfirmStatus,
       orderStatus: resolution.orderStatusAfter,
       confirmPayment: resolution.runSideEffects,
