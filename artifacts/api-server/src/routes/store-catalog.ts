@@ -1,3 +1,5 @@
+import http from "node:http";
+import https from "node:https";
 import { lookup } from "node:dns/promises";
 import { Router, type IRouter } from "express";
 import { db, productsTable, siteSettingsTable } from "@workspace/db";
@@ -11,6 +13,7 @@ import {
   catalogPdfLines,
   catalogPdfPalette,
   catalogHostname,
+  catalogPinAddress,
   catalogRevision,
   isIpLiteralHost,
   isPrivateCatalogIp,
@@ -102,70 +105,130 @@ async function loadBranding(): Promise<{ siteName: string; theme: string; color:
   };
 }
 
-async function readCapped(res: Response, max: number): Promise<Buffer | null> {
-  const declared = Number(res.headers.get("content-length") || 0);
-  if (Number.isFinite(declared) && declared > max) return null;
-  if (!res.body) return null;
-  const reader = res.body.getReader();
-  const parts: Buffer[] = [];
-  let total = 0;
-  while (true) {
-    const step = await reader.read();
-    if (step.done) break;
-    total += step.value.byteLength;
-    if (total > max) {
-      await reader.cancel();
-      return null;
-    }
-    parts.push(Buffer.from(step.value));
-  }
-  return Buffer.concat(parts);
+const DNS_TIMEOUT_MS = 2000;
+const IMAGE_FETCH_TIMEOUT_MS = 4000;
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
-async function hostResolvesPublic(hostname: string): Promise<boolean> {
+async function resolvePinned(hostname: string): Promise<{ address: string; family: 4 | 6 } | null> {
   const host = catalogHostname(hostname);
-  if (!host) return false;
-  if (isIpLiteralHost(host)) return !isPrivateCatalogIp(host);
-  try {
-    const rows = await lookup(host, { all: true, verbatim: true });
-    return rows.length > 0 && rows.every((row) => !isPrivateCatalogIp(row.address));
-  } catch {
-    return false;
+  if (!host) return null;
+  if (isIpLiteralHost(host)) {
+    if (isPrivateCatalogIp(host)) return null;
+    return { address: host, family: host.includes(":") ? 6 : 4 };
   }
+  try {
+    const rows = await withTimeout(lookup(host, { all: true, verbatim: true }), DNS_TIMEOUT_MS);
+    return catalogPinAddress(rows);
+  } catch {
+    return null;
+  }
+}
+
+function requestPinned(
+  target: URL,
+  pin: { address: string; family: 4 | 6 },
+  maxBytes: number,
+): Promise<{ status: number; location: string | null; body: Buffer | null }> {
+  const lib = target.protocol === "https:" ? https : http;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (status: number, location: string | null, body: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      resolve({ status, location, body });
+    };
+    const req = lib.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      servername: target.hostname,
+      port: target.port || undefined,
+      path: `${target.pathname}${target.search}`,
+      method: "GET",
+      timeout: IMAGE_FETCH_TIMEOUT_MS,
+      headers: {
+        host: target.host,
+        "user-agent": "Yury-Catalogo/1",
+        accept: "image/*,*/*",
+      },
+      lookup: (_hostname, options, callback) => {
+        if (options.all) {
+          callback(null, [{ address: pin.address, family: pin.family }]);
+          return;
+        }
+        callback(null, pin.address, pin.family);
+      },
+    }, (res) => {
+      const status = res.statusCode ?? 0;
+      const location = typeof res.headers.location === "string" ? res.headers.location : null;
+      if (status < 200 || status >= 300) {
+        res.resume();
+        finish(status, location, null);
+        return;
+      }
+      const declared = Number(res.headers["content-length"] || 0);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        res.destroy();
+        finish(status, null, null);
+        return;
+      }
+      const parts: Buffer[] = [];
+      let total = 0;
+      res.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          res.destroy();
+          finish(status, null, null);
+        } else {
+          parts.push(chunk);
+        }
+      });
+      res.on("end", () => finish(status, null, Buffer.concat(parts)));
+      res.on("error", () => finish(status, null, null));
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      finish(0, null, null);
+    });
+    req.on("error", () => finish(0, null, null));
+    req.end();
+  });
 }
 
 async function fetchPublicImage(url: string, maxBytes: number): Promise<Buffer | null> {
   let current = url;
   for (let hop = 0; hop < 3; hop += 1) {
     if (!isPublicImageUrl(current)) return null;
-    let hostname = "";
+    let target: URL;
     try {
-      hostname = new URL(current).hostname;
+      target = new URL(current);
     } catch {
       return null;
     }
-    if (!(await hostResolvesPublic(hostname))) return null;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4000);
-    try {
-      const res = await fetch(current, {
-        signal: ctrl.signal,
-        redirect: "manual",
-        headers: { "user-agent": "Yury-Catalogo/1" },
-      });
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get("location");
-        if (!loc) return null;
-        current = new URL(loc, current).href;
-        continue;
-      }
-      if (!res.ok) return null;
-      return await readCapped(res, maxBytes);
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
+    const pin = await resolvePinned(target.hostname);
+    if (!pin) return null;
+    const result = await requestPinned(target, pin, maxBytes);
+    if (result.status >= 300 && result.status < 400) {
+      if (!result.location) return null;
+      current = new URL(result.location, current).href;
+      continue;
     }
+    if (result.status < 200 || result.status >= 300 || !result.body || result.body.length === 0) return null;
+    return result.body;
   }
   return null;
 }

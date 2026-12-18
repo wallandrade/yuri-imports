@@ -242,6 +242,15 @@ export function isIpLiteralHost(host: string): boolean {
   return host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
 }
 
+/** Um IP privado na resposta derruba o nome. O download usa só o primeiro endereço público. */
+export function catalogPinAddress(addresses: Array<{ address: string; family: number }>): { address: string; family: 4 | 6 } | null {
+  if (addresses.length === 0) return null;
+  if (addresses.some((row) => isPrivateCatalogIp(row.address))) return null;
+  const chosen = addresses[0];
+  if (!chosen || isPrivateCatalogIp(chosen.address)) return null;
+  return { address: chosen.address, family: chosen.family === 6 ? 6 : 4 };
+}
+
 export function isPublicImageUrl(raw: string): boolean {
   let url: URL;
   try {

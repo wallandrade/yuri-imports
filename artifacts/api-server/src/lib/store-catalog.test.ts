@@ -9,6 +9,7 @@ import {
   catalogRevision,
   catalogTierLine,
   catalogUnitPrice,
+  catalogPinAddress,
   isPrivateCatalogIp,
   isPublicImageUrl,
   isStoreCatalogProduct,
@@ -162,6 +163,9 @@ test("foto interna não entra no PDF", () => {
   assert.equal(isPrivateCatalogIp("::ffff:7f00:1"), true);
   assert.equal(isPrivateCatalogIp("::ffff:a9fe:a9fe"), true);
   assert.equal(isPrivateCatalogIp("8.8.8.8"), false);
+  assert.deepEqual(catalogPinAddress([{ address: "8.8.8.8", family: 4 }, { address: "1.1.1.1", family: 4 }]), { address: "8.8.8.8", family: 4 });
+  assert.equal(catalogPinAddress([{ address: "8.8.8.8", family: 4 }, { address: "127.0.0.1", family: 4 }]), null);
+  assert.equal(catalogPinAddress([]), null);
   assert.equal(pdfSafeText("Tirzepatida — 15mg"), "Tirzepatida - 15mg");
 });
 
