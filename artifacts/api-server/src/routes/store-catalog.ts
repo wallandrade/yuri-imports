@@ -147,15 +147,18 @@ function requestPinned(
   const lib = target.protocol === "https:" ? https : http;
   return new Promise((resolve) => {
     let settled = false;
+    let wall: ReturnType<typeof setTimeout> | undefined;
     const finish = (status: number, location: string | null, body: Buffer | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(wall);
       resolve({ status, location, body });
     };
+    const host = catalogHostname(target.hostname);
     const req = lib.request({
       protocol: target.protocol,
-      hostname: target.hostname,
-      servername: target.hostname,
+      hostname: host,
+      servername: host,
       port: target.port || undefined,
       path: `${target.pathname}${target.search}`,
       method: "GET",
@@ -200,6 +203,10 @@ function requestPinned(
       res.on("end", () => finish(status, null, Buffer.concat(parts)));
       res.on("error", () => finish(status, null, null));
     });
+    wall = setTimeout(() => {
+      req.destroy();
+      finish(0, null, null);
+    }, IMAGE_FETCH_TIMEOUT_MS);
     req.on("timeout", () => {
       req.destroy();
       finish(0, null, null);
@@ -224,7 +231,11 @@ async function fetchPublicImage(url: string, maxBytes: number): Promise<Buffer |
     const result = await requestPinned(target, pin, maxBytes);
     if (result.status >= 300 && result.status < 400) {
       if (!result.location) return null;
-      current = new URL(result.location, current).href;
+      try {
+        current = new URL(result.location, current).href;
+      } catch {
+        return null;
+      }
       continue;
     }
     if (result.status < 200 || result.status >= 300 || !result.body || result.body.length === 0) return null;
@@ -262,10 +273,14 @@ async function cachedThumb(url: string, square: boolean): Promise<Buffer | null>
   const key = `${square ? "s" : "l"}:${url}`;
   const hit = thumbCache.get(key);
   if (hit && Date.now() - hit.at < THUMB_TTL_MS) return hit.buf;
-  const raw = await fetchPublicImage(url, MAX_IMAGE_BYTES);
-  const buf = raw ? await toThumb(raw, square) : null;
-  if (buf) rememberThumb(key, buf);
-  return buf;
+  try {
+    const raw = await fetchPublicImage(url, MAX_IMAGE_BYTES);
+    const buf = raw ? await toThumb(raw, square) : null;
+    if (buf) rememberThumb(key, buf);
+    return buf;
+  } catch {
+    return null;
+  }
 }
 
 function dataImage(raw: string): Buffer | null {

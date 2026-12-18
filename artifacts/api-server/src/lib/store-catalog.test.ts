@@ -9,6 +9,7 @@ import {
   catalogRevision,
   catalogTierLine,
   catalogUnitPrice,
+  catalogHostname,
   catalogPinAddress,
   isPrivateCatalogIp,
   isPublicImageUrl,
@@ -160,6 +161,7 @@ test("foto interna não entra no PDF", () => {
   assert.equal(isPublicImageUrl("http://[::ffff:127.0.0.1]/admin"), false);
   assert.equal(isPublicImageUrl("http://[::ffff:169.254.169.254]/latest"), false);
   assert.equal(isPublicImageUrl("http://[fc00::1]/foto"), false);
+  assert.equal(catalogHostname("[2001:db8::1]"), "2001:db8::1");
   assert.equal(isPrivateCatalogIp("::ffff:7f00:1"), true);
   assert.equal(isPrivateCatalogIp("::ffff:a9fe:a9fe"), true);
   assert.equal(isPrivateCatalogIp("8.8.8.8"), false);
