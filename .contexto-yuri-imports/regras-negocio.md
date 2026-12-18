@@ -26,11 +26,11 @@ A página pública é `/catalogo`. O link fica no rodapé, no menu do celular e,
 
 `GET /api/catalogo` devolve os cartões (nome, contagem, uma foto http). `GET /api/catalogo/pdf?preco=normal|faixas&categorias=` gera o arquivo. Sem categorias, ou com `completo`, entra tudo o que a regra deixa. A loja trancada responde 401, igual a `GET /api/products`.
 
-Entra produto ativo, inclusive esgotado. Não entra inativo. Não entra a categoria Ergogenicos (também Ergogênicos, anabolizantes, esteroides) nem produto de outra categoria cujo nome cai em `anabolicExclusion` ou no complemento da vitrine (Durateston, trembolona, oxandrolona, landerlan no nome, clembuterol, trestolona e as outras grafias de `catalogAnabolicReason`). A marca sozinha não exclui: suplemento LANDERFIT da marca Landerlan continua. Nada é apagado nem alterado no banco.
+Entra produto ativo, inclusive esgotado. Não entra inativo. Não entra a categoria Ergogenicos (também Ergogênicos, anabolizantes, esteroides) nem produto de outra categoria cujo nome, marca ou descrição cai em `catalogAnabolicReason`. Isso inclui nome comercial e abreviação: Anavar, Deposteron, Nebido, Testex, Superdrol, Testo, Testo E, Test P, T.E., Blend hormonal, undecanoato, Ment e as substâncias já conhecidas. A frase "não é esteroide" na descrição não exclui. A marca Landerlan sozinha não exclui o suplemento LANDERFIT. Nada é apagado nem alterado no banco.
 
 O preço normal é o de 1 unidade da página do produto: faixa de 1 caixa se estiver ligada, senão promoção ainda válida, senão a tabela. Promoção vencida, sem saldo ou com estoque da página em zero não vale. "Preço e faixas" imprime a mesma unidade e, se o produto tem faixa, a linha 1cx, 2cx, 3cx e 4cx+. A escolha não remove produto.
 
-O PDF agrupa por categoria e marca, em A4. Cada linha leva foto (quando a URL pública responde e o IP resolvido não é interno), nome, marca, SKU, preço e um link para `https://www.compras-yu.com/produto/{id}`. Uma geração por vez. Repetir a mesma escolha em 10 minutos reusa o arquivo na memória. Foto que falhou não fica em cache: a próxima geração tenta de novo.
+O PDF agrupa por categoria e marca, em A4. Cada linha leva foto (quando a URL pública responde, na porta 80 ou 443, e o IP resolvido não é interno), nome, marca, SKU, preço e um link para `https://www.compras-yu.com/produto/{id}`. A logo usa o mesmo prazo de 45 segundos das fotos. Uma geração por vez. A lista aceita 90 pedidos por IP a cada 10 minutos; o PDF, 15. Repetir a mesma escolha em 10 minutos reusa o arquivo na memória. Foto que falhou não fica em cache.
 
 ## Invariante — cópia 48h × etiqueta EnvioEcom (não regressar)
 

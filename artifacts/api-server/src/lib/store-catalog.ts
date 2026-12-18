@@ -26,6 +26,7 @@ export type CatalogSourceProduct = {
   bulkDiscountEnabled?: boolean | number | string | null;
   bulkDiscountTiers?: unknown;
   image?: string | null;
+  description?: string | null;
   isActive?: boolean | null;
   isSoldOut?: boolean | null;
   updatedAt?: Date | string | null;
@@ -45,11 +46,90 @@ const BLOCKED_CATEGORY_FOLDS = new Set([
 ]);
 
 /**
- * Nomes que a vitrine do topo já bloqueia e que `anabolicExclusion` não cobre sozinho
- * (marca no nome, abreviação ou grafia do cadastro). Não olha a marca isolada:
- * um suplemento da marca Landerlan continua.
+ * Nomes comerciais, substâncias e abreviações. Vale no nome, na marca e na descrição.
+ * Abreviação curta exige palavra inteira: "testo" não pega testosterona, e "t e" é o "T.E.".
+ * A marca Landerlan sozinha não entra aqui.
  */
-const EXTRA_STEROID_NAME = /(oxitolan|landerlan|clostebol|turinabol|halotest|mesterolon|\bmesterol\b|cipionato|enantato|propionato|decanoato|stanozol|trestolon|proviron|androlic|primogen|primabol|masterogen|masterbolic|trembolene|parabolan|decaland|testobol|testoland|enanbolic|oxanbolic|susobolic|nanbolic|clembuter|clenbuter|drostonol)/i;
+const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
+  [/\banavar\b/, "oxandrolona"],
+  [/\bdeposteron\b/, "deposteron"],
+  [/\bnebido\b/, "nebido"],
+  [/\btestex\b/, "testex"],
+  [/\bsuperdrol\b/, "superdrol"],
+  [/\btesto\b/, "testo"],
+  [/\btest p\b/, "test p"],
+  [/\btest e\b/, "test e"],
+  [/\bt e\b/, "t.e."],
+  [/\bblend hormonal\b/, "blend hormonal"],
+  [/\bundecanoato\b/, "undecanoato"],
+  [/\bundecanoate\b/, "undecanoato"],
+  [/\bundercanoato\b/, "undecanoato"],
+  [/\bment\b/, "ment"],
+  [/\boxandrolon\w*/, "oxandrolona"],
+  [/\benantato\b/, "enantato"],
+  [/\benanthate\b/, "enantato"],
+  [/\bcipionato\b/, "cipionato"],
+  [/\bcypionate\b/, "cipionato"],
+  [/\bpropionato\b/, "propionato"],
+  [/\bpropionate\b/, "propionato"],
+  [/\bdecanoato\b/, "decanoato"],
+  [/\bnandrolon\w*/, "nandrolona"],
+  [/\btrembolon\w*/, "trembolona"],
+  [/\btrenbolon\w*/, "trembolona"],
+  [/\btren\b/, "trembolona"],
+  [/\bdrostanolon\w*/, "drostanolona"],
+  [/\bmetenolon\w*/, "metenolona"],
+  [/\bestanozol\w*/, "estanozolol"],
+  [/\bstanozol\w*/, "estanozolol"],
+  [/\bmetandrostenolon\w*/, "metandrostenolona"],
+  [/\bmetandienon\w*/, "metandrostenolona"],
+  [/\boximetolon\w*/, "oximetolona"],
+  [/\bboldenon\w*/, "boldenona"],
+  [/\bmesterolon\w*/, "mesterolona"],
+  [/\btestosteron\w*/, "testosterona"],
+  [/\bdurateston\b/, "durateston"],
+  [/\bsustanon\b/, "sustanon"],
+  [/\bhemogenin\b/, "hemogenin"],
+  [/\bdianabol\b/, "dianabol"],
+  [/\bwinstrol\b/, "winstrol"],
+  [/\bprimobolan\b/, "primobolan"],
+  [/\bprimobol\w*/, "primobolan"],
+  [/\bmasteron\b/, "masteron"],
+  [/\bdeca\b/, "deca"],
+  [/\btrestolon\w*/, "trestolona"],
+  [/\banabol/, "anabolizante"],
+  [/\besteroid/, "esteroide"],
+  [/\boxitolan\b/, "oxitolan"],
+  [/\bclostebol\b/, "clostebol"],
+  [/\bturinabol\b/, "turinabol"],
+  [/\bhalotest\w*/, "halotestin"],
+  [/\bproviron\b/, "proviron"],
+  [/\bandrolic\b/, "androlic"],
+  [/\bprimogen\w*/, "primobolan"],
+  [/\bmasterogen\w*/, "masteron"],
+  [/\bmasterbolic\b/, "masteron"],
+  [/\btrembolene\b/, "trembolona"],
+  [/\bparabolan\b/, "trembolona"],
+  [/\bdecaland\b/, "nandrolona"],
+  [/\btestobol\w*/, "testosterona"],
+  [/\btestoland\b/, "testosterona"],
+  [/\benanbolic\b/, "enantato"],
+  [/\boxanbolic\b/, "oxandrolona"],
+  [/\bsusobolic\b/, "durateston"],
+  [/\bnanbolic\b/, "nandrolona"],
+  [/\bclembuter\w*/, "clembuterol"],
+  [/\bclenbuter\w*/, "clembuterol"],
+  [/\bdrostonol\w*/, "drostanolona"],
+  [/\bsarms?\b/, "SARM"],
+  [/\bostarina\b/, "SARM"],
+  [/\bligandrol\b/, "SARM"],
+  [/\bcardarina\b/, "SARM"],
+  [/\bandarina\b/, "SARM"],
+  [/\bibutamora\b/, "SARM"],
+];
+
+/** Laboratório no nome do produto. A marca sozinha não tira o suplemento LANDERFIT. */
+const CATALOG_STEROID_LAB_IN_NAME = /\blanderlan\b/;
 
 export function foldCatalogKey(value: unknown): string {
   return String(value ?? "")
@@ -64,19 +144,39 @@ function categoryFold(value: unknown): string {
   return foldCatalogKey(value).replace(/\s+/g, "");
 }
 
+function steroidMatch(text: string, pattern: RegExp): boolean {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  const re = new RegExp(pattern.source, flags);
+  for (const match of text.matchAll(re)) {
+    const start = match.index ?? 0;
+    const before = text.slice(Math.max(0, start - 60), start);
+    if (/\bnao\b/.test(before)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Motivo da exclusão, ou null se o produto pode ir para o PDF e para /catalogo. */
 export function catalogAnabolicReason(product: {
   name?: string | null;
   category?: string | null;
+  brand?: string | null;
+  description?: string | null;
 }): string | null {
   const category = String(product.category ?? "");
   if (BLOCKED_CATEGORY_FOLDS.has(categoryFold(category))) {
     return "Categoria de anabolizante ou esteroide.";
   }
-  const fromSupplier = anabolicExclusion(String(product.name ?? ""), category);
+  const name = String(product.name ?? "");
+  const fromSupplier = anabolicExclusion(name, category);
   if (fromSupplier) return fromSupplier;
-  if (EXTRA_STEROID_NAME.test(`${product.name ?? ""} ${category}`)) {
+  const foldedName = foldCatalogKey(`${name} ${category}`);
+  if (steroidMatch(foldedName, CATALOG_STEROID_LAB_IN_NAME)) {
     return "Anabolizante ou esteroide pelo nome.";
+  }
+  const folded = foldCatalogKey(`${name} ${product.brand ?? ""} ${product.description ?? ""} ${category}`);
+  for (const [pattern, label] of CATALOG_STEROID_TERMS) {
+    if (steroidMatch(folded, pattern)) return `Anabolizante ou esteroide: ${label}.`;
   }
   return null;
 }
@@ -225,6 +325,46 @@ function ipv4FromMapped(ip: string): string | null {
   return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
 }
 
+function ipv4FromHalves(hi: number, lo: number): number[] {
+  return [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255];
+}
+
+/** Oito grupos. `::7f00:1` e `64:ff9b::127.0.0.1` viram números. */
+function expandIpv6(ip: string): number[] | null {
+  let text = ip.toLowerCase().split("%")[0] ?? "";
+  if (text.includes(".")) {
+    const colon = text.lastIndexOf(":");
+    const v4 = text.slice(colon + 1);
+    const parts = v4.split(".").map((part) => Number(part));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((parts[0] << 8) | parts[1]).toString(16);
+    const lo = ((parts[2] << 8) | parts[3]).toString(16);
+    text = `${text.slice(0, colon)}:${hi}:${lo}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 0 || (halves.length === 2 && missing < 1)) return null;
+  const groups = [...left, ...Array(missing).fill("0"), ...right];
+  if (groups.length !== 8) return null;
+  const nums = groups.map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? Number.parseInt(group, 16) : Number.NaN));
+  if (nums.some((n) => !Number.isInteger(n))) return null;
+  return nums;
+}
+
+function embeddedIpv4IsPrivate(groups: number[]): boolean {
+  if ((groups[0] & 0xffc0) === 0xfec0) return true;
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((n) => n === 0)) {
+    return ipv4Private(ipv4FromHalves(groups[6], groups[7]));
+  }
+  if (groups[0] === 0x2002) return ipv4Private(ipv4FromHalves(groups[1], groups[2]));
+  if (groups.slice(0, 6).every((n) => n === 0)) return ipv4Private(ipv4FromHalves(groups[6], groups[7]));
+  return false;
+}
+
 /** IP literal de loopback, rede privada, link-local ou metadata. Nome de domínio não entra aqui. */
 export function isPrivateCatalogIp(address: string): boolean {
   const ip = catalogHostname(address);
@@ -232,7 +372,10 @@ export function isPrivateCatalogIp(address: string): boolean {
   const mapped = ipv4FromMapped(ip);
   if (mapped) return ipv4Private(mapped.split(".").map((part) => Number(part)));
   if (ip.includes(":")) {
-    return ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:") || ip.startsWith("ff");
+    if (ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:") || ip.startsWith("ff")) return true;
+    const groups = expandIpv6(ip);
+    if (!groups) return true;
+    return embeddedIpv4IsPrivate(groups);
   }
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return false;
   return ipv4Private(ip.split(".").map((part) => Number(part)));
@@ -260,11 +403,56 @@ export function isPublicImageUrl(raw: string): boolean {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
   if (url.username || url.password) return false;
+  const port = url.port;
+  if (url.protocol === "https:" && port !== "" && port !== "443") return false;
+  if (url.protocol === "http:" && port !== "" && port !== "80") return false;
   const host = catalogHostname(url.hostname);
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
   if (host === "metadata.google.internal" || host.endsWith(".metadata.google.internal")) return false;
   if (isIpLiteralHost(host)) return !isPrivateCatalogIp(host);
   return true;
+}
+
+/**
+ * Foto nova no admin. Vazio e data URL do upload atual continuam.
+ * http(s) só entra se for público e nas portas 80 ou 443.
+ */
+export function catalogSavedImageAllowed(image: string | null | undefined): boolean {
+  const value = String(image ?? "").trim();
+  if (!value) return true;
+  if (/^data:image\//i.test(value)) return true;
+  if (/^https?:\/\//i.test(value)) return isPublicImageUrl(value);
+  return false;
+}
+
+export const CATALOG_RATE_WINDOW_MS = 10 * 60 * 1000;
+export const CATALOG_LIST_MAX = 90;
+export const CATALOG_PDF_MAX = 15;
+
+export type CatalogRateBucket = { count: number; resetAt: number };
+
+export function takeCatalogRate(
+  buckets: Map<string, CatalogRateBucket>,
+  key: string,
+  now: number,
+  max: number,
+  windowMs: number,
+): { ok: true } | { ok: false; retryAfterSec: number } {
+  if (buckets.size > 5000) {
+    for (const [id, bucket] of buckets) {
+      if (bucket.resetAt <= now) buckets.delete(id);
+    }
+  }
+  const current = buckets.get(key);
+  if (!current || current.resetAt <= now) {
+    buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return { ok: true };
+  }
+  if (current.count >= max) {
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((current.resetAt - now) / 1000)) };
+  }
+  current.count += 1;
+  return { ok: true };
 }
 
 export function publicCatalogImage(raw: unknown): string | null {
@@ -403,6 +591,7 @@ export function catalogRevision(products: CatalogSourceProduct[]): string {
       row.name,
       row.category,
       row.brand,
+      row.description,
       row.price,
       row.promoPrice,
       row.promoEndsAt instanceof Date ? row.promoEndsAt.toISOString() : row.promoEndsAt,

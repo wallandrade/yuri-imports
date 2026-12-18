@@ -11,6 +11,9 @@ import {
   catalogUnitPrice,
   catalogHostname,
   catalogPinAddress,
+  catalogSavedImageAllowed,
+  takeCatalogRate,
+  CATALOG_PDF_MAX,
   isPrivateCatalogIp,
   isPublicImageUrl,
   isStoreCatalogProduct,
@@ -44,9 +47,43 @@ test("categoria Ergogenicos inteira fica de fora, e o esteroide em Medicamento t
     assert.ok(catalogAnabolicReason({ name, category: "Medicamento" }), name);
   }
   assert.equal(catalogAnabolicReason({ name: "TG Tirzepatida 15mg 4 frascos", category: "Tirzepatida" }), null);
-  assert.equal(catalogAnabolicReason({ name: "SUPLEMENTO LANDERFIT GLP-1 SUPPORT 450GR", category: "Medicamento" }), null);
+  assert.equal(catalogAnabolicReason({
+    name: "SUPLEMENTO LANDERFIT GLP-1 SUPPORT 450GR",
+    category: "Medicamento",
+    brand: "Landerlan",
+  }), null);
+  assert.equal(catalogAnabolicReason({
+    name: "GHK-CU 100MG",
+    category: "Peptídeo",
+    description: "O GHK-Cu nao e um hormonio nem um esteroide anabolizante.",
+  }), null);
   assert.equal(isStoreCatalogProduct(product({ id: "off", name: "TG 15mg", isActive: false })), false);
   assert.equal(isStoreCatalogProduct(product({ id: "out", name: "TG 15mg", isSoldOut: true })), true);
+});
+
+test("nome comercial e abreviação fora de Ergogenicos ficam de fora do catálogo e do PDF", () => {
+  const names = [
+    "Anavar 10mg",
+    "Deposteron 200mg",
+    "Nebido 1000mg",
+    "Testex 200mg",
+    "Superdrol 10mg",
+    "Testo",
+    "Testo E 250mg",
+    "Test P 100mg",
+    "T.E. 250mg",
+    "Blend hormonal 250mg",
+    "Undecanoato de testosterona",
+    "Ment 50mg",
+  ];
+  for (const category of ["Medicamento", "Peptídeo"]) {
+    for (const name of names) {
+      assert.ok(catalogAnabolicReason({ name, category, brand: "Lab", description: "frasco" }), `${category} ${name}`);
+      const rows = [product({ id: "x", name, category, brand: "Lab", description: "frasco" })];
+      assert.equal(catalogCategoryCards(rows).length, 0, `card ${name}`);
+      assert.equal(catalogPdfLines(rows, "all", "normal", now).length, 0, `pdf ${name}`);
+    }
+  }
 });
 
 test("nome de esteroide fora da categoria Ergogenicos continua de fora", () => {
@@ -165,6 +202,27 @@ test("foto interna não entra no PDF", () => {
   assert.equal(isPrivateCatalogIp("::ffff:7f00:1"), true);
   assert.equal(isPrivateCatalogIp("::ffff:a9fe:a9fe"), true);
   assert.equal(isPrivateCatalogIp("8.8.8.8"), false);
+  assert.equal(isPrivateCatalogIp("::7f00:1"), true);
+  assert.equal(isPrivateCatalogIp("64:ff9b::7f00:1"), true);
+  assert.equal(isPrivateCatalogIp("64:ff9b::127.0.0.1"), true);
+  assert.equal(isPrivateCatalogIp("2002:7f00:1::"), true);
+  assert.equal(isPrivateCatalogIp("fec0::1"), true);
+  assert.equal(isPrivateCatalogIp("64:ff9b::808:808"), false);
+  assert.equal(isPublicImageUrl("http://[::7f00:1]/a"), false);
+  assert.equal(isPublicImageUrl("https://cdn.example.com/a.jpg"), true);
+  assert.equal(isPublicImageUrl("https://cdn.example.com:443/a.jpg"), true);
+  assert.equal(isPublicImageUrl("http://cdn.example.com:80/a.jpg"), true);
+  assert.equal(isPublicImageUrl("https://cdn.example.com:8443/a.jpg"), false);
+  assert.equal(isPublicImageUrl("http://cdn.example.com:8080/a.jpg"), false);
+  assert.equal(catalogSavedImageAllowed(""), true);
+  assert.equal(catalogSavedImageAllowed("data:image/jpeg;base64,aaa"), true);
+  assert.equal(catalogSavedImageAllowed("https://pub-f5d30eebc4f5447c8dbace71b8e690f3.r2.dev/a.jpg"), true);
+  assert.equal(catalogSavedImageAllowed("http://127.0.0.1/a.jpg"), false);
+  assert.equal(catalogSavedImageAllowed("https://cdn.example.com:8443/a.jpg"), false);
+  const buckets = new Map();
+  for (let i = 0; i < CATALOG_PDF_MAX; i += 1) assert.equal(takeCatalogRate(buckets, "pdf|1", 1_000, CATALOG_PDF_MAX, 60_000).ok, true);
+  const blocked = takeCatalogRate(buckets, "pdf|1", 1_000, CATALOG_PDF_MAX, 60_000);
+  assert.equal(blocked.ok, false);
   assert.deepEqual(catalogPinAddress([{ address: "8.8.8.8", family: 4 }, { address: "1.1.1.1", family: 4 }]), { address: "8.8.8.8", family: 4 });
   assert.equal(catalogPinAddress([{ address: "8.8.8.8", family: 4 }, { address: "127.0.0.1", family: 4 }]), null);
   assert.equal(catalogPinAddress([]), null);

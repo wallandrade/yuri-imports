@@ -4,11 +4,15 @@ import { lookup } from "node:dns/promises";
 import { Router, type IRouter } from "express";
 import { db, productsTable, siteSettingsTable } from "@workspace/db";
 import { eq, inArray } from "drizzle-orm";
+import { clientIpEnforceEnabled, selectRateLimitClient } from "../lib/client-ip";
 import { loadPageStockViews } from "../lib/page-stock";
 import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 import { buildStoreCatalogPdf } from "../lib/store-catalog-pdf";
 import {
+  CATALOG_LIST_MAX,
+  CATALOG_PDF_MAX,
   CATALOG_PDF_PRODUCT_CAP,
+  CATALOG_RATE_WINDOW_MS,
   catalogCategoryCards,
   catalogPdfLines,
   catalogPdfPalette,
@@ -22,6 +26,8 @@ import {
   parseCatalogCategories,
   parseCatalogPriceMode,
   publicCatalogImage,
+  takeCatalogRate,
+  type CatalogRateBucket,
   type CatalogSourceProduct,
 } from "../lib/store-catalog";
 
@@ -39,6 +45,26 @@ const pdfJobs = new Map<string, Promise<Buffer>>();
 let pdfRunning = 0;
 
 const thumbCache = new Map<string, { at: number; buf: Buffer }>();
+const catalogRateBuckets = new Map<string, CatalogRateBucket>();
+
+function catalogRateKey(req: { get: (name: string) => string | undefined; ip?: string }, kind: "lista" | "pdf"): string {
+  const who = selectRateLimitClient({
+    get: (name) => req.get(name),
+    reqIp: req.ip,
+    secret: process.env.STOREFRONT_PROXY_SECRET,
+    enforce: clientIpEnforceEnabled(),
+  });
+  return `${kind}|${who.limitIp}`;
+}
+
+function rejectCatalogRate(res: { setHeader: (name: string, value: string) => void; status: (code: number) => { json: (body: unknown) => void } }, retryAfterSec: number) {
+  res.setHeader("Retry-After", String(retryAfterSec));
+  res.status(429).json({
+    error: "RATE_LIMITED",
+    message: "Muitas consultas do catálogo. Tente novamente em alguns minutos.",
+    retryAfterSec,
+  });
+}
 
 function locked(res: { set: (name: string, value: string) => void; status: (code: number) => { json: (body: unknown) => void } }) {
   res.set("Cache-Control", "private, no-store");
@@ -52,6 +78,7 @@ async function loadCatalogProducts(now = new Date(), withPageStock = false): Pro
       name: productsTable.name,
       category: productsTable.category,
       brand: productsTable.brand,
+      description: productsTable.description,
       price: productsTable.price,
       promoPrice: productsTable.promoPrice,
       promoEndsAt: productsTable.promoEndsAt,
@@ -124,15 +151,17 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function resolvePinned(hostname: string): Promise<{ address: string; family: 4 | 6 } | null> {
+async function resolvePinned(hostname: string, deadline = Number.POSITIVE_INFINITY): Promise<{ address: string; family: 4 | 6 } | null> {
   const host = catalogHostname(hostname);
   if (!host) return null;
   if (isIpLiteralHost(host)) {
     if (isPrivateCatalogIp(host)) return null;
     return { address: host, family: host.includes(":") ? 6 : 4 };
   }
+  const budget = Math.min(DNS_TIMEOUT_MS, deadline - Date.now());
+  if (budget <= 0) return null;
   try {
-    const rows = await withTimeout(lookup(host, { all: true, verbatim: true }), DNS_TIMEOUT_MS);
+    const rows = await withTimeout(lookup(host, { all: true, verbatim: true }), budget);
     return catalogPinAddress(rows);
   } catch {
     return null;
@@ -143,6 +172,7 @@ function requestPinned(
   target: URL,
   pin: { address: string; family: 4 | 6 },
   maxBytes: number,
+  timeoutMs: number,
 ): Promise<{ status: number; location: string | null; body: Buffer | null }> {
   const lib = target.protocol === "https:" ? https : http;
   return new Promise((resolve) => {
@@ -162,7 +192,7 @@ function requestPinned(
       port: target.port || undefined,
       path: `${target.pathname}${target.search}`,
       method: "GET",
-      timeout: IMAGE_FETCH_TIMEOUT_MS,
+      timeout: timeoutMs,
       headers: {
         host: target.host,
         "user-agent": "Yury-Catalogo/1",
@@ -206,7 +236,7 @@ function requestPinned(
     wall = setTimeout(() => {
       req.destroy();
       finish(0, null, null);
-    }, IMAGE_FETCH_TIMEOUT_MS);
+    }, timeoutMs);
     req.on("timeout", () => {
       req.destroy();
       finish(0, null, null);
@@ -216,9 +246,11 @@ function requestPinned(
   });
 }
 
-async function fetchPublicImage(url: string, maxBytes: number): Promise<Buffer | null> {
+async function fetchPublicImage(url: string, maxBytes: number, deadline = Number.POSITIVE_INFINITY): Promise<Buffer | null> {
   let current = url;
   for (let hop = 0; hop < 3; hop += 1) {
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
     if (!isPublicImageUrl(current)) return null;
     let target: URL;
     try {
@@ -226,9 +258,11 @@ async function fetchPublicImage(url: string, maxBytes: number): Promise<Buffer |
     } catch {
       return null;
     }
-    const pin = await resolvePinned(target.hostname);
+    const pin = await resolvePinned(target.hostname, deadline);
     if (!pin) return null;
-    const result = await requestPinned(target, pin, maxBytes);
+    const fetchBudget = Math.min(IMAGE_FETCH_TIMEOUT_MS, deadline - Date.now());
+    if (fetchBudget <= 0) return null;
+    const result = await requestPinned(target, pin, maxBytes, fetchBudget);
     if (result.status >= 300 && result.status < 400) {
       if (!result.location) return null;
       try {
@@ -269,12 +303,13 @@ async function toThumb(input: Buffer, square: boolean): Promise<Buffer | null> {
   }
 }
 
-async function cachedThumb(url: string, square: boolean): Promise<Buffer | null> {
+async function cachedThumb(url: string, square: boolean, deadline = Number.POSITIVE_INFINITY): Promise<Buffer | null> {
   const key = `${square ? "s" : "l"}:${url}`;
   const hit = thumbCache.get(key);
   if (hit && Date.now() - hit.at < THUMB_TTL_MS) return hit.buf;
+  if (Date.now() >= deadline) return null;
   try {
-    const raw = await fetchPublicImage(url, MAX_IMAGE_BYTES);
+    const raw = await fetchPublicImage(url, MAX_IMAGE_BYTES, deadline);
     const buf = raw ? await toThumb(raw, square) : null;
     if (buf) rememberThumb(key, buf);
     return buf;
@@ -310,7 +345,7 @@ async function loadLineImages(
       const raw = rawImages.get(line.id) ?? "";
       try {
         if (line.imageUrl) {
-          const thumb = await cachedThumb(line.imageUrl, true);
+          const thumb = await cachedThumb(line.imageUrl, true, deadline);
           if (thumb) images.set(line.id, thumb);
           continue;
         }
@@ -348,6 +383,11 @@ function storePdfCache(key: string, pdf: Buffer) {
 
 router.get("/catalogo/pdf", async (req, res) => {
   try {
+    const pdfRate = takeCatalogRate(catalogRateBuckets, catalogRateKey(req, "pdf"), Date.now(), CATALOG_PDF_MAX, CATALOG_RATE_WINDOW_MS);
+    if (!pdfRate.ok) {
+      rejectCatalogRate(res, pdfRate.retryAfterSec);
+      return;
+    }
     const access = await visitorCatalogAccess(req);
     if (!access.full) {
       locked(res);
@@ -396,8 +436,9 @@ router.get("/catalogo/pdf", async (req, res) => {
       for (const product of products) {
         if (typeof product.image === "string" && product.image.startsWith("data:image/")) rawImages.set(product.id, product.image);
       }
-      const images = await loadLineImages(lines, rawImages, Date.now() + IMAGE_DEADLINE_MS);
-      const logo = branding.logoUrl ? await cachedThumb(branding.logoUrl, false) : null;
+      const deadline = Date.now() + IMAGE_DEADLINE_MS;
+      const images = await loadLineImages(lines, rawImages, deadline);
+      const logo = branding.logoUrl ? await cachedThumb(branding.logoUrl, false, deadline) : null;
       const built = await buildStoreCatalogPdf({
         lines,
         selectedAll: selected === "all",
@@ -434,6 +475,11 @@ function sendPdf(res: { set: (name: string, value: string) => void; send: (body:
 
 router.get("/catalogo", async (req, res) => {
   try {
+    const listRate = takeCatalogRate(catalogRateBuckets, catalogRateKey(req, "lista"), Date.now(), CATALOG_LIST_MAX, CATALOG_RATE_WINDOW_MS);
+    if (!listRate.ok) {
+      rejectCatalogRate(res, listRate.retryAfterSec);
+      return;
+    }
     const access = await visitorCatalogAccess(req);
     if (!access.full) {
       locked(res);

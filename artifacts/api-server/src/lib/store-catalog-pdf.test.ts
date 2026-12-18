@@ -27,6 +27,22 @@ test("o PDF sai em A4 com foto, preço e link, sem anabolizante", async () => {
       price: 80,
       isActive: true,
     },
+    {
+      id: "anavar",
+      name: "Anavar 10mg",
+      category: "Medicamento",
+      brand: "Lab",
+      price: 70,
+      isActive: true,
+    },
+    {
+      id: "te",
+      name: "T.E. 250mg",
+      category: "Peptídeo",
+      brand: "Lab",
+      price: 60,
+      isActive: true,
+    },
     ...Array.from({ length: 28 }, (_, index) => ({
       id: `pep-${index}`,
       name: `Peptideo ${index} — 15mg`,
@@ -37,7 +53,7 @@ test("o PDF sai em A4 com foto, preço e link, sem anabolizante", async () => {
     })),
   ];
   const lines = catalogPdfLines(rows, "all", "faixas", new Date("2026-12-18T15:40:00.000Z"));
-  assert.equal(lines.some((line) => /durateston/i.test(line.name)), false);
+  assert.equal(lines.some((line) => /durateston|anavar|t\.e\./i.test(line.name)), false);
   const images = new Map<string, Buffer>([["nabota", photo]]);
   const built = await buildStoreCatalogPdf({
     lines,
@@ -59,6 +75,8 @@ test("o PDF sai em A4 com foto, preço e link, sem anabolizante", async () => {
   assert.match(text, /Nabota 100UI/);
   assert.match(text, /39,00/);
   assert.equal(text.includes("Durateston"), false);
+  assert.equal(text.includes("Anavar"), false);
+  assert.equal(raw.includes("/produto/anavar"), false);
   assert.match(raw, /https:\/\/www\.compras-yu\.com\/produto\/nabota/);
   assert.equal(raw.includes("/produto/dura"), false);
   assert.match(text, /www\.compras-yu\.com/);
