@@ -99,8 +99,6 @@ const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\bmasteron\b/, "masteron"],
   [/\bdeca\b/, "deca"],
   [/\btrestolon\w*/, "trestolona"],
-  [/\banabol/, "anabolizante"],
-  [/\besteroid/, "esteroide"],
   [/\boxitolan\b/, "oxitolan"],
   [/\bclostebol\b/, "clostebol"],
   [/\bturinabol\b/, "turinabol"],
@@ -146,18 +144,11 @@ function categoryFold(value: unknown): string {
   return foldCatalogKey(value).replace(/\s+/g, "");
 }
 
-function steroidMatch(text: string, pattern: RegExp, label: string): boolean {
+const CATALOG_GENERIC_STEROID = /(?:\banabol|\besteroid)/;
+
+function steroidMatch(text: string, pattern: RegExp): boolean {
   const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
-  const re = new RegExp(pattern.source, flags);
-  for (const match of text.matchAll(re)) {
-    const start = match.index ?? 0;
-    const before = text.slice(Math.max(0, start - 80), start);
-    const generic = label === "anabolizante" || label === "esteroide";
-    const denial = /\bnao e(?:\s+(?:um|uma|o|a|hormonio|farmaco|substancia|composto|nem|esteroide|anabolizante)){0,6}\s*$/;
-    if (generic && denial.test(before)) continue;
-    return true;
-  }
-  return false;
+  return new RegExp(pattern.source, flags).test(text);
 }
 
 /** Motivo da exclusão, ou null se o produto pode ir para o PDF e para /catalogo. */
@@ -175,12 +166,16 @@ export function catalogAnabolicReason(product: {
   const fromSupplier = anabolicExclusion(name, category);
   if (fromSupplier) return fromSupplier;
   const foldedName = foldCatalogKey(`${name} ${category}`);
-  if (steroidMatch(foldedName, CATALOG_STEROID_LAB_IN_NAME, "laboratorio")) {
+  if (steroidMatch(foldedName, CATALOG_STEROID_LAB_IN_NAME)) {
     return "Anabolizante ou esteroide pelo nome.";
   }
-  const folded = foldCatalogKey(`${name} ${product.brand ?? ""} ${product.description ?? ""} ${category}`);
+  const identity = foldCatalogKey(`${name} ${product.brand ?? ""} ${category}`);
+  if (steroidMatch(identity, CATALOG_GENERIC_STEROID)) {
+    return "Anabolizante ou esteroide pelo nome.";
+  }
+  const folded = foldCatalogKey(`${identity} ${product.description ?? ""}`);
   for (const [pattern, label] of CATALOG_STEROID_TERMS) {
-    if (steroidMatch(folded, pattern, label)) return `Anabolizante ou esteroide: ${label}.`;
+    if (steroidMatch(folded, pattern)) return `Anabolizante ou esteroide: ${label}.`;
   }
   return null;
 }

@@ -62,11 +62,17 @@ test("categoria Ergogenicos inteira fica de fora, e o esteroide em Medicamento t
     name: "Nao e vitamina. Anavar 10mg",
     category: "Medicamento",
   }));
+  assert.equal(catalogAnabolicReason({
+    name: "Peptideo X",
+    category: "Peptídeo",
+    description: "Nao e vitamina. Este produto e um esteroide anabolizante.",
+  }), null);
   assert.ok(catalogAnabolicReason({
     name: "Peptideo X",
     category: "Peptídeo",
-    description: "Nao e vitamina. Este produto e um esteroide.",
+    description: "Nao e vitamina. O frasco e Anavar 10mg.",
   }));
+  assert.ok(catalogAnabolicReason({ name: "Esteroide anabolizante", category: "Medicamento" }));
   assert.ok(catalogAnabolicReason({ name: "Mesterol 50mg", category: "Medicamento" }));
   assert.ok(catalogAnabolicReason({ name: "Primabol 100mg", category: "Peptídeo" }));
   assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "http://10.0.0.1/antiga.jpg"), true);
