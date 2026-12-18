@@ -22,7 +22,7 @@ import { recordOrderActivity } from "../lib/order-activity";
 import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { allocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
 import { rememberIssuedPixTransaction } from "../lib/pix-issue";
-import { pixDuplicateHold } from "../lib/duplicate-order-payment-store";
+import { settlePixAgainstDuplicate } from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
 
@@ -269,10 +269,55 @@ router.post("/pix/callback/:token", async (req, res) => {
         .limit(1);
 
       if (existing[0] && existing[0].status !== "paid" && existing[0].status !== "completed") {
-        if ((await pixDuplicateHold(existing[0].id)).hold) {
+        const settled = await settlePixAgainstDuplicate({
+          orderId: existing[0].id,
+          amount: typeof body.amount === "number" ? body.amount : null,
+          transactionId: body.transactionId || null,
+          orderTotal: existing[0].total,
+          markPaid: async (writer, paidAmount) => {
+            const updated = await writer.update(ordersTable).set({
+              status: "paid",
+              ...(paidAmount ? { paidAmount } : {}),
+              updatedAt: new Date(),
+            }).where(and(
+              eq(ordersTable.id, existing[0].id),
+              notInArray(ordersTable.status, ["paid", "completed"]),
+            ));
+            return affectedRowsOf(updated);
+          },
+        });
+        if (settled.held) {
           res.json({ ok: true, held: true });
           return;
         }
+        if (settled.applied) {
+          await ensureOrderCommission(existing[0].id);
+          await consumePromoStockForPaidOrder(existing[0].id);
+          if (isStandardShipping(existing[0].shippingType)) void allocateShippingSlot(existing[0].id);
+          broadcastNotification({
+            type: "order_paid",
+            data: { transactionId: body.transactionId, status: "paid" },
+          });
+          void sendOutboundWebhook("order_paid", {
+            id: existing[0].id,
+            transactionId: body.transactionId,
+            status: "paid",
+            clientName: existing[0].clientName,
+            total: existing[0].total,
+            source: "legacy_pix_callback",
+          });
+          await queueOrderPaidWhatsapp(existing[0].id, true);
+          queueReportanaOrderSync(existing[0].id);
+          void recordOrderActivity({
+            orderId: existing[0].id,
+            type: "status",
+            label: "Pago (PIX)",
+            actorType: "webhook",
+            actorName: "PIX",
+          });
+        }
+        res.json({ ok: true, held: false });
+        return;
       }
 
       const updated = await db

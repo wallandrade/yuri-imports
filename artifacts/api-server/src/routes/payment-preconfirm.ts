@@ -43,8 +43,12 @@ import { paymentProofSha256, type DuplicateConflict } from "../lib/duplicate-ord
 import {
   duplicateErrorCode,
   duplicateHttpStatus,
+  listOpenPaymentHolds,
   loadDuplicateDecision,
+  readOpenHoldAmount,
+  recheckDuplicateLocked,
   recordPaymentProofHash,
+  releasePaymentHold,
 } from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
@@ -348,12 +352,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
     if (incomingProofHash) {
       const recorded = await recordPaymentProofHash(orderId, incomingProofHash, "preconfirm");
       if (recorded === "missing") {
-        await db.delete(orderPaymentPreconfirmsTable).where(eq(orderPaymentPreconfirmsTable.id, id));
-        res.status(503).json({
-          error: "MIGRATION_REQUIRED",
-          message: "Falta aplicar a migration do comprovante duplicado. Nenhum pedido foi alterado.",
-        });
-        return;
+        console.warn("[pagamento-duplicado] comprovante gravado sem a tabela de hash; a checagem de imagem repetida ficou de fora", { orderId });
       }
     }
 
@@ -469,6 +468,23 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
     const nextPreconfirmStatus = decision === "reject" || !eligible ? "rejected" : "approved";
 
     const claim = await db.transaction(async (tx) => {
+      if (decision === "approve") {
+        const freshDuplicate = await recheckDuplicateLocked(tx, {
+          orderId,
+          actor: "primary_approve",
+          actorIsPrimary: true,
+          releaseLegitimate,
+        });
+        if (freshDuplicate && (freshDuplicate.outcome === "hold" || freshDuplicate.outcome === "block_same_proof")) {
+          return {
+            duplicateHeld: freshDuplicate,
+            preconfirmRowsAffected: 0,
+            orderRowsAffected: 0,
+            confirmedDifference: 0,
+            paidAmount: null as number | null,
+          };
+        }
+      }
       const preResult = await tx.update(orderPaymentPreconfirmsTable).set({
         status: nextPreconfirmStatus,
         reviewedBy: scope.username,
@@ -525,6 +541,10 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
         updatedAt: new Date(),
       };
       if (plan.paidAmount != null && plan.paidAmount > 0) updates.paidAmount = plan.paidAmount.toFixed(2);
+      if (releaseLegitimate) {
+        const heldAmount = await readOpenHoldAmount(orderId);
+        if (heldAmount) updates.paidAmount = heldAmount;
+      }
       const copiedProof = orderProofFromPreconfirm(pending[0].proofUrl);
       if (copiedProof && !locked.proofUrl) updates.proofUrl = copiedProof;
 
@@ -548,6 +568,21 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       };
     });
 
+    if ("duplicateHeld" in claim && claim.duplicateHeld) {
+      recordAdminActivity(req, orderId, "payment_preconfirm", "Aprovação segurada", claim.duplicateHeld.message);
+      res.status(409).json({
+        ok: false,
+        error: duplicateErrorCode(claim.duplicateHeld),
+        message: claim.duplicateHeld.message,
+        conflicts: claim.duplicateHeld.conflicts,
+        held: claim.duplicateHeld.outcome === "hold",
+        preconfirmStatus: "pending_admin",
+        orderStatus: beforeStatus,
+        confirmPayment: false,
+      });
+      return;
+    }
+
     const resolution = resolveApprovalClaim({
       decision,
       orderStatus: beforeStatus,
@@ -557,6 +592,7 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
 
     if (resolution.runSideEffects) {
       await runPaidSideEffects(orderId, order);
+      if (releaseLegitimate) await releasePaymentHold(orderId, scope.username);
       const detail = manualPaidAuditDetail({
         confirmedDifference: claim.confirmedDifference,
         who: scope.username,
@@ -660,6 +696,16 @@ router.get("/admin/orders/:id/payment-preconfirm/proof", requireAdminAuth, async
     if (schemaFailure(res, err)) return;
     console.error("[preconfirm] proof read error");
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao abrir o comprovante." });
+  }
+});
+
+router.get("/admin/orders/payment-holds", requirePrimaryAdmin, async (_req, res) => {
+  try {
+    const items = await listOpenPaymentHolds();
+    res.json({ items });
+  } catch {
+    console.error("[pagamento-duplicado] lista de PIX segurado");
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao listar PIX segurado." });
   }
 });
 

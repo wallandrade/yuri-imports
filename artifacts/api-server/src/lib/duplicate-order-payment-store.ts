@@ -1,7 +1,9 @@
 import crypto from "crypto";
-import { pool } from "@workspace/db";
+import { db, pool } from "@workspace/db";
+import { sql } from "drizzle-orm";
 import { isMissingSchemaError } from "./admin-user-access";
 import { recordOrderActivity } from "./order-activity";
+import { paidAmountForConfirmedPix } from "./order-edit-surplus-policy";
 import {
   decideDuplicatePayment,
   normalizeCustomerDocument,
@@ -23,6 +25,11 @@ type OrderRow = {
   parentOrderId: string | null;
   clientName: string | null;
   total: string | number | null;
+  createdAt: Date | null;
+};
+
+type SqlExecutor = {
+  execute: (query: ReturnType<typeof sql>) => Promise<unknown>;
 };
 
 const PHONE_NORM = `CASE
@@ -34,8 +41,26 @@ END`;
 const PHONE_DIGITS = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(client_phone, '+', ''), '-', ''), '(', ''), ')', ''), ' ', ''), '.', ''), '/', '')";
 const DOC_DIGITS = "REPLACE(REPLACE(REPLACE(REPLACE(client_document, '.', ''), '-', ''), '/', ''), ' ', '')";
 
+const ORDER_COLUMNS = `id, order_number, seller_code, status, client_phone, client_document, parent_order_id, client_name, total, created_at`;
+
+let proofTableWarned = false;
+
+function warnProofTableMissing(): void {
+  if (proofTableWarned) return;
+  proofTableWarned = true;
+  console.warn("[pagamento-duplicado] tabela order_payment_proof_hashes ausente; a checagem de imagem repetida ficou de fora");
+}
+
 function asRows(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value as Array<Record<string, unknown>> : [];
+}
+
+function sqlRows(result: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(result)) return [];
+  const head = result[0];
+  if (Array.isArray(head)) return head as Array<Record<string, unknown>>;
+  if (head && typeof head === "object" && !("affectedRows" in head)) return result as Array<Record<string, unknown>>;
+  return [];
 }
 
 function text(value: unknown): string {
@@ -43,6 +68,12 @@ function text(value: unknown): string {
 }
 
 function mapOrder(row: Record<string, unknown>): OrderRow {
+  const rawCreated = row.created_at;
+  const createdAt = rawCreated instanceof Date
+    ? rawCreated
+    : rawCreated
+      ? new Date(String(rawCreated))
+      : null;
   return {
     id: text(row.id),
     orderNumber: row.order_number == null ? null : text(row.order_number),
@@ -53,11 +84,12 @@ function mapOrder(row: Record<string, unknown>): OrderRow {
     parentOrderId: text(row.parent_order_id) || null,
     clientName: text(row.client_name) || null,
     total: row.total == null ? null : text(row.total),
+    createdAt: createdAt && Number.isFinite(createdAt.getTime()) ? createdAt : null,
   };
 }
 
-async function queryRows(sql: string, params: unknown[]): Promise<Array<Record<string, unknown>>> {
-  const [rows] = await pool.query(sql, params);
+async function queryRows(sqlText: string, params: unknown[]): Promise<Array<Record<string, unknown>>> {
+  const [rows] = await pool.query(sqlText, params);
   return asRows(rows);
 }
 
@@ -93,13 +125,13 @@ function toView(order: OrderRow, names: Map<string, string>, preconfirmed: boole
     proofHashes,
     clientName: order.clientName,
     total: order.total,
+    createdAt: order.createdAt,
   };
 }
 
 async function loadOrder(orderId: string): Promise<OrderRow | null> {
   const rows = await queryRows(
-    `SELECT id, order_number, seller_code, status, client_phone, client_document, parent_order_id, client_name, total
-     FROM orders WHERE id = ? LIMIT 1`,
+    `SELECT ${ORDER_COLUMNS} FROM orders WHERE id = ? LIMIT 1`,
     [orderId],
   );
   return rows[0] ? mapOrder(rows[0]) : null;
@@ -109,21 +141,25 @@ async function loadSiblings(order: OrderRow): Promise<OrderRow[]> {
   const phone = normalizeCustomerPhone(order.phone);
   const document = normalizeCustomerDocument(order.document);
   if (!phone && !document) return [];
+  const created = order.createdAt ?? new Date();
   const rows = await queryRows(
-    `SELECT id, order_number, seller_code, status, client_phone, client_document, parent_order_id, client_name, total
+    `SELECT id, order_number, seller_code, status, client_phone, client_document, parent_order_id, client_name, total, created_at
      FROM (
-       SELECT id, order_number, seller_code, status, client_phone, client_document, parent_order_id, client_name, total,
+       SELECT ${ORDER_COLUMNS},
          ${PHONE_DIGITS} AS phone_digits,
          ${DOC_DIGITS} AS doc_digits
        FROM orders
        WHERE id <> ?
          AND (parent_order_id IS NULL OR parent_order_id = '')
          AND status NOT IN ('cancelled', 'cancelado', 'canceled')
+         AND created_at >= DATE_SUB(?, INTERVAL 48 HOUR)
+         AND created_at <= DATE_ADD(?, INTERVAL 48 HOUR)
      ) candidates
      WHERE (? <> '' AND CHAR_LENGTH(phone_digits) >= 10 AND ${PHONE_NORM} = ?)
         OR (? <> '' AND CHAR_LENGTH(doc_digits) IN (11, 14) AND doc_digits = ?)
+     ORDER BY created_at DESC
      LIMIT 40`,
-    [order.id, phone, phone, document, document],
+    [order.id, created, created, phone, phone, document, document],
   );
   return rows.map(mapOrder);
 }
@@ -170,7 +206,10 @@ async function loadProofHashes(orderIds: string[], extraHashes: string[]): Promi
       rows: rows.map((row) => ({ orderId: text(row.order_id), sha256: text(row.sha256).toLowerCase() })).filter((row) => row.orderId && row.sha256),
     };
   } catch (err) {
-    if (isMissingSchemaError(err)) return { ready: false, rows: [] };
+    if (isMissingSchemaError(err)) {
+      warnProofTableMissing();
+      return { ready: false, rows: [] };
+    }
     throw err;
   }
 }
@@ -180,8 +219,7 @@ async function ordersById(ids: string[]): Promise<Map<string, OrderRow>> {
   const map = new Map<string, OrderRow>();
   if (unique.length === 0) return map;
   const rows = await queryRows(
-    `SELECT id, order_number, seller_code, status, client_phone, client_document, parent_order_id, client_name, total
-     FROM orders WHERE id IN (${unique.map(() => "?").join(", ")})`,
+    `SELECT ${ORDER_COLUMNS} FROM orders WHERE id IN (${unique.map(() => "?").join(", ")})`,
     unique,
   );
   for (const row of rows) {
@@ -264,7 +302,10 @@ export async function recordPaymentProofHash(orderId: string, sha256: string, so
     );
     return "ok";
   } catch (err) {
-    if (isMissingSchemaError(err)) return "missing";
+    if (isMissingSchemaError(err)) {
+      warnProofTableMissing();
+      return "missing";
+    }
     const record = err as { code?: string; message?: string };
     if (record.code === "ER_DUP_ENTRY" || /duplicate/i.test(String(record.message || ""))) return "ok";
     throw err;
@@ -273,39 +314,299 @@ export async function recordPaymentProofHash(orderId: string, sha256: string, so
 
 export function duplicateHttpStatus(decision: DuplicateDecision): number | null {
   if (decision.outcome === "hold" || decision.outcome === "block_same_proof") return 409;
-  if (decision.outcome === "registry_missing") return 503;
   return null;
 }
 
 /**
- * PIX que confirmaria um segundo pedido fica segurado.
- * Falha da consulta não desfaz PIX antigo: a confirmação segue.
+ * Dentro da transação que vai marcar pago: trava este pedido e os irmãos
+ * na ordem do id, relê o status e só então decide. A segunda confirmação
+ * espera o commit da primeira.
  */
-export async function pixDuplicateHold(orderId: string): Promise<{ hold: boolean; message: string }> {
-  try {
-    const decision = await loadDuplicateDecision({ orderId, actor: "pix" });
-    if (!decision || (decision.outcome !== "hold" && decision.outcome !== "block_same_proof")) {
-      return { hold: false, message: "" };
+export async function recheckDuplicateLocked(
+  tx: SqlExecutor,
+  input: {
+    orderId: string;
+    actor: DuplicateActor;
+    incomingProofHash?: string | null;
+    releaseLegitimate?: boolean;
+    actorIsPrimary?: boolean;
+  },
+): Promise<DuplicateDecision | null> {
+  const id = String(input.orderId || "").trim();
+  if (!id) return null;
+  const currentRows = sqlRows(await tx.execute(sql`
+    SELECT ${sql.raw(ORDER_COLUMNS)}
+    FROM orders
+    WHERE id = ${id}
+    LIMIT 1
+  `));
+  const order = currentRows[0] ? mapOrder(currentRows[0]) : null;
+  if (!order) return null;
+  const phone = normalizeCustomerPhone(order.phone);
+  const document = normalizeCustomerDocument(order.document);
+  const created = order.createdAt ?? new Date();
+  let siblingIds: string[] = [];
+  if (phone || document) {
+    const found = await queryRows(
+      `SELECT id
+       FROM (
+         SELECT id, created_at,
+           ${PHONE_DIGITS} AS phone_digits,
+           ${DOC_DIGITS} AS doc_digits
+         FROM orders
+         WHERE id <> ?
+           AND (parent_order_id IS NULL OR parent_order_id = '')
+           AND status NOT IN ('cancelled', 'cancelado', 'canceled')
+           AND created_at >= DATE_SUB(?, INTERVAL 48 HOUR)
+           AND created_at <= DATE_ADD(?, INTERVAL 48 HOUR)
+       ) candidates
+       WHERE (? <> '' AND CHAR_LENGTH(phone_digits) >= 10 AND ${PHONE_NORM} = ?)
+          OR (? <> '' AND CHAR_LENGTH(doc_digits) IN (11, 14) AND doc_digits = ?)
+       ORDER BY created_at DESC
+       LIMIT 40`,
+      [order.id, created, created, phone, phone, document, document],
+    );
+    siblingIds = found.map((row) => text(row.id)).filter(Boolean);
+  }
+  const lockIds = Array.from(new Set([order.id, ...siblingIds])).sort();
+  const locked = sqlRows(await tx.execute(sql`
+    SELECT ${sql.raw(ORDER_COLUMNS)}
+    FROM orders
+    WHERE id IN (${sql.join(lockIds.map((item) => sql`${item}`), sql`, `)})
+    ORDER BY id
+    FOR UPDATE
+  `));
+  const lockedRows = locked.map(mapOrder);
+  const freshOrder = lockedRows.find((row) => row.id === order.id) || order;
+  const siblings = lockedRows.filter((row) => row.id !== freshOrder.id);
+  const incoming = String(input.incomingProofHash || "").trim().toLowerCase();
+  const hashLoad = await loadProofHashes(
+    [freshOrder.id, ...siblings.map((item) => item.id)],
+    incoming ? [incoming] : [],
+  );
+  const pending = await preconfirmedIds([freshOrder.id, ...siblings.map((item) => item.id)]);
+  const names = await sellerNameMap([freshOrder, ...siblings].map((item) => text(item.sellerCode)));
+  const hashesByOrder = new Map<string, string[]>();
+  for (const row of hashLoad.rows) {
+    const list = hashesByOrder.get(row.orderId) || [];
+    list.push(row.sha256);
+    hashesByOrder.set(row.orderId, list);
+  }
+  const view = toView(freshOrder, names, pending.has(freshOrder.id), hashesByOrder.get(freshOrder.id) || []);
+  const others = siblings.map((item) => toView(item, names, pending.has(item.id), hashesByOrder.get(item.id) || []));
+  const own = new Set([incoming, ...view.proofHashes].filter(Boolean));
+  const proofOwners: DuplicateConflict[] = [];
+  if (hashLoad.ready) {
+    for (const other of others) {
+      if (!other.proofHashes.some((hash) => own.has(hash))) continue;
+      if (String(other.parentOrderId || "").trim()) continue;
+      if (other.status === "cancelled" || other.status === "cancelado" || other.status === "canceled") continue;
+      proofOwners.push({
+        orderId: other.id,
+        orderNumber: other.orderNumber,
+        sellerCode: other.sellerCode,
+        sellerName: other.sellerName || other.sellerCode,
+        state: other.status === "paid" || other.status === "completed" ? "paid" : "preconfirmed",
+        clientName: other.clientName ? String(other.clientName) : null,
+        total: other.total ?? null,
+        status: other.status,
+      });
     }
-    await recordOrderActivity({
-      orderId,
-      type: "status",
-      label: "PIX segurado",
-      actorType: "webhook",
-      actorName: "PIX",
-      detail: decision.message,
+  }
+  return decideDuplicatePayment({
+    actor: input.actor,
+    order: view,
+    others,
+    incomingProofHash: incoming || null,
+    proofOwners,
+    releaseLegitimate: input.releaseLegitimate,
+    actorIsPrimary: input.actorIsPrimary,
+    proofRegistryReady: hashLoad.ready,
+  });
+}
+
+export type PaymentHoldItem = {
+  orderId: string;
+  orderNumber: string | null;
+  clientName: string | null;
+  sellerCode: string | null;
+  sellerName: string | null;
+  amount: string | null;
+  transactionId: string | null;
+  otherOrderId: string | null;
+  otherOrderNumber: string | null;
+  otherSellerName: string | null;
+  message: string | null;
+  createdAt: string | null;
+};
+
+async function savePaymentHold(input: {
+  orderId: string;
+  amount: string | null;
+  transactionId: string | null;
+  decision: DuplicateDecision;
+}): Promise<void> {
+  const other = input.decision.conflicts[0];
+  const amount = input.amount;
+  const transactionId = String(input.transactionId || "").trim() || null;
+  try {
+    await pool.query(
+      `INSERT INTO order_payment_holds
+        (id, order_id, status, source, amount, transaction_id, other_order_id, other_order_number, other_seller_name, message)
+       VALUES (?, ?, 'held', 'pix', ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         amount = IF(amount IS NULL OR amount = 0, VALUES(amount), amount),
+         transaction_id = IF(transaction_id IS NULL OR transaction_id = '', VALUES(transaction_id), transaction_id),
+         other_order_id = VALUES(other_order_id),
+         other_order_number = VALUES(other_order_number),
+         other_seller_name = VALUES(other_seller_name),
+         message = VALUES(message)`,
+      [
+        crypto.randomBytes(16).toString("hex"),
+        input.orderId,
+        amount,
+        transactionId,
+        other?.orderId || null,
+        other?.orderNumber == null ? null : String(other.orderNumber),
+        other?.sellerName || null,
+        input.decision.message,
+      ],
+    );
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      console.warn("[pagamento-duplicado] tabela order_payment_holds ausente; o valor ficou só na atividade do pedido");
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
+  try {
+    const rows = await queryRows(
+      `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
+              h.other_seller_name, h.message, h.created_at,
+              o.order_number, o.client_name, o.seller_code
+       FROM order_payment_holds h
+       JOIN orders o ON o.id = h.order_id
+       WHERE h.status = 'held'
+       ORDER BY h.created_at DESC
+       LIMIT 50`,
+      [],
+    );
+    const names = await sellerNameMap(rows.map((row) => text(row.seller_code)));
+    return rows.map((row) => {
+      const sellerCode = normalizeSellerCode(row.seller_code);
+      return {
+        orderId: text(row.order_id),
+        orderNumber: row.order_number == null ? null : text(row.order_number),
+        clientName: text(row.client_name) || null,
+        sellerCode: sellerCode || null,
+        sellerName: names.get(sellerCode) || sellerCode || null,
+        amount: row.amount == null ? null : text(row.amount),
+        transactionId: text(row.transaction_id) || null,
+        otherOrderId: text(row.other_order_id) || null,
+        otherOrderNumber: text(row.other_order_number) || null,
+        otherSellerName: text(row.other_seller_name) || null,
+        message: text(row.message) || null,
+        createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
+      };
     });
-    console.warn("[PIX] pagamento segurado por outro pedido do mesmo cliente", { orderId });
-    return { hold: true, message: decision.message };
-  } catch {
+  } catch (err) {
+    if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
+}
+
+export async function readOpenHoldAmount(orderId: string): Promise<string | null> {
+  try {
+    const rows = await queryRows(
+      `SELECT amount FROM order_payment_holds WHERE order_id = ? AND status = 'held' ORDER BY created_at DESC LIMIT 1`,
+      [orderId],
+    );
+    const amount = text(rows[0]?.amount);
+    return amount || null;
+  } catch (err) {
+    if (isMissingSchemaError(err)) return null;
+    throw err;
+  }
+}
+
+export async function releasePaymentHold(orderId: string, releasedBy: string): Promise<void> {
+  try {
+    await pool.query(
+      `UPDATE order_payment_holds
+       SET status = 'released', released_at = CURRENT_TIMESTAMP, released_by = ?
+       WHERE order_id = ? AND status = 'held'`,
+      [releasedBy.slice(0, 255), orderId],
+    );
+  } catch (err) {
+    if (isMissingSchemaError(err)) return;
+    throw err;
+  }
+}
+
+type PaidWriter = {
+  update: typeof db.update;
+};
+
+/**
+ * Confere de novo com as linhas travadas e, se for o caso, marca pago
+ * na mesma transação. PIX já pago não é reaberto: a decisão recusa
+ * marcar de novo e o UPDATE exige status ainda em aberto.
+ */
+export async function settlePixAgainstDuplicate(input: {
+  orderId: string;
+  amount?: number | string | null;
+  transactionId?: string | null;
+  orderTotal?: number | string | null;
+  existingPaidAmount?: number | string | null;
+  markPaid: (tx: PaidWriter, paidAmount: string | null) => Promise<number>;
+}): Promise<{ held: boolean; applied: boolean; message: string }> {
+  const paidAmount = paidAmountForConfirmedPix({
+    gatewayAmount: input.amount,
+    orderTotal: input.orderTotal,
+    existingPaidAmount: input.existingPaidAmount,
+  });
+  try {
+    return await db.transaction(async (tx) => {
+      const decision = await recheckDuplicateLocked(tx, { orderId: input.orderId, actor: "pix" });
+      if (decision && (decision.outcome === "hold" || decision.outcome === "block_same_proof")) {
+        await savePaymentHold({
+          orderId: input.orderId,
+          amount: paidAmount,
+          transactionId: input.transactionId || null,
+          decision,
+        });
+        const detail = [
+          decision.message,
+          paidAmount ? `Valor recebido: R$ ${paidAmount}.` : "",
+          input.transactionId ? `Transação: ${input.transactionId}.` : "",
+        ].filter(Boolean).join(" ");
+        await recordOrderActivity({
+          orderId: input.orderId,
+          type: "status",
+          label: "PIX segurado",
+          actorType: "webhook",
+          actorName: "PIX",
+          detail,
+        });
+        console.warn("[PIX] pagamento segurado por outro pedido do mesmo cliente", { orderId: input.orderId });
+        return { held: true, applied: false, message: decision.message };
+      }
+      if (decision && !decision.marksPaid) return { held: false, applied: false, message: "" };
+      const affected = await input.markPaid(tx, paidAmount);
+      return { held: false, applied: affected === 1, message: "" };
+    });
+  } catch (err) {
     console.error("[PIX] checagem de pedido duplicado falhou; a confirmação segue");
-    return { hold: false, message: "" };
+    const affected = await input.markPaid(db, paidAmount);
+    return { held: false, applied: affected === 1, message: "" };
   }
 }
 
 export function duplicateErrorCode(decision: DuplicateDecision): string | undefined {
   if (decision.outcome === "hold") return "DUPLICATE_PAYMENT_HOLD";
   if (decision.outcome === "block_same_proof") return "DUPLICATE_PROOF";
-  if (decision.outcome === "registry_missing") return "MIGRATION_REQUIRED";
   return undefined;
 }

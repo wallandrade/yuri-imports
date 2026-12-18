@@ -984,6 +984,7 @@ import { AdminLayout } from "@/components/layout/AdminLayout";
 import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
+import { AdminHeldPixCard } from "@/components/admin/AdminHeldPixCard";
 import { PreconfirmProofError, preconfirmProofClientError, preparePreconfirmProofFile } from "@/lib/preconfirm-proof";
 import { duplicateWarningFromConflicts, type PaymentConflict } from "@/lib/duplicate-payment-warning";
 import { navItemByTab, pathForTab, PRIMARY_ONLY_TABS, resolveAdminPath, type TabType } from "@/pages/admin/adminNav";
@@ -5816,6 +5817,12 @@ export default function Admin() {
               markSentBusyId={shopeeBoardSentId}
             />
             {isPrimary && !sellerStaff ? (
+              <>
+              <AdminHeldPixCard
+                headers={authHeaders}
+                onUnauthorized={handleUnauthorized}
+                reloadToken={preconfirmReload}
+              />
               <AdminPreconfirmQueueCard
                 headers={authHeaders}
                 onUnauthorized={handleUnauthorized}
@@ -5835,6 +5842,7 @@ export default function Admin() {
                 onPhotoHover={setDashboardPhotoHover}
                 onPhotoHoverEnd={() => setDashboardPhotoHover(null)}
               />
+              </>
             ) : null}
           </div>
           <SendQueueCard

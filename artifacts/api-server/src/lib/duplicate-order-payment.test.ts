@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applySerializedPaymentClaims,
   conflictFromOrder,
   decideDuplicatePayment,
+  DUPLICATE_ORDER_WINDOW_MS,
+  isInsideDuplicateWindow,
   normalizeCustomerDocument,
   normalizeCustomerPhone,
   paymentProofSha256,
@@ -255,7 +258,72 @@ test("pré-confirmação avisa e não marca pago quando o outro já está pago",
   assert.match(decision.message, /Poly/);
 });
 
-test("comprovante sem a tabela nova não confirma", () => {
+test("cliente recorrente: pedido pago antigo de outra vendedora não segura o pedido novo", () => {
+  const now = Date.parse("2026-12-18T15:00:00.000Z");
+  const oldPaid = order({
+    id: "poly-antiga",
+    orderNumber: 4,
+    sellerCode: "poly",
+    sellerName: "Poly",
+    status: "paid",
+    createdAt: new Date(now - DUPLICATE_ORDER_WINDOW_MS - 60 * 60 * 1000).toISOString(),
+  });
+  const fresh = order({
+    id: "larissa-nova",
+    orderNumber: 80,
+    sellerCode: "larissa",
+    sellerName: "Larissa",
+    status: "awaiting_payment",
+    createdAt: new Date(now).toISOString(),
+  });
+  assert.equal(isInsideDuplicateWindow(fresh.createdAt, oldPaid.createdAt), false);
+  const pix = decideDuplicatePayment({ actor: "pix", order: fresh, others: [oldPaid] });
+  assert.equal(pix.outcome, "allow");
+  assert.equal(pix.marksPaid, true);
+  assert.equal(pix.grantsCommission, true);
+  assert.equal(oldPaid.status, "paid");
+
+  const near = order({
+    ...oldPaid,
+    id: "poly-perto",
+    orderNumber: 79,
+    status: "paid",
+    createdAt: new Date(now - DUPLICATE_ORDER_WINDOW_MS + 60 * 1000).toISOString(),
+  });
+  const held = decideDuplicatePayment({ actor: "pix", order: fresh, others: [near] });
+  assert.equal(held.outcome, "hold");
+  assert.equal(held.marksPaid, false);
+});
+
+test("duas confirmações ao mesmo tempo: a trava deixa só a primeira marcar pago", () => {
+  const createdAt = "2026-12-18T15:00:00.000Z";
+  const poly = order({ id: "poly-1", orderNumber: 10, sellerCode: "poly", sellerName: "Poly", status: "pending", createdAt });
+  const larissa = order({
+    id: "larissa-1",
+    orderNumber: 11,
+    sellerCode: "larissa",
+    sellerName: "Larissa",
+    status: "pending",
+    preconfirmed: true,
+    createdAt,
+  });
+  const [first, second] = applySerializedPaymentClaims({
+    orders: [poly, larissa],
+    claims: [
+      { orderId: "poly-1", actor: "trusted_mark_paid" },
+      { orderId: "larissa-1", actor: "primary_approve", actorIsPrimary: true },
+    ],
+  });
+  assert.equal(first.decision.marksPaid, true);
+  assert.equal(first.decision.grantsCommission, true);
+  assert.equal(first.statusAfter, "paid");
+  assert.equal(second.decision.outcome, "hold");
+  assert.equal(second.decision.marksPaid, false);
+  assert.equal(second.decision.grantsCommission, false);
+  assert.equal(second.statusAfter, "pending");
+});
+
+test("comprovante sem a tabela nova não trava a confirmação", () => {
   const larissa = order({ id: "larissa-1", orderNumber: 11, sellerCode: "larissa", sellerName: "Larissa" });
   const decision = decideDuplicatePayment({
     actor: "proof_upload",
@@ -264,6 +332,7 @@ test("comprovante sem a tabela nova não confirma", () => {
     incomingProofHash: "abc",
     proofRegistryReady: false,
   });
-  assert.equal(decision.outcome, "registry_missing");
-  assert.equal(decision.marksPaid, false);
+  assert.equal(decision.outcome, "allow");
+  assert.equal(decision.marksPaid, true);
+  assert.equal(decision.grantsCommission, true);
 });

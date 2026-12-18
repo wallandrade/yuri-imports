@@ -19,6 +19,9 @@ export type DuplicateActor =
   | "pix"
   | "proof_upload";
 
+/** Pedidos do mesmo cliente só se cruzam dentro desta janela, contada da criação de cada um. */
+export const DUPLICATE_ORDER_WINDOW_MS = 48 * 60 * 60 * 1000;
+
 export type DuplicateOrderView = {
   id: string;
   orderNumber: string | number | null;
@@ -32,6 +35,7 @@ export type DuplicateOrderView = {
   proofHashes: string[];
   clientName?: string | null;
   total?: string | number | null;
+  createdAt?: string | Date | null;
 };
 
 export type DuplicateConflict = {
@@ -46,7 +50,7 @@ export type DuplicateConflict = {
 };
 
 export type DuplicateDecision = {
-  outcome: "allow" | "warn" | "hold" | "block_same_proof" | "registry_missing";
+  outcome: "allow" | "warn" | "hold" | "block_same_proof";
   conflicts: DuplicateConflict[];
   /** Comissão da vendedora deste pedido nesta tentativa. Falso enquanto segurado. */
   grantsCommission: boolean;
@@ -78,6 +82,23 @@ export function normalizeSellerCode(raw: unknown): string {
 
 export function paymentProofSha256(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+export function duplicateOrderCreatedAt(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const time = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  return Number.isFinite(time) ? time : null;
+}
+
+/**
+ * Sem data nos dois lados, a comparação segue (os testes antigos e um pedido sem created_at).
+ * Com as duas datas, só entra quem nasceu a até 48 horas do outro.
+ */
+export function isInsideDuplicateWindow(orderCreatedAt: unknown, otherCreatedAt: unknown): boolean {
+  const left = duplicateOrderCreatedAt(orderCreatedAt);
+  const right = duplicateOrderCreatedAt(otherCreatedAt);
+  if (left == null || right == null) return true;
+  return Math.abs(left - right) <= DUPLICATE_ORDER_WINDOW_MS;
 }
 
 function sameCustomer(left: DuplicateOrderView, right: DuplicateOrderView): boolean {
@@ -152,6 +173,7 @@ function relevantConflicts(order: DuplicateOrderView, others: DuplicateOrderView
     if (!other || other.id === order.id) continue;
     if (String(other.parentOrderId || "").trim()) continue;
     if (isCancelledStatus(other.status)) continue;
+    if (!isInsideDuplicateWindow(order.createdAt, other.createdAt)) continue;
     if (!differentSeller(order, other) || !sameCustomer(order, other)) continue;
     if (isPaidStatus(other.status)) {
       found.push(conflictFromOrder(other, "paid"));
@@ -183,20 +205,12 @@ export function decideDuplicatePayment(input: {
   const order = input.order;
   const incoming = String(input.incomingProofHash || "").trim().toLowerCase();
   const registryReady = input.proofRegistryReady !== false;
-  if (incoming && !registryReady) {
-    return {
-      outcome: "registry_missing",
-      conflicts: [],
-      grantsCommission: false,
-      marksPaid: false,
-      message: "Falta aplicar a migration do comprovante duplicado. Nenhum pedido foi alterado.",
-    };
-  }
-
   const ownHashes = new Set(
     [...order.proofHashes, incoming].map((hash) => String(hash || "").trim().toLowerCase()).filter(Boolean),
   );
-  const proofOwner = (input.proofOwners || []).find((owner) => owner.orderId !== order.id);
+  const proofOwner = registryReady
+    ? (input.proofOwners || []).find((owner) => owner.orderId !== order.id)
+    : undefined;
   if (ownHashes.size > 0 && proofOwner) {
     return {
       outcome: "block_same_proof",
@@ -251,4 +265,35 @@ export function decideDuplicatePayment(input: {
 /** A comissão da vendedora só existe no pedido que ficou pago. Segurado fica de fora. */
 export function sellerCommissionEligible(status: unknown, grantsCommission: boolean): boolean {
   return isPaidStatus(status) && grantsCommission;
+}
+
+/**
+ * A trava do banco faz a segunda confirmação esperar a primeira commit.
+ * Esta função é essa ordem: cada tentativa lê o status que a anterior gravou.
+ */
+export function applySerializedPaymentClaims(input: {
+  orders: DuplicateOrderView[];
+  claims: Array<{
+    orderId: string;
+    actor: DuplicateActor;
+    actorIsPrimary?: boolean;
+    releaseLegitimate?: boolean;
+  }>;
+}): Array<{ orderId: string; decision: DuplicateDecision; statusAfter: string }> {
+  const rows = input.orders.map((row) => ({ ...row }));
+  const out: Array<{ orderId: string; decision: DuplicateDecision; statusAfter: string }> = [];
+  for (const claim of input.claims) {
+    const current = rows.find((row) => row.id === claim.orderId);
+    if (!current) continue;
+    const decision = decideDuplicatePayment({
+      actor: claim.actor,
+      order: current,
+      others: rows.filter((row) => row.id !== current.id),
+      actorIsPrimary: claim.actorIsPrimary,
+      releaseLegitimate: claim.releaseLegitimate,
+    });
+    if (decision.marksPaid) current.status = "paid";
+    out.push({ orderId: current.id, decision, statusAfter: current.status });
+  }
+  return out;
 }
