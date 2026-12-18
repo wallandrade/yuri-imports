@@ -86,6 +86,8 @@ const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\boximetolon\w*/, "oximetolona"],
   [/\bboldenon\w*/, "boldenona"],
   [/\bmesterolon\w*/, "mesterolona"],
+  [/\bmesterol\w*/, "mesterolona"],
+  [/\bprimabol\w*/, "primobolan"],
   [/\btestosteron\w*/, "testosterona"],
   [/\bdurateston\b/, "durateston"],
   [/\bsustanon\b/, "sustanon"],
@@ -144,13 +146,14 @@ function categoryFold(value: unknown): string {
   return foldCatalogKey(value).replace(/\s+/g, "");
 }
 
-function steroidMatch(text: string, pattern: RegExp): boolean {
+function steroidMatch(text: string, pattern: RegExp, label: string): boolean {
   const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
   const re = new RegExp(pattern.source, flags);
   for (const match of text.matchAll(re)) {
     const start = match.index ?? 0;
-    const before = text.slice(Math.max(0, start - 60), start);
-    if (/\bnao\b/.test(before)) continue;
+    const before = text.slice(Math.max(0, start - 80), start);
+    const generic = label === "anabolizante" || label === "esteroide";
+    if (generic && /\bnao e\b(?:\s+\w+){0,8}\s*$/.test(before)) continue;
     return true;
   }
   return false;
@@ -171,12 +174,12 @@ export function catalogAnabolicReason(product: {
   const fromSupplier = anabolicExclusion(name, category);
   if (fromSupplier) return fromSupplier;
   const foldedName = foldCatalogKey(`${name} ${category}`);
-  if (steroidMatch(foldedName, CATALOG_STEROID_LAB_IN_NAME)) {
+  if (steroidMatch(foldedName, CATALOG_STEROID_LAB_IN_NAME, "laboratorio")) {
     return "Anabolizante ou esteroide pelo nome.";
   }
   const folded = foldCatalogKey(`${name} ${product.brand ?? ""} ${product.description ?? ""} ${category}`);
   for (const [pattern, label] of CATALOG_STEROID_TERMS) {
-    if (steroidMatch(folded, pattern)) return `Anabolizante ou esteroide: ${label}.`;
+    if (steroidMatch(folded, pattern, label)) return `Anabolizante ou esteroide: ${label}.`;
   }
   return null;
 }
@@ -423,6 +426,12 @@ export function catalogSavedImageAllowed(image: string | null | undefined): bool
   if (/^data:image\//i.test(value)) return true;
   if (/^https?:\/\//i.test(value)) return isPublicImageUrl(value);
   return false;
+}
+
+/** A foto que já estava gravada pode ser reenviada. Só um endereço novo passa na regra. */
+export function catalogImageUpdateAllowed(current: string | null | undefined, next: string | null | undefined): boolean {
+  if ((current ?? "") === (next ?? "")) return true;
+  return catalogSavedImageAllowed(next);
 }
 
 export const CATALOG_RATE_WINDOW_MS = 10 * 60 * 1000;

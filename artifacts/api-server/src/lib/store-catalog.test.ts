@@ -11,6 +11,7 @@ import {
   catalogUnitPrice,
   catalogHostname,
   catalogPinAddress,
+  catalogImageUpdateAllowed,
   catalogSavedImageAllowed,
   takeCatalogRate,
   CATALOG_PDF_MAX,
@@ -57,6 +58,15 @@ test("categoria Ergogenicos inteira fica de fora, e o esteroide em Medicamento t
     category: "Peptídeo",
     description: "O GHK-Cu nao e um hormonio nem um esteroide anabolizante.",
   }), null);
+  assert.ok(catalogAnabolicReason({
+    name: "Nao e vitamina. Anavar 10mg",
+    category: "Medicamento",
+  }));
+  assert.ok(catalogAnabolicReason({ name: "Mesterol 50mg", category: "Medicamento" }));
+  assert.ok(catalogAnabolicReason({ name: "Primabol 100mg", category: "Peptídeo" }));
+  assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "http://10.0.0.1/antiga.jpg"), true);
+  assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "http://127.0.0.1/nova.jpg"), false);
+  assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "https://cdn.example.com/nova.jpg"), true);
   assert.equal(isStoreCatalogProduct(product({ id: "off", name: "TG 15mg", isActive: false })), false);
   assert.equal(isStoreCatalogProduct(product({ id: "out", name: "TG 15mg", isSoldOut: true })), true);
 });

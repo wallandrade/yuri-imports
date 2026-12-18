@@ -13,7 +13,7 @@ import { loadPageStockViews, schedulePageStockSweep } from "../lib/page-stock";
 import { publicPageStockPayload } from "../lib/page-stock-logic";
 import { parseVariantGroups, type ProductVariantGroup as ProductVariantGroupInput } from "../lib/variant-groups";
 import { catalogGrantAllows, catalogGrantSecretFromEnv, parseCatalogIds, signCatalogGrant } from "../lib/site-catalog-access";
-import { catalogSavedImageAllowed } from "../lib/store-catalog";
+import { catalogImageUpdateAllowed, catalogSavedImageAllowed } from "../lib/store-catalog";
 import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
@@ -744,9 +744,12 @@ router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, asyn
         image: string | null; isActive: boolean; isSoldOut: boolean; isLaunch: boolean; showStockQuantity: boolean; showPageStock: boolean; sortOrder: number;
       }>;
 
-    if (image !== undefined && !catalogSavedImageAllowed(image)) {
-      res.status(400).json({ error: "INVALID_IMAGE", message: "A imagem precisa ser um endereço http ou https público, nas portas 80 ou 443." });
-      return;
+    if (image !== undefined) {
+      const [currentImage] = await db.select({ image: productsTable.image }).from(productsTable).where(eq(productsTable.id, id)).limit(1);
+      if (!catalogImageUpdateAllowed(currentImage?.image, image)) {
+        res.status(400).json({ error: "INVALID_IMAGE", message: "A imagem precisa ser um endereço http ou https público, nas portas 80 ou 443." });
+        return;
+      }
     }
 
     const updates: Partial<typeof productsTable.$inferInsert> = { updatedAt: new Date() };

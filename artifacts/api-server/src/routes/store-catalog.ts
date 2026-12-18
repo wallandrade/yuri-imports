@@ -437,8 +437,8 @@ router.get("/catalogo/pdf", async (req, res) => {
         if (typeof product.image === "string" && product.image.startsWith("data:image/")) rawImages.set(product.id, product.image);
       }
       const deadline = Date.now() + IMAGE_DEADLINE_MS;
-      const images = await loadLineImages(lines, rawImages, deadline);
       const logo = branding.logoUrl ? await cachedThumb(branding.logoUrl, false, deadline) : null;
+      const images = await loadLineImages(lines, rawImages, deadline);
       const built = await buildStoreCatalogPdf({
         lines,
         selectedAll: selected === "all",
