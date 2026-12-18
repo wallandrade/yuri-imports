@@ -48,7 +48,8 @@ const BLOCKED_CATEGORY_FOLDS = new Set([
 /**
  * Nomes comerciais, substâncias e abreviações. Vale no nome, na marca e na descrição.
  * Abreviação curta exige palavra inteira: "testo" não pega testosterona, e "t e" é o "T.E.".
- * A marca Landerlan sozinha não entra aqui.
+ * A grafia antiga de laboratório (oxitolan, decaland, testoland e as outras) pega o termo
+ * mesmo colado a outras letras, como em Oxitoland. A marca Landerlan sozinha não entra aqui.
  */
 const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\banavar\b/, "oxandrolona"],
@@ -66,13 +67,13 @@ const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\bundercanoato\b/, "undecanoato"],
   [/\bment\b/, "ment"],
   [/\boxandrolon\w*/, "oxandrolona"],
-  [/\benantato\b/, "enantato"],
+  [/enantato/, "enantato"],
   [/\benanthate\b/, "enantato"],
-  [/\bcipionato\b/, "cipionato"],
+  [/cipionato/, "cipionato"],
   [/\bcypionate\b/, "cipionato"],
-  [/\bpropionato\b/, "propionato"],
+  [/propionato/, "propionato"],
   [/\bpropionate\b/, "propionato"],
-  [/\bdecanoato\b/, "decanoato"],
+  [/decanoato/, "decanoato"],
   [/\bnandrolon\w*/, "nandrolona"],
   [/\btrembolon\w*/, "trembolona"],
   [/\btrenbolon\w*/, "trembolona"],
@@ -80,14 +81,14 @@ const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\bdrostanolon\w*/, "drostanolona"],
   [/\bmetenolon\w*/, "metenolona"],
   [/\bestanozol\w*/, "estanozolol"],
-  [/\bstanozol\w*/, "estanozolol"],
+  [/stanozol/, "estanozolol"],
   [/\bmetandrostenolon\w*/, "metandrostenolona"],
   [/\bmetandienon\w*/, "metandrostenolona"],
   [/\boximetolon\w*/, "oximetolona"],
   [/\bboldenon\w*/, "boldenona"],
-  [/\bmesterolon\w*/, "mesterolona"],
+  [/mesterolon/, "mesterolona"],
   [/\bmesterol\w*/, "mesterolona"],
-  [/\bprimabol\w*/, "primobolan"],
+  [/primabol/, "primobolan"],
   [/\btestosteron\w*/, "testosterona"],
   [/\bdurateston\b/, "durateston"],
   [/\bsustanon\b/, "sustanon"],
@@ -98,28 +99,28 @@ const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\bprimobol\w*/, "primobolan"],
   [/\bmasteron\b/, "masteron"],
   [/\bdeca\b/, "deca"],
-  [/\btrestolon\w*/, "trestolona"],
-  [/\boxitolan\b/, "oxitolan"],
-  [/\bclostebol\b/, "clostebol"],
-  [/\bturinabol\b/, "turinabol"],
-  [/\bhalotest\w*/, "halotestin"],
-  [/\bproviron\b/, "proviron"],
-  [/\bandrolic\b/, "androlic"],
-  [/\bprimogen\w*/, "primobolan"],
-  [/\bmasterogen\w*/, "masteron"],
-  [/\bmasterbolic\b/, "masteron"],
-  [/\btrembolene\b/, "trembolona"],
-  [/\bparabolan\b/, "trembolona"],
-  [/\bdecaland\b/, "nandrolona"],
-  [/\btestobol\w*/, "testosterona"],
-  [/\btestoland\b/, "testosterona"],
-  [/\benanbolic\b/, "enantato"],
-  [/\boxanbolic\b/, "oxandrolona"],
-  [/\bsusobolic\b/, "durateston"],
-  [/\bnanbolic\b/, "nandrolona"],
-  [/\bclembuter\w*/, "clembuterol"],
-  [/\bclenbuter\w*/, "clembuterol"],
-  [/\bdrostonol\w*/, "drostanolona"],
+  [/trestolon/, "trestolona"],
+  [/oxitolan/, "oxitolan"],
+  [/clostebol/, "clostebol"],
+  [/turinabol/, "turinabol"],
+  [/halotest/, "halotestin"],
+  [/proviron/, "proviron"],
+  [/androlic/, "androlic"],
+  [/primogen/, "primobolan"],
+  [/masterogen/, "masteron"],
+  [/masterbolic/, "masteron"],
+  [/trembolene/, "trembolona"],
+  [/parabolan/, "trembolona"],
+  [/decaland/, "nandrolona"],
+  [/testobol/, "testosterona"],
+  [/testoland/, "testosterona"],
+  [/enanbolic/, "enantato"],
+  [/oxanbolic/, "oxandrolona"],
+  [/susobolic/, "durateston"],
+  [/nanbolic/, "nandrolona"],
+  [/clembuter/, "clembuterol"],
+  [/clenbuter/, "clembuterol"],
+  [/drostonol/, "drostanolona"],
   [/\bsarms?\b/, "SARM"],
   [/\bostarina\b/, "SARM"],
   [/\bligandrol\b/, "SARM"],
@@ -128,8 +129,8 @@ const CATALOG_STEROID_TERMS: Array<[RegExp, string]> = [
   [/\bibutamora\b/, "SARM"],
 ];
 
-/** Laboratório no nome do produto. A marca sozinha não tira o suplemento LANDERFIT. */
-const CATALOG_STEROID_LAB_IN_NAME = /\blanderlan\b/;
+/** Laboratório no nome, mesmo colado a outras letras. A marca sozinha não tira o suplemento LANDERFIT. */
+const CATALOG_STEROID_LAB_IN_NAME = /landerlan/;
 
 export function foldCatalogKey(value: unknown): string {
   return String(value ?? "")
@@ -356,6 +357,8 @@ function expandIpv6(ip: string): number[] | null {
 
 function embeddedIpv4IsPrivate(groups: number[]): boolean {
   if ((groups[0] & 0xffc0) === 0xfec0) return true;
+  // NAT64 de uso local 64:ff9b:1::/48 é sempre interno, com qualquer IPv4 embutido.
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 0x0001) return true;
   if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((n) => n === 0)) {
     return ipv4Private(ipv4FromHalves(groups[6], groups[7]));
   }
@@ -428,6 +431,19 @@ export function catalogSavedImageAllowed(image: string | null | undefined): bool
 export function catalogImageUpdateAllowed(current: string | null | undefined, next: string | null | undefined): boolean {
   if ((current ?? "") === (next ?? "")) return true;
   return catalogSavedImageAllowed(next);
+}
+
+/**
+ * Restore de backup. Endereço novo segue a mesma regra do cadastro.
+ * Se não passar, o produto que já existe fica com a foto atual e o produto novo fica sem foto.
+ */
+export function catalogRestoreImage(current: string | null | undefined, next: string | null | undefined): string | null {
+  if (catalogImageUpdateAllowed(current, next)) {
+    const value = String(next ?? "").trim();
+    return value || null;
+  }
+  const kept = String(current ?? "").trim();
+  return kept || null;
 }
 
 export const CATALOG_RATE_WINDOW_MS = 10 * 60 * 1000;

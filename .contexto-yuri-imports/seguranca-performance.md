@@ -8,6 +8,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-18 | Catálogo fecha Oxitoland, NAT64 local e foto do restore | A grafia antiga (Oxitoland, Stanozoland e as outras coladas) sai do `/catalogo` e do PDF. `64:ff9b:1::/48` não baixa foto. No restore, imagem nova inválida não derruba o arquivo: produto existente fica com a foto atual e produto novo fica sem foto | `\btesto\b`, `\bt e\b`, a marca Landerlan do LANDERFIT, GH, HCG, anastrozol e tamoxifeno iguais. Sem migração |
 | 2026-12-18 | Catálogo recusa anabolizante, porta estranha e excesso de pedido | Nome comercial e abreviação (Anavar, Testo, T.E., Blend hormonal e as substâncias) saem do `/catalogo` e do PDF. NAT64, 6to4, `::a.b.c.d` e `fec0::/10` com IPv4 interno não baixam foto. Só portas 80 e 443. A logo cabe nos mesmos 45 segundos. 90 listas e 15 PDFs por IP a cada 10 minutos. O admin só grava imagem http(s) pública ou data URL do upload | Imagem já salva não é reescrita. PIX, senha de baixa e o `GET /api/products` iguais. Sem escrita no banco |
 | 2026-12-18 | PDF do catálogo não puxa foto interna nem gera dois ao mesmo tempo | `GET /api/catalogo` e `GET /api/catalogo/pdf` exigem a vitrine aberta (401 `SITE_LOCKED`). Foto só de URL http(s) pública. Cada foto tem teto de tamanho e de tempo. Uma montagem por vez; a segunda escolha diferente responde 429. O arquivo fica em cache privado por 10 minutos | PIX, senha de baixa e o `GET /api/products` iguais. Sem escrita no banco |
 | 2026-12-14 | Sobra da edição não segue e-mail ou CPF do corpo | O destino é o cliente gravado, congelado quando a sobra nasce. Vendedor limitado não grava e-mail, CPF nem desconto por essa rota. Nenhum caminho automático credita a sobra | PIX antigo, compra de esgotado, expiração de reserva e a senha de baixa iguais. Sem n8n |
@@ -97,7 +98,7 @@ Controles de segurança/performance **no código** (`artifacts/api-server/src/ap
 
 ## Admin catálogo
 
-- `POST /api/admin/products/restore-backup` **não apaga** produtos. `deleteMissing` no body é ignorado.
+- `POST /api/admin/products/restore-backup` **não apaga** produtos. `deleteMissing` no body é ignorado. Imagem nova no restore segue o cadastro: http ou https público nas portas 80 ou 443, ou data URL. Se o endereço não passa, o produto que já existe mantém a foto gravada e o produto novo entra sem foto. O restante do arquivo continua.
 - `GET /api/admin/products/export-backup` = catálogo inteiro (query `ids` opcional). `POST` com `{ ids }` = só esses produtos (`requirePrimaryAdmin`).
 
 ## Gateway / reconciliação

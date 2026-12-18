@@ -13,7 +13,7 @@ import { loadPageStockViews, schedulePageStockSweep } from "../lib/page-stock";
 import { publicPageStockPayload } from "../lib/page-stock-logic";
 import { parseVariantGroups, type ProductVariantGroup as ProductVariantGroupInput } from "../lib/variant-groups";
 import { catalogGrantAllows, catalogGrantSecretFromEnv, parseCatalogIds, signCatalogGrant } from "../lib/site-catalog-access";
-import { catalogImageUpdateAllowed, catalogSavedImageAllowed } from "../lib/store-catalog";
+import { catalogImageUpdateAllowed, catalogRestoreImage, catalogSavedImageAllowed } from "../lib/store-catalog";
 import { visitorCatalogAccess } from "../lib/site-catalog-guard";
 
 const router: IRouter = Router();
@@ -695,14 +695,16 @@ router.post("/admin/products/restore-backup", requirePrimaryAdmin, async (req, r
       }, new Map<string, typeof productsTable.$inferInsert>()).values(),
     );
 
-    const existingRows = await db.select({ id: productsTable.id }).from(productsTable);
-    const existingIds = new Set(existingRows.map((row) => row.id));
+    const existingRows = await db.select({ id: productsTable.id, image: productsTable.image }).from(productsTable);
+    const existingImages = new Map(existingRows.map((row) => [row.id, row.image]));
 
     let created = 0;
     let updated = 0;
 
     for (const product of uniqueProducts) {
-      if (existingIds.has(product.id)) {
+      const known = existingImages.has(product.id);
+      product.image = catalogRestoreImage(known ? existingImages.get(product.id) : null, product.image);
+      if (known) {
         const { id, ...updates } = product;
         await db.update(productsTable).set(updates).where(eq(productsTable.id, id));
         updated += 1;

@@ -12,6 +12,7 @@ import {
   catalogHostname,
   catalogPinAddress,
   catalogImageUpdateAllowed,
+  catalogRestoreImage,
   catalogSavedImageAllowed,
   takeCatalogRate,
   CATALOG_PDF_MAX,
@@ -78,6 +79,11 @@ test("categoria Ergogenicos inteira fica de fora, e o esteroide em Medicamento t
   assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "http://10.0.0.1/antiga.jpg"), true);
   assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "http://127.0.0.1/nova.jpg"), false);
   assert.equal(catalogImageUpdateAllowed("http://10.0.0.1/antiga.jpg", "https://cdn.example.com/nova.jpg"), true);
+  assert.equal(catalogRestoreImage("https://cdn.example.com/atual.jpg", "https://cdn.example.com/atual.jpg"), "https://cdn.example.com/atual.jpg");
+  assert.equal(catalogRestoreImage("https://cdn.example.com/atual.jpg", "http://127.0.0.1/nova.jpg"), "https://cdn.example.com/atual.jpg");
+  assert.equal(catalogRestoreImage("https://cdn.example.com/atual.jpg", "data:image/jpeg;base64,aaa"), "data:image/jpeg;base64,aaa");
+  assert.equal(catalogRestoreImage(null, "http://10.0.0.1/nova.jpg"), null);
+  assert.equal(catalogRestoreImage(null, "https://cdn.example.com/nova.jpg"), "https://cdn.example.com/nova.jpg");
   assert.equal(isStoreCatalogProduct(product({ id: "off", name: "TG 15mg", isActive: false })), false);
   assert.equal(isStoreCatalogProduct(product({ id: "out", name: "TG 15mg", isSoldOut: true })), true);
 });
@@ -105,6 +111,60 @@ test("nome comercial e abreviação fora de Ergogenicos ficam de fora do catálo
       assert.equal(catalogPdfLines(rows, "all", "normal", now).length, 0, `pdf ${name}`);
     }
   }
+});
+
+test("Oxitoland e a grafia antiga colada ficam de fora em Medicamento", () => {
+  const oxitoland = [
+    { name: "Oxitoland 50mg", brand: "Lab", description: "frasco" },
+    { name: "Comprimido oral 50mg", brand: "Oxitoland", description: "frasco" },
+    { name: "Comprimido oral 50mg", brand: "Lab", description: "Linha Oxitoland 50mg" },
+    { name: "xxOxitolandyy", brand: "Lab", description: "frasco" },
+  ];
+  for (const row of oxitoland) {
+    const item = product({ id: "x", category: "Medicamento", price: 10, ...row });
+    assert.ok(catalogAnabolicReason(item), `${row.name} ${row.brand} ${row.description}`);
+    assert.equal(catalogCategoryCards([item]).length, 0);
+    assert.equal(catalogPdfLines([item], "all", "normal", now).length, 0);
+  }
+  const glued = [
+    "xxlanderlan",
+    "Stanozoland",
+    "Cipionatoxx",
+    "xxEnantato",
+    "Propionatox",
+    "Decanoatoxx",
+    "Clostebolx",
+    "Turinabolx",
+    "Halotestx",
+    "Mesterolonyy",
+    "Trestolonx",
+    "Provironx",
+    "Androlicx",
+    "Primogenx",
+    "Primabolx",
+    "Masterogenx",
+    "Masterbolicx",
+    "Trembolenex",
+    "Parabolanx",
+    "Decalandx",
+    "Testobolx",
+    "Testolandx",
+    "Enanbolicx",
+    "Oxanbolicx",
+    "Susobolicx",
+    "Nanbolicx",
+    "Clembuterx",
+    "Clenbuterx",
+    "Drostonolx",
+  ];
+  for (const name of glued) {
+    assert.ok(catalogAnabolicReason({ name, category: "Medicamento" }), name);
+  }
+  assert.equal(catalogAnabolicReason({ name: "SUPLEMENTO LANDERFIT GLP-1", category: "Medicamento", brand: "Landerlan" }), null);
+  assert.equal(catalogAnabolicReason({ name: "HCG 5000", category: "Medicamento" }), null);
+  assert.equal(catalogAnabolicReason({ name: "Somatropina 10 UI", category: "Medicamento" }), null);
+  assert.equal(catalogAnabolicReason({ name: "Anastrozol 1mg", category: "Medicamento" }), null);
+  assert.equal(catalogAnabolicReason({ name: "Tamoxifeno 20mg", category: "Medicamento" }), null);
 });
 
 test("nome de esteroide fora da categoria Ergogenicos continua de fora", () => {
@@ -229,6 +289,9 @@ test("foto interna não entra no PDF", () => {
   assert.equal(isPrivateCatalogIp("2002:7f00:1::"), true);
   assert.equal(isPrivateCatalogIp("fec0::1"), true);
   assert.equal(isPrivateCatalogIp("64:ff9b::808:808"), false);
+  assert.equal(isPrivateCatalogIp("64:ff9b:1::a9fe:a9fe"), true);
+  assert.equal(isPrivateCatalogIp("64:ff9b:1::8.8.8.8"), true);
+  assert.equal(isPublicImageUrl("http://[64:ff9b:1::a9fe:a9fe]/a.jpg"), false);
   assert.equal(isPublicImageUrl("http://[::7f00:1]/a"), false);
   assert.equal(isPublicImageUrl("https://cdn.example.com/a.jpg"), true);
   assert.equal(isPublicImageUrl("https://cdn.example.com:443/a.jpg"), true);
