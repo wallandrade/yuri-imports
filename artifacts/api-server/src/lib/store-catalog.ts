@@ -153,7 +153,8 @@ function steroidMatch(text: string, pattern: RegExp, label: string): boolean {
     const start = match.index ?? 0;
     const before = text.slice(Math.max(0, start - 80), start);
     const generic = label === "anabolizante" || label === "esteroide";
-    if (generic && /\bnao e\b(?:\s+\w+){0,8}\s*$/.test(before)) continue;
+    const denial = /\bnao e(?:\s+(?:um|uma|o|a|hormonio|farmaco|substancia|composto|nem|esteroide|anabolizante)){0,6}\s*$/;
+    if (generic && denial.test(before)) continue;
     return true;
   }
   return false;
