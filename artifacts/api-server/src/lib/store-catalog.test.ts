@@ -9,6 +9,7 @@ import {
   catalogRevision,
   catalogTierLine,
   catalogUnitPrice,
+  isPrivateCatalogIp,
   isPublicImageUrl,
   isStoreCatalogProduct,
   parseCatalogCategories,
@@ -149,9 +150,18 @@ test("escolha de faixa e de categoria", () => {
 
 test("foto interna não entra no PDF", () => {
   assert.equal(isPublicImageUrl("https://pub-f5d30eebc4f5447c8dbace71b8e690f3.r2.dev/a.jpg"), true);
+  assert.equal(isPublicImageUrl("https://fc.example.com/a.jpg"), true);
   assert.equal(isPublicImageUrl("http://127.0.0.1/admin"), false);
+  assert.equal(isPublicImageUrl("http://localhost./admin"), false);
   assert.equal(isPublicImageUrl("http://169.254.169.254/latest"), false);
   assert.equal(isPublicImageUrl("http://10.0.0.5/foto.jpg"), false);
+  assert.equal(isPublicImageUrl("http://[::1]/admin"), false);
+  assert.equal(isPublicImageUrl("http://[::ffff:127.0.0.1]/admin"), false);
+  assert.equal(isPublicImageUrl("http://[::ffff:169.254.169.254]/latest"), false);
+  assert.equal(isPublicImageUrl("http://[fc00::1]/foto"), false);
+  assert.equal(isPrivateCatalogIp("::ffff:7f00:1"), true);
+  assert.equal(isPrivateCatalogIp("::ffff:a9fe:a9fe"), true);
+  assert.equal(isPrivateCatalogIp("8.8.8.8"), false);
   assert.equal(pdfSafeText("Tirzepatida — 15mg"), "Tirzepatida - 15mg");
 });
 

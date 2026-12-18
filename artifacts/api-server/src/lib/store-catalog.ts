@@ -198,6 +198,50 @@ export function catalogProductUrl(id: string, origin = STORE_ORIGIN): string {
   return `${origin.replace(/\/$/, "")}/produto/${encodeURIComponent(id)}`;
 }
 
+/** Tira colchetes e o ponto final. `localhost.` continua localhost. */
+export function catalogHostname(raw: string): string {
+  return String(raw ?? "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function ipv4Private(parts: number[]): boolean {
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function ipv4FromMapped(ip: string): string | null {
+  const dotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip);
+  if (dotted) return dotted.slice(1).join(".");
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
+  if (!hex) return null;
+  const hi = Number.parseInt(hex[1], 16);
+  const lo = Number.parseInt(hex[2], 16);
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
+/** IP literal de loopback, rede privada, link-local ou metadata. Nome de domínio não entra aqui. */
+export function isPrivateCatalogIp(address: string): boolean {
+  const ip = catalogHostname(address);
+  if (!ip || ip === "::" || ip === "::1") return true;
+  const mapped = ipv4FromMapped(ip);
+  if (mapped) return ipv4Private(mapped.split(".").map((part) => Number(part)));
+  if (ip.includes(":")) {
+    return ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:") || ip.startsWith("ff");
+  }
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return false;
+  return ipv4Private(ip.split(".").map((part) => Number(part)));
+}
+
+export function isIpLiteralHost(host: string): boolean {
+  return host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+}
+
 export function isPublicImageUrl(raw: string): boolean {
   let url: URL;
   try {
@@ -207,16 +251,10 @@ export function isPublicImageUrl(raw: string): boolean {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
   if (url.username || url.password) return false;
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = catalogHostname(url.hostname);
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
-  if (host === "0.0.0.0" || host === "::1" || host === "metadata.google.internal") return false;
-  if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return false;
-  const octet = /^172\.(\d+)\./.exec(host);
-  if (octet) {
-    const n = Number(octet[1]);
-    if (n >= 16 && n <= 31) return false;
-  }
-  if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) return false;
+  if (host === "metadata.google.internal" || host.endsWith(".metadata.google.internal")) return false;
+  if (isIpLiteralHost(host)) return !isPrivateCatalogIp(host);
   return true;
 }
 

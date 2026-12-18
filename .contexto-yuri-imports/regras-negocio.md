@@ -30,7 +30,7 @@ Entra produto ativo, inclusive esgotado. Não entra inativo. Não entra a catego
 
 O preço normal é o de 1 unidade da página do produto: faixa de 1 caixa se estiver ligada, senão promoção ainda válida, senão a tabela. Promoção vencida, sem saldo ou com estoque da página em zero não vale. "Preço e faixas" imprime a mesma unidade e, se o produto tem faixa, a linha 1cx, 2cx, 3cx e 4cx+. A escolha não remove produto.
 
-O PDF agrupa por categoria e marca, em A4. Cada linha leva foto (quando a URL pública responde), nome, marca, SKU, preço e um link para `https://www.compras-yu.com/produto/{id}`. Uma geração por vez. Repetir a mesma escolha em 10 minutos reusa o arquivo na memória.
+O PDF agrupa por categoria e marca, em A4. Cada linha leva foto (quando a URL pública responde e o IP resolvido não é interno), nome, marca, SKU, preço e um link para `https://www.compras-yu.com/produto/{id}`. Uma geração por vez. Repetir a mesma escolha em 10 minutos reusa o arquivo na memória. Foto que falhou não fica em cache: a próxima geração tenta de novo.
 
 ## Invariante — cópia 48h × etiqueta EnvioEcom (não regressar)
 

@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { Router, type IRouter } from "express";
 import { db, productsTable, siteSettingsTable } from "@workspace/db";
 import { eq, inArray } from "drizzle-orm";
@@ -9,7 +10,10 @@ import {
   catalogCategoryCards,
   catalogPdfLines,
   catalogPdfPalette,
+  catalogHostname,
   catalogRevision,
+  isIpLiteralHost,
+  isPrivateCatalogIp,
   isPublicImageUrl,
   isStoreCatalogProduct,
   parseCatalogCategories,
@@ -31,7 +35,7 @@ const pdfCache = new Map<string, PdfCacheEntry>();
 const pdfJobs = new Map<string, Promise<Buffer>>();
 let pdfRunning = 0;
 
-const thumbCache = new Map<string, { at: number; buf: Buffer | null }>();
+const thumbCache = new Map<string, { at: number; buf: Buffer }>();
 
 function locked(res: { set: (name: string, value: string) => void; status: (code: number) => { json: (body: unknown) => void } }) {
   res.set("Cache-Control", "private, no-store");
@@ -118,10 +122,29 @@ async function readCapped(res: Response, max: number): Promise<Buffer | null> {
   return Buffer.concat(parts);
 }
 
+async function hostResolvesPublic(hostname: string): Promise<boolean> {
+  const host = catalogHostname(hostname);
+  if (!host) return false;
+  if (isIpLiteralHost(host)) return !isPrivateCatalogIp(host);
+  try {
+    const rows = await lookup(host, { all: true, verbatim: true });
+    return rows.length > 0 && rows.every((row) => !isPrivateCatalogIp(row.address));
+  } catch {
+    return false;
+  }
+}
+
 async function fetchPublicImage(url: string, maxBytes: number): Promise<Buffer | null> {
   let current = url;
   for (let hop = 0; hop < 3; hop += 1) {
     if (!isPublicImageUrl(current)) return null;
+    let hostname = "";
+    try {
+      hostname = new URL(current).hostname;
+    } catch {
+      return null;
+    }
+    if (!(await hostResolvesPublic(hostname))) return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 4000);
     try {
@@ -147,7 +170,7 @@ async function fetchPublicImage(url: string, maxBytes: number): Promise<Buffer |
   return null;
 }
 
-function rememberThumb(key: string, buf: Buffer | null) {
+function rememberThumb(key: string, buf: Buffer) {
   thumbCache.set(key, { at: Date.now(), buf });
   if (thumbCache.size <= 600) return;
   const oldest = [...thumbCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 100);
@@ -178,7 +201,7 @@ async function cachedThumb(url: string, square: boolean): Promise<Buffer | null>
   if (hit && Date.now() - hit.at < THUMB_TTL_MS) return hit.buf;
   const raw = await fetchPublicImage(url, MAX_IMAGE_BYTES);
   const buf = raw ? await toThumb(raw, square) : null;
-  rememberThumb(key, buf);
+  if (buf) rememberThumb(key, buf);
   return buf;
 }
 
