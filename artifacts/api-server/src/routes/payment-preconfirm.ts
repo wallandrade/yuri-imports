@@ -43,6 +43,7 @@ import { paymentProofSha256, type DuplicateConflict } from "../lib/duplicate-ord
 import {
   duplicateErrorCode,
   duplicateHttpStatus,
+  forgetPreconfirmProofHash,
   listOpenPaymentHolds,
   loadDuplicateDecision,
   readOpenHoldAmount,
@@ -601,6 +602,7 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       }) || `De ${beforeStatus} para paid`;
       recordAdminActivity(req, orderId, "status", "Aprovou a pré-confirmação e marcou como pago", detail);
     } else if (resolution.reason === "rejected") {
+      if (decision === "reject") await forgetPreconfirmProofHash(orderId);
       recordAdminActivity(req, orderId, "payment_preconfirm", "Rejeitou a pré-confirmação", reviewNote || "Sem observação");
     } else if (resolution.reason === "obsolete") {
       recordAdminActivity(req, orderId, "payment_preconfirm", "Encerrou a pré-confirmação sem confirmar", obsoleteNote);

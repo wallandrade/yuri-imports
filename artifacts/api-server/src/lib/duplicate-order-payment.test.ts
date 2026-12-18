@@ -32,6 +32,8 @@ test("telefone e CPF normalizados batem com máscara diferente", () => {
   assert.equal(normalizeCustomerPhone("+55 (11) 98888-7777"), "11988887777");
   assert.equal(normalizeCustomerPhone("(11) 98888-7777"), "11988887777");
   assert.equal(normalizeCustomerPhone("011988887777"), "11988887777");
+  assert.equal(normalizeCustomerPhone("55011988887777"), "11988887777");
+  assert.equal(normalizeCustomerPhone("5555999998888"), "55999998888");
   assert.equal(normalizeCustomerDocument("123.456.789-09"), "12345678909");
   assert.equal(normalizeCustomerDocument(""), "");
   assert.equal(normalizeCustomerPhone(""), "");

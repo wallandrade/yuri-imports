@@ -20,6 +20,7 @@ import { paymentProofSha256 } from "../lib/duplicate-order-payment";
 import {
   duplicateErrorCode,
   duplicateHttpStatus,
+  DuplicateHoldSignal,
   loadDuplicateDecision,
   readOpenHoldAmount,
   recheckDuplicateLocked,
@@ -2079,6 +2080,20 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
         discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
       });
       const next = storeCreditOutcomeAfterDebit({ before: locked, next: priced });
+      if (
+        next.fullyCovered
+        && locked.status !== "paid"
+        && locked.status !== "completed"
+      ) {
+        const freshDuplicate = await recheckDuplicateLocked(tx, {
+          orderId: id,
+          actor: "trusted_mark_paid",
+          actorIsPrimary: Boolean(getAdminScope(req)?.isPrimary),
+        });
+        if (freshDuplicate && (freshDuplicate.outcome === "hold" || freshDuplicate.outcome === "block_same_proof")) {
+          throw new DuplicateHoldSignal(freshDuplicate);
+        }
+      }
       const updates: Record<string, unknown> = {
         total: next.nextTotal.toFixed(2),
         storeCreditUsed: next.nextStoreCreditUsed.toFixed(2),
@@ -2160,6 +2175,16 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       order: mapped,
     });
   } catch (err) {
+    if (err instanceof DuplicateHoldSignal) {
+      res.status(409).json({
+        ok: false,
+        error: duplicateErrorCode(err.decision),
+        message: err.decision.message,
+        conflicts: err.decision.conflicts,
+        held: err.decision.outcome === "hold",
+      });
+      return;
+    }
     console.error("Apply store credit error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao abater saldo do cliente." });
   }
@@ -2854,7 +2879,15 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
     }
 
     const inspectedProof = inspectPaymentProof(proofData);
-    const proofHash = inspectedProof.ok ? paymentProofSha256(inspectedProof.buffer) : null;
+    const proofBytes = inspectedProof.ok
+      ? inspectedProof.buffer
+      : (() => {
+        const match = String(proofData || "").match(/base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!match) return null;
+        const decoded = Buffer.from(match[1].replace(/\s/g, ""), "base64");
+        return decoded.length ? decoded : null;
+      })();
+    const proofHash = proofBytes ? paymentProofSha256(proofBytes) : null;
     const currentProofStatus = String(existing[0].status || "").trim().toLowerCase();
     const proofAlreadyPaid = currentProofStatus === "paid" || currentProofStatus === "completed";
     if (proofHash) {

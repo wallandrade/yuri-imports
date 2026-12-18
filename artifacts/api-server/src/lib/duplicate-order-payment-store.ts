@@ -33,8 +33,12 @@ type SqlExecutor = {
 };
 
 const PHONE_NORM = `CASE
-  WHEN CHAR_LENGTH(phone_digits) IN (12, 13) AND phone_digits LIKE '55%' THEN SUBSTRING(phone_digits, 3)
-  WHEN CHAR_LENGTH(phone_digits) >= 11 AND phone_digits LIKE '0%' THEN SUBSTRING(phone_digits, 2)
+  WHEN CHAR_LENGTH(phone_digits) >= 12 AND phone_digits LIKE '55%' AND SUBSTRING(phone_digits, 3, 1) = '0' AND CHAR_LENGTH(phone_digits) > 12
+    THEN SUBSTRING(phone_digits, 4)
+  WHEN CHAR_LENGTH(phone_digits) >= 12 AND phone_digits LIKE '55%'
+    THEN SUBSTRING(phone_digits, 3)
+  WHEN phone_digits LIKE '0%' AND CHAR_LENGTH(phone_digits) >= 11
+    THEN SUBSTRING(phone_digits, 2)
   ELSE phone_digits
 END`;
 
@@ -289,6 +293,28 @@ export async function loadDuplicateDecision(input: {
     actorIsPrimary: input.actorIsPrimary,
     proofRegistryReady: hashLoad.ready,
   });
+}
+
+export class DuplicateHoldSignal extends Error {
+  readonly decision: DuplicateDecision;
+  constructor(decision: DuplicateDecision) {
+    super(decision.message);
+    this.decision = decision;
+  }
+}
+
+export async function forgetPreconfirmProofHash(orderId: string): Promise<void> {
+  const id = String(orderId || "").trim();
+  if (!id) return;
+  try {
+    await pool.query(
+      `DELETE FROM order_payment_proof_hashes WHERE order_id = ? AND source = 'preconfirm'`,
+      [id],
+    );
+  } catch (err) {
+    if (isMissingSchemaError(err)) return;
+    throw err;
+  }
 }
 
 export async function recordPaymentProofHash(orderId: string, sha256: string, source: string): Promise<"ok" | "missing"> {

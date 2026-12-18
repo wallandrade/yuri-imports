@@ -64,9 +64,9 @@ const CANCELLED = new Set(["cancelled", "cancelado", "canceled"]);
 
 export function normalizeCustomerPhone(raw: unknown): string {
   let digits = String(raw ?? "").replace(/\D/g, "");
-  if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) digits = digits.slice(2);
+  if (digits.startsWith("55") && digits.length >= 12) digits = digits.slice(2);
   if (digits.startsWith("0") && digits.length >= 11) digits = digits.slice(1);
-  if (digits.length < 10) return "";
+  if (digits.length < 10 || digits.length > 11) return "";
   return digits;
 }
 
