@@ -297,3 +297,19 @@ export function applySerializedPaymentClaims(input: {
   }
   return out;
 }
+
+/** Só segurar ou comprovante repetido impedem o PIX confirmado de marcar pago. */
+export function isPixStopOutcome(decision: Pick<DuplicateDecision, "outcome">): boolean {
+  return decision.outcome === "hold" || decision.outcome === "block_same_proof";
+}
+
+/** Deadlock ou espera de trava estourada: o MySQL desfez a transação e dá para tentar de novo. */
+export function isLockContentionError(err: unknown): boolean {
+  const record = err as { code?: string; errno?: number; cause?: { code?: string; errno?: number } } | null;
+  const codes = [record?.code, record?.cause?.code];
+  const numbers = [record?.errno, record?.cause?.errno];
+  return codes.includes("ER_LOCK_DEADLOCK")
+    || codes.includes("ER_LOCK_WAIT_TIMEOUT")
+    || numbers.includes(1213)
+    || numbers.includes(1205);
+}

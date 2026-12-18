@@ -6,6 +6,8 @@ import {
   decideDuplicatePayment,
   DUPLICATE_ORDER_WINDOW_MS,
   isInsideDuplicateWindow,
+  isLockContentionError,
+  isPixStopOutcome,
   normalizeCustomerDocument,
   normalizeCustomerPhone,
   paymentProofSha256,
@@ -337,4 +339,35 @@ test("comprovante sem a tabela nova não trava a confirmação", () => {
   assert.equal(decision.outcome, "allow");
   assert.equal(decision.marksPaid, true);
   assert.equal(decision.grantsCommission, true);
+});
+
+test("PIX de pedido filho ou cancelado não é barrado pela checagem de duplicado", () => {
+  const poly = order({ id: "poly-1", orderNumber: 10, sellerCode: "poly", sellerName: "Poly", status: "paid" });
+  const child = order({ id: "child-1", orderNumber: 12, sellerCode: "larissa", sellerName: "Larissa", parentOrderId: "x" });
+  const cancelled = order({ id: "c-1", orderNumber: 13, sellerCode: "larissa", sellerName: "Larissa", status: "cancelled" });
+  for (const current of [child, cancelled]) {
+    const decision = decideDuplicatePayment({ actor: "pix", order: current, others: [poly] });
+    assert.equal(decision.outcome, "allow");
+    assert.equal(isPixStopOutcome(decision), false);
+  }
+});
+
+test("PIX para quando o pedido fica segurado ou o comprovante é repetido", () => {
+  const poly = order({ id: "poly-1", orderNumber: 10, sellerCode: "poly", sellerName: "Poly", status: "paid" });
+  const larissa = order({ id: "larissa-1", orderNumber: 11, sellerCode: "larissa", sellerName: "Larissa" });
+  const decision = decideDuplicatePayment({ actor: "pix", order: larissa, others: [poly] });
+  assert.equal(decision.outcome, "hold");
+  assert.equal(isPixStopOutcome(decision), true);
+  assert.equal(isPixStopOutcome({ outcome: "block_same_proof" }), true);
+  assert.equal(isPixStopOutcome({ outcome: "warn" }), false);
+  assert.equal(isPixStopOutcome({ outcome: "allow" }), false);
+});
+
+test("deadlock e espera de trava são reconhecidos para tentar de novo", () => {
+  assert.equal(isLockContentionError({ code: "ER_LOCK_DEADLOCK", errno: 1213 }), true);
+  assert.equal(isLockContentionError({ code: "ER_LOCK_WAIT_TIMEOUT" }), true);
+  assert.equal(isLockContentionError({ message: "falhou", cause: { errno: 1213 } }), true);
+  assert.equal(isLockContentionError({ code: "ER_NO_SUCH_TABLE", errno: 1146 }), false);
+  assert.equal(isLockContentionError(new Error("rede")), false);
+  assert.equal(isLockContentionError(null), false);
 });

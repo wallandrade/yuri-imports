@@ -6,6 +6,8 @@ import { recordOrderActivity } from "./order-activity";
 import { paidAmountForConfirmedPix } from "./order-edit-surplus-policy";
 import {
   decideDuplicatePayment,
+  isLockContentionError,
+  isPixStopOutcome,
   normalizeCustomerDocument,
   normalizeCustomerPhone,
   normalizeSellerCode,
@@ -92,12 +94,30 @@ function mapOrder(row: Record<string, unknown>): OrderRow {
   };
 }
 
-async function queryRows(sqlText: string, params: unknown[]): Promise<Array<Record<string, unknown>>> {
+async function queryRows(sqlText: string, params: unknown[], exec?: SqlExecutor | null): Promise<Array<Record<string, unknown>>> {
+  if (exec) return sqlRows(await exec.execute(sqlWithParams(sqlText, params)));
   const [rows] = await pool.query(sqlText, params);
   return asRows(rows);
 }
 
-async function sellerNameMap(codes: string[]): Promise<Map<string, string>> {
+/**
+ * Converte SQL com "?" para a forma do drizzle. Dentro da transação a
+ * leitura usa a mesma conexão travada, sem pedir outra ao pool.
+ */
+export function sqlWithParams(sqlText: string, params: unknown[]): ReturnType<typeof sql> {
+  const chunks = sqlText.split("?");
+  if (chunks.length - 1 !== params.length) {
+    throw new Error(`sqlWithParams: ${chunks.length - 1} marcadores para ${params.length} valores`);
+  }
+  const parts: Array<ReturnType<typeof sql>> = [sql.raw(chunks[0] ?? "")];
+  for (let index = 0; index < params.length; index += 1) {
+    parts.push(sql`${params[index]}`);
+    parts.push(sql.raw(chunks[index + 1] ?? ""));
+  }
+  return sql.join(parts, sql.raw(""));
+}
+
+async function sellerNameMap(codes: string[], exec?: SqlExecutor | null): Promise<Map<string, string>> {
   const unique = Array.from(new Set(codes.map(normalizeSellerCode).filter(Boolean)));
   const names = new Map<string, string>();
   if (unique.length === 0) return names;
@@ -105,6 +125,7 @@ async function sellerNameMap(codes: string[]): Promise<Map<string, string>> {
   const rows = await queryRows(
     `SELECT slug, display_name FROM sellers WHERE slug IN (${marks})`,
     unique,
+    exec,
   );
   for (const row of rows) {
     const slug = normalizeSellerCode(row.slug);
@@ -168,7 +189,7 @@ async function loadSiblings(order: OrderRow): Promise<OrderRow[]> {
   return rows.map(mapOrder);
 }
 
-async function preconfirmedIds(orderIds: string[]): Promise<Set<string>> {
+async function preconfirmedIds(orderIds: string[], exec?: SqlExecutor | null): Promise<Set<string>> {
   const ids = Array.from(new Set(orderIds.filter(Boolean)));
   if (ids.length === 0) return new Set();
   try {
@@ -176,6 +197,7 @@ async function preconfirmedIds(orderIds: string[]): Promise<Set<string>> {
     const rows = await queryRows(
       `SELECT order_id FROM order_payment_preconfirms WHERE status = 'pending_admin' AND order_id IN (${marks})`,
       ids,
+      exec,
     );
     return new Set(rows.map((row) => text(row.order_id)).filter(Boolean));
   } catch (err) {
@@ -186,7 +208,7 @@ async function preconfirmedIds(orderIds: string[]): Promise<Set<string>> {
 
 type HashRow = { orderId: string; sha256: string };
 
-async function loadProofHashes(orderIds: string[], extraHashes: string[]): Promise<{ ready: boolean; rows: HashRow[] }> {
+async function loadProofHashes(orderIds: string[], extraHashes: string[], exec?: SqlExecutor | null): Promise<{ ready: boolean; rows: HashRow[] }> {
   const ids = Array.from(new Set(orderIds.filter(Boolean)));
   const hashes = Array.from(new Set(extraHashes.map((hash) => hash.trim().toLowerCase()).filter(Boolean)));
   if (ids.length === 0 && hashes.length === 0) return { ready: true, rows: [] };
@@ -204,6 +226,7 @@ async function loadProofHashes(orderIds: string[], extraHashes: string[]): Promi
     const rows = await queryRows(
       `SELECT order_id, sha256 FROM order_payment_proof_hashes WHERE ${parts.join(" OR ")} LIMIT 80`,
       params,
+      exec,
     );
     return {
       ready: true,
@@ -218,13 +241,14 @@ async function loadProofHashes(orderIds: string[], extraHashes: string[]): Promi
   }
 }
 
-async function ordersById(ids: string[]): Promise<Map<string, OrderRow>> {
+async function ordersById(ids: string[], exec?: SqlExecutor | null): Promise<Map<string, OrderRow>> {
   const unique = Array.from(new Set(ids.filter(Boolean)));
   const map = new Map<string, OrderRow>();
   if (unique.length === 0) return map;
   const rows = await queryRows(
     `SELECT ${ORDER_COLUMNS} FROM orders WHERE id IN (${unique.map(() => "?").join(", ")})`,
     unique,
+    exec,
   );
   for (const row of rows) {
     const order = mapOrder(row);
@@ -391,6 +415,7 @@ export async function recheckDuplicateLocked(
        ORDER BY created_at DESC
        LIMIT 40`,
       [order.id, created, created, phone, phone, document, document],
+      tx,
     );
     siblingIds = found.map((row) => text(row.id)).filter(Boolean);
   }
@@ -409,9 +434,17 @@ export async function recheckDuplicateLocked(
   const hashLoad = await loadProofHashes(
     [freshOrder.id, ...siblings.map((item) => item.id)],
     incoming ? [incoming] : [],
+    tx,
   );
-  const pending = await preconfirmedIds([freshOrder.id, ...siblings.map((item) => item.id)]);
-  const names = await sellerNameMap([freshOrder, ...siblings].map((item) => text(item.sellerCode)));
+  // Quem já usou o mesmo arquivo, mesmo sem ser do mesmo telefone ou CPF,
+  // também conta como dono do comprovante, igual à checagem de fora.
+  const extraIds = hashLoad.rows
+    .map((row) => row.orderId)
+    .filter((rowId) => rowId !== freshOrder.id && !siblings.some((item) => item.id === rowId));
+  const extraOrders = await ordersById(extraIds, tx);
+  const everyone = [freshOrder, ...siblings, ...extraOrders.values()];
+  const pending = await preconfirmedIds(everyone.map((item) => item.id), tx);
+  const names = await sellerNameMap(everyone.map((item) => text(item.sellerCode)), tx);
   const hashesByOrder = new Map<string, string[]>();
   for (const row of hashLoad.rows) {
     const list = hashesByOrder.get(row.orderId) || [];
@@ -419,7 +452,7 @@ export async function recheckDuplicateLocked(
     hashesByOrder.set(row.orderId, list);
   }
   const view = toView(freshOrder, names, pending.has(freshOrder.id), hashesByOrder.get(freshOrder.id) || []);
-  const others = siblings.map((item) => toView(item, names, pending.has(item.id), hashesByOrder.get(item.id) || []));
+  const others = [...siblings, ...extraOrders.values()].map((item) => toView(item, names, pending.has(item.id), hashesByOrder.get(item.id) || []));
   const own = new Set([incoming, ...view.proofHashes].filter(Boolean));
   const proofOwners: DuplicateConflict[] = [];
   if (hashLoad.ready) {
@@ -516,6 +549,7 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
        FROM order_payment_holds h
        JOIN orders o ON o.id = h.order_id
        WHERE h.status = 'held'
+         AND o.status NOT IN ('paid', 'completed')
        ORDER BY h.created_at DESC
        LIMIT 50`,
       [],
@@ -578,8 +612,9 @@ type PaidWriter = {
 
 /**
  * Confere de novo com as linhas travadas e, se for o caso, marca pago
- * na mesma transação. PIX já pago não é reaberto: a decisão recusa
- * marcar de novo e o UPDATE exige status ainda em aberto.
+ * na mesma transação. PIX já pago não é reaberto: o UPDATE exige status
+ * ainda em aberto. Só segurar ou comprovante repetido impedem o PIX.
+ * Deadlock tenta de novo; se a trava não fechar, confere sem trava antes de marcar.
  */
 export async function settlePixAgainstDuplicate(input: {
   orderId: string;
@@ -594,41 +629,76 @@ export async function settlePixAgainstDuplicate(input: {
     orderTotal: input.orderTotal,
     existingPaidAmount: input.existingPaidAmount,
   });
-  try {
-    return await db.transaction(async (tx) => {
-      const decision = await recheckDuplicateLocked(tx, { orderId: input.orderId, actor: "pix" });
-      if (decision && (decision.outcome === "hold" || decision.outcome === "block_same_proof")) {
-        await savePaymentHold({
-          orderId: input.orderId,
-          amount: paidAmount,
-          transactionId: input.transactionId || null,
-          decision,
-        });
-        const detail = [
-          decision.message,
-          paidAmount ? `Valor recebido: R$ ${paidAmount}.` : "",
-          input.transactionId ? `Transação: ${input.transactionId}.` : "",
-        ].filter(Boolean).join(" ");
-        await recordOrderActivity({
-          orderId: input.orderId,
-          type: "status",
-          label: "PIX segurado",
-          actorType: "webhook",
-          actorName: "PIX",
-          detail,
-        });
-        console.warn("[PIX] pagamento segurado por outro pedido do mesmo cliente", { orderId: input.orderId });
-        return { held: true, applied: false, message: decision.message };
-      }
-      if (decision && !decision.marksPaid) return { held: false, applied: false, message: "" };
-      const affected = await input.markPaid(tx, paidAmount);
-      return { held: false, applied: affected === 1, message: "" };
+  const holdPix = async (decision: DuplicateDecision) => {
+    await savePaymentHold({
+      orderId: input.orderId,
+      amount: paidAmount,
+      transactionId: input.transactionId || null,
+      decision,
     });
-  } catch (err) {
-    console.error("[PIX] checagem de pedido duplicado falhou; a confirmação segue");
-    const affected = await input.markPaid(db, paidAmount);
-    return { held: false, applied: affected === 1, message: "" };
+    const detail = [
+      decision.message,
+      paidAmount ? `Valor recebido: R$ ${paidAmount}.` : "",
+      input.transactionId ? `Transação: ${input.transactionId}.` : "",
+    ].filter(Boolean).join(" ");
+    await recordOrderActivity({
+      orderId: input.orderId,
+      type: "status",
+      label: "PIX segurado",
+      actorType: "webhook",
+      actorName: "PIX",
+      detail,
+    });
+    console.warn("[PIX] pagamento segurado por outro pedido do mesmo cliente", { orderId: input.orderId });
+    return { held: true, applied: false, message: decision.message };
+  };
+
+  type LockedOutcome = { stop: DuplicateDecision } | { applied: boolean };
+  let outcome: LockedOutcome | null = null;
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= PIX_LOCK_ATTEMPTS && !outcome; attempt += 1) {
+    try {
+      outcome = await db.transaction(async (tx): Promise<LockedOutcome> => {
+        const decision = await recheckDuplicateLocked(tx, { orderId: input.orderId, actor: "pix" });
+        if (decision && isPixStopOutcome(decision)) return { stop: decision };
+        // Pedido filho, cancelado ou sem conflito: o PIX confirmado segue como antes.
+        // O UPDATE de markPaid já recusa pedido pago ou concluído.
+        const affected = await input.markPaid(tx, paidAmount);
+        return { applied: affected === 1 };
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isLockContentionError(err) || attempt === PIX_LOCK_ATTEMPTS) break;
+      await sleep(PIX_LOCK_RETRY_MS * attempt);
+    }
   }
+  if (outcome) {
+    // A pendência e a atividade gravam depois do commit, fora das linhas travadas.
+    if ("stop" in outcome) return await holdPix(outcome.stop);
+    return { held: false, applied: outcome.applied, message: "" };
+  }
+
+  // A checagem travada falhou. Ainda assim, não marca pago sem olhar o outro pedido.
+  console.error("[PIX] checagem travada de pedido duplicado falhou; conferindo sem trava", {
+    orderId: input.orderId,
+    code: (lastError as { code?: string } | null)?.code || null,
+  });
+  let fallback: DuplicateDecision | null = null;
+  try {
+    fallback = await loadDuplicateDecision({ orderId: input.orderId, actor: "pix" });
+  } catch {
+    console.error("[PIX] checagem de pedido duplicado falhou; a confirmação segue", { orderId: input.orderId });
+  }
+  if (fallback && isPixStopOutcome(fallback)) return await holdPix(fallback);
+  const affected = await input.markPaid(db, paidAmount);
+  return { held: false, applied: affected === 1, message: "" };
+}
+
+const PIX_LOCK_ATTEMPTS = 3;
+const PIX_LOCK_RETRY_MS = 150;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function duplicateErrorCode(decision: DuplicateDecision): string | undefined {
