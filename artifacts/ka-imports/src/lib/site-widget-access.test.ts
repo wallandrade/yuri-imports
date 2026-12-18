@@ -55,7 +55,7 @@ test("prefixo parecido não libera a senha do site", () => {
 });
 
 test("vitrine e checkout de seller continuam atrás da senha do site", () => {
-  for (const location of ["/", "/produto/1", "/loja/checkout", "/ofertas", "/login", "/rifas/pix/1"]) {
+  for (const location of ["/", "/produto/1", "/loja/checkout", "/ofertas", "/catalogo", "/login", "/rifas/pix/1"]) {
     assert.equal(isSitePasswordExemptPath(location), false, location);
   }
 });

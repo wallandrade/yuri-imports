@@ -60,6 +60,7 @@ import labelDebitQueueRouter from "./label-debit-queue";
 import shopeeRouteRouter from "./shopee-route";
 import paymentPreconfirmRouter from "./payment-preconfirm";
 import adminAuditRouter from "./admin-audit";
+import storeCatalogRouter from "./store-catalog";
 const router: IRouter = Router();
 
 router.use(healthRouter);
@@ -122,5 +123,6 @@ router.use(labelDebitQueueRouter);
 router.use(shopeeRouteRouter);
 router.use(paymentPreconfirmRouter);
 router.use(adminAuditRouter);
+router.use(storeCatalogRouter);
 
 export default router;

@@ -18,6 +18,7 @@ import Home from "@/pages/Home";
 import { MaintenancePage } from "@/pages/MaintenancePage";
 import CategoryPage from "@/pages/CategoryPage";
 import OffersPage from "@/pages/OffersPage";
+import CatalogoPdfPage from "@/pages/CatalogoPdfPage";
 import SellerPage from "@/pages/SellerPage";
 import FreightLookup from "@/pages/FreightLookup";
 
@@ -191,6 +192,7 @@ function Router() {
       <Switch>
         <Route path="/"                 component={Home} />
         <Route path="/ofertas"          component={OffersPage} />
+        <Route path="/catalogo"         component={CatalogoPdfPage} />
         <Route path="/categoria/:categoryName" component={CategoryPage} />
         <Route path="/checkout"         component={Checkout} />
         <Route path="/frete"            component={FreightLookup} />

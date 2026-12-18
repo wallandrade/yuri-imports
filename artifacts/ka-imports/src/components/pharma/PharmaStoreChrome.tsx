@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { Menu, Search, ShoppingBag, User, X, Home, MessageCircle, ChevronDown } from "lucide-react";
+import { Menu, Search, ShoppingBag, User, X, Home, MessageCircle, ChevronDown, FileText } from "lucide-react";
 import { getCustomerToken } from "@/lib/customer-auth";
 import { useCart } from "@/store/use-cart";
 import { formatCurrency, getActiveWhatsApp, getSellerSlugFromPath, whatsAppSendUrl } from "@/lib/utils";
@@ -409,6 +409,9 @@ export function PharmaStoreChrome() {
           <Link href={offersHref} className="shrink-0 rounded-full border border-[var(--pharma-green)]/30 bg-[var(--pharma-green-soft)] px-4 py-2 text-sm font-semibold text-[var(--pharma-green-ink)]">
             🔥 Promoções 🔥
           </Link>
+          <Link href="/catalogo" className="shrink-0 rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-800">
+            Catálogo PDF
+          </Link>
           {categories.map((category) => {
             const selected = activeCategory === category;
             return (
@@ -465,6 +468,9 @@ export function PharmaStoreChrome() {
             <nav className="space-y-1 px-3 py-4">
               <Link href={homeHref} className="flex items-center gap-3 rounded-xl px-3 py-3" onClick={() => setMenuOpen(false)}>
                 <Home className="h-5 w-5" /> Produtos
+              </Link>
+              <Link href="/catalogo" className="flex items-center gap-3 rounded-xl px-3 py-3" onClick={() => setMenuOpen(false)}>
+                <FileText className="h-5 w-5" /> Catálogo em PDF
               </Link>
               {loggedIn ? (
                 <Link href="/minha-conta/pedidos" className="flex items-center gap-3 rounded-xl px-3 py-3" onClick={() => setMenuOpen(false)}>

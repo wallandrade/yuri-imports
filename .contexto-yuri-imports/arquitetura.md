@@ -1,6 +1,6 @@
 # Arquitetura — Yuri Import
 
-> **Última atualização:** 2026-12-14
+> **Última atualização:** 2026-12-18
 
 Stack, pastas e deploy **como existem no código**. Precedência: código > memória > tipagens.
 
@@ -8,6 +8,7 @@ Stack, pastas e deploy **como existem no código**. Precedência: código > mem�
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-18 | `GET /api/catalogo` e `GET /api/catalogo/pdf` | A loja ganha `/catalogo`. O PDF usa `pdfkit` e miniatura com `sharp`. Cache na memória do processo (10 min, no máximo 3 arquivos) e uma geração por vez. Sem tabela nova | `GET /api/products` continua igual. Sem `tenant_id`. A senha do site continua na frente da página e da API |
 | 2026-12-14 | Colunas `orders.surplus_credit_user_id`, `surplus_credit_email`, `surplus_credit_document` | Nascem na subida (`ADD COLUMN`, erro 1060 ignorado). Guardam o cliente da sobra na hora em que ela nasce | Sem backfill. `surplus_pending_return` continua a fila. Sem `tenant_id` |
 | 2026-12-06 | `product_stock_reservations.client_ip` | O runtime cria a coluna e, se a tabela já existir, faz ALTER. O IP da reserva é `req.ip` | Sem `tenant_id`. PIX e a senha de baixa iguais |
 | 2026-12-06 | Coluna `products.show_page_stock` e tabela `product_stock_reservations` | O runtime cria a tabela e, se ela já existir, adiciona `settled_quantity` e `held_until_debit`. Pago fica sem prazo até a baixa. Não baixa depósito | `show_stock_quantity` continua só a quantidade crua. Sem `tenant_id`. PIX e a senha de baixa iguais |
