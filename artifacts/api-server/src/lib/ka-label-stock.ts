@@ -1,7 +1,11 @@
 import { eq } from "drizzle-orm";
 import type { InventoryPoolKind } from "./order-inventory-debit";
+import type { LabelDebitLane } from "./label-debit-queue";
 
-export type KaLabelWarehouse = "motoboy" | "minas" | "santa_catarina";
+/** Saldo da Yuri que a baixa abate. "loja" = Foz Guaçu. */
+export type KaLabelWarehouse = "loja" | "motoboy" | "minas" | "santa_catarina";
+/** Aba da fila para linhas da KA: as da Yuri mais Foz Guaçu (só KA). */
+export type KaQueueLane = LabelDebitLane | "loja";
 export type KaLabelStockResult = "baixou_estoque" | "saiu_sem_abater";
 
 export type KaPendingLabel = {
@@ -11,11 +15,14 @@ export type KaPendingLabel = {
   status: string;
   code: string;
   warehouse: KaLabelWarehouse;
+  /** Aba da fila. São Paulo abate o saldo Motoboy. */
+  lane: KaQueueLane;
   products: Array<{ productId: string; name: string; quantity: number }>;
 };
 
-const WAREHOUSES = new Set<KaLabelWarehouse>(["motoboy", "minas", "santa_catarina"]);
-const TIMEOUT_MS = 8000;
+const WAREHOUSES = new Set<KaLabelWarehouse>(["loja", "motoboy", "minas", "santa_catarina"]);
+// A lista da KA agora traz pedidos de Foz também (pode ser longa no começo).
+const TIMEOUT_MS = 20000;
 
 function env(name: string): string {
   return String(process.env[name] || "").trim();
@@ -40,6 +47,16 @@ export function kaLabelReferenceId(labelId: string): string {
 export function kaLabelLane(warehouse: string): KaLabelWarehouse | null {
   const value = String(warehouse || "").trim();
   return WAREHOUSES.has(value as KaLabelWarehouse) ? value as KaLabelWarehouse : null;
+}
+
+/**
+ * Aba que a KA pediu. Só aceita São Paulo sobre o saldo Motoboy; qualquer outra
+ * combinação (ou KA antiga sem o campo) usa o próprio depósito.
+ */
+export function kaLabelQueueLane(warehouse: KaLabelWarehouse, rawLane: unknown): KaQueueLane {
+  const lane = String(rawLane || "").trim();
+  if (lane === "sao_paulo" && warehouse === "motoboy") return "sao_paulo";
+  return warehouse;
 }
 
 function productLine(raw: unknown): KaPendingLabel["products"][number] | null {
@@ -79,6 +96,7 @@ export function parseKaPendingLabels(body: unknown): KaPendingLabel[] {
       status: String(rec.status || "").trim() || "Etiqueta",
       code: String(rec.code || "").trim(),
       warehouse,
+      lane: kaLabelQueueLane(warehouse, rec.lane),
       products,
     });
   }
@@ -149,15 +167,18 @@ export async function postKaLabelStockResult(
 export async function kaLabelAlreadyDebited(pool: KaLabelWarehouse, labelId: string): Promise<boolean> {
   const {
     db,
+    inventoryMovementsTable,
     inventoryMinasMovementsTable,
     inventoryMotoboyMovementsTable,
     inventorySantaCatarinaMovementsTable,
   } = await import("@workspace/db");
-  const table = pool === "minas"
-    ? inventoryMinasMovementsTable
-    : pool === "santa_catarina"
-      ? inventorySantaCatarinaMovementsTable
-      : inventoryMotoboyMovementsTable;
+  const table = pool === "loja"
+    ? inventoryMovementsTable
+    : pool === "minas"
+      ? inventoryMinasMovementsTable
+      : pool === "santa_catarina"
+        ? inventorySantaCatarinaMovementsTable
+        : inventoryMotoboyMovementsTable;
   const rows = await db
     .select({ id: table.id })
     .from(table)
