@@ -3,11 +3,12 @@ import test from "node:test";
 import { kaLabelLane, kaLabelQueueLane, kaLabelReferenceId, parseKaPendingLabels } from "./ka-label-stock";
 
 test("etiqueta da KA entra no depósito certo e São Paulo não vira pool", () => {
+  assert.equal(kaLabelLane("loja"), "loja");
   assert.equal(kaLabelLane("motoboy"), "motoboy");
   assert.equal(kaLabelLane("minas"), "minas");
   assert.equal(kaLabelLane("santa_catarina"), "santa_catarina");
   assert.equal(kaLabelLane("sao_paulo"), null);
-  assert.equal(kaLabelLane("loja"), null);
+  assert.equal(kaLabelLane("foz"), null);
 });
 
 test("a lista da KA ignora linha sem depósito da Yuri", () => {
@@ -55,4 +56,14 @@ test("pedido da KA de São Paulo vai para a aba São Paulo e abate o saldo Motob
   assert.equal(kaLabelQueueLane("santa_catarina", "sao_paulo"), "santa_catarina");
   assert.equal(kaLabelQueueLane("motoboy", "loja"), "motoboy");
   assert.equal(kaLabelQueueLane("motoboy", undefined), "motoboy");
+});
+
+test("pedido da KA de Foz Guaçu vai para a aba Foz e abate o saldo Foz da Yuri", () => {
+  const rows = parseKaPendingLabels({
+    labels: [{ labelId: "o-foz", orderNumber: 20, warehouse: "loja", lane: "loja", products: [{ productId: "p1", name: "Tirze", quantity: 1 }] }],
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.warehouse, "loja");
+  assert.equal(rows[0]?.lane, "loja");
+  assert.equal(kaLabelQueueLane("loja", "sao_paulo"), "loja");
 });

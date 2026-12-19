@@ -10872,6 +10872,7 @@ function InventoryPanel({
       {stockTab === "baixas" ? (
         <LabelDebitQueuePanel
           products={products}
+          lojaBalances={balances}
           motoboyBalances={motoboyBalances}
           minasBalances={minasBalances}
           santaCatarinaBalances={santaCatarinaBalances}

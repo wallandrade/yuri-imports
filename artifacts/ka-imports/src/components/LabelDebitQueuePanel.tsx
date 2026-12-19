@@ -13,7 +13,8 @@ function authHeaders(): Record<string, string> {
   return headers;
 }
 
-type Lane = "motoboy" | "sao_paulo" | "minas" | "santa_catarina";
+/** "loja" = Foz Guaçu: só pedidos da KA aparecem nessa aba. */
+type Lane = "motoboy" | "sao_paulo" | "minas" | "santa_catarina" | "loja";
 
 type QueueItem = { id: string; name: string; quantity: number };
 
@@ -36,6 +37,7 @@ const LANES: Array<{ id: Lane; label: string }> = [
   { id: "sao_paulo", label: "São Paulo" },
   { id: "minas", label: "Minas" },
   { id: "santa_catarina", label: "Santa Catarina" },
+  { id: "loja", label: "Foz Guaçu" },
 ];
 
 function rowKey(row: QueueRow): string {
@@ -72,9 +74,11 @@ export function LabelDebitQueuePanel({
   motoboyBalances,
   minasBalances,
   santaCatarinaBalances,
+  lojaBalances,
   onRefresh,
 }: {
   products: Array<{ id: string; name: string; image?: string | null }>;
+  lojaBalances: Balance[];
   motoboyBalances: Balance[];
   minasBalances: Balance[];
   santaCatarinaBalances: Balance[];
@@ -117,7 +121,9 @@ export function LabelDebitQueuePanel({
     ? minasBalances
     : lane === "santa_catarina"
       ? santaCatarinaBalances
-      : motoboyBalances;
+      : lane === "loja"
+        ? lojaBalances
+        : motoboyBalances;
 
   const act = async (row: QueueRow, mode: "debit" | "waive") => {
     const key = rowKey(row);

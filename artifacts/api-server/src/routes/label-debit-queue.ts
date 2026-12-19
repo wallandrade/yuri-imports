@@ -13,6 +13,7 @@ import {
   kaLabelReferenceId,
   postKaLabelStockResult,
   type KaPendingLabel,
+  type KaQueueLane,
 } from "../lib/ka-label-stock";
 import { ensurePackageInventoryDebited, getOrderShipment, updateOrderShipment } from "../lib/order-shipments";
 import { authorizeInventoryExit } from "../lib/inventory-exit-access";
@@ -153,7 +154,7 @@ router.get("/admin/inventory/label-debits", requireAdminAuth, async (req, res) =
     const orderById = new Map(allOrders.map((order) => [order.id, order]));
 
     const rows: Array<{
-      lane: LabelDebitLane;
+      lane: KaQueueLane;
       source: "yury" | "ka";
       orderId: string;
       orderNumber: number | null;
@@ -252,7 +253,7 @@ router.get("/admin/inventory/label-debits", requireAdminAuth, async (req, res) =
 });
 
 function kaQueueRow(label: KaPendingLabel): {
-  lane: LabelDebitLane;
+  lane: KaQueueLane;
   source: "ka";
   orderId: string;
   orderNumber: number | null;
@@ -297,8 +298,8 @@ router.post("/admin/inventory/label-debits", requireAdminAuth, forbidSellerStaff
       }
       const labelId = String(body.orderId || "").trim();
       const mode = body.mode === "waive" ? "waive" : body.mode === "debit" ? "debit" : "";
-      const lane = (req.body as { lane?: LabelDebitLane }).lane;
-      if (!labelId || (mode !== "debit" && mode !== "waive") || (lane !== "motoboy" && lane !== "sao_paulo" && lane !== "minas" && lane !== "santa_catarina")) {
+      const lane = (req.body as { lane?: KaQueueLane }).lane;
+      if (!labelId || (mode !== "debit" && mode !== "waive") || (lane !== "loja" && lane !== "motoboy" && lane !== "sao_paulo" && lane !== "minas" && lane !== "santa_catarina")) {
         res.status(400).json({ error: "INVALID_INPUT", message: "Informe a etiqueta da KA e se a baixa abate o estoque." });
         return;
       }
