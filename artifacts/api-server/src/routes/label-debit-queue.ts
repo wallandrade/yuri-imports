@@ -263,7 +263,7 @@ function kaQueueRow(label: KaPendingLabel): {
   items: ItemLine[];
 } {
   return {
-    lane: label.warehouse,
+    lane: label.lane,
     source: "ka",
     orderId: label.labelId,
     orderNumber: label.orderNumber,
@@ -298,13 +298,13 @@ router.post("/admin/inventory/label-debits", requireAdminAuth, forbidSellerStaff
       const labelId = String(body.orderId || "").trim();
       const mode = body.mode === "waive" ? "waive" : body.mode === "debit" ? "debit" : "";
       const lane = (req.body as { lane?: LabelDebitLane }).lane;
-      if (!labelId || (mode !== "debit" && mode !== "waive") || (lane !== "motoboy" && lane !== "minas" && lane !== "santa_catarina")) {
+      if (!labelId || (mode !== "debit" && mode !== "waive") || (lane !== "motoboy" && lane !== "sao_paulo" && lane !== "minas" && lane !== "santa_catarina")) {
         res.status(400).json({ error: "INVALID_INPUT", message: "Informe a etiqueta da KA e se a baixa abate o estoque." });
         return;
       }
       const labels = await fetchKaPendingLabels();
       const label = labels.find((item) => item.labelId === labelId);
-      if (!label || label.warehouse !== lane) {
+      if (!label || label.lane !== lane) {
         res.status(404).json({ error: "NOT_FOUND", message: "Etiqueta da KA não está mais nesta fila." });
         return;
       }

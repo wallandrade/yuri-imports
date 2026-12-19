@@ -1,6 +1,8 @@
 import { eq } from "drizzle-orm";
 import type { InventoryPoolKind } from "./order-inventory-debit";
+import type { LabelDebitLane } from "./label-debit-queue";
 
+/** Saldo da Yuri que a baixa abate. */
 export type KaLabelWarehouse = "motoboy" | "minas" | "santa_catarina";
 export type KaLabelStockResult = "baixou_estoque" | "saiu_sem_abater";
 
@@ -11,6 +13,8 @@ export type KaPendingLabel = {
   status: string;
   code: string;
   warehouse: KaLabelWarehouse;
+  /** Aba da fila. São Paulo abate o saldo Motoboy. */
+  lane: LabelDebitLane;
   products: Array<{ productId: string; name: string; quantity: number }>;
 };
 
@@ -40,6 +44,16 @@ export function kaLabelReferenceId(labelId: string): string {
 export function kaLabelLane(warehouse: string): KaLabelWarehouse | null {
   const value = String(warehouse || "").trim();
   return WAREHOUSES.has(value as KaLabelWarehouse) ? value as KaLabelWarehouse : null;
+}
+
+/**
+ * Aba que a KA pediu. Só aceita São Paulo sobre o saldo Motoboy; qualquer outra
+ * combinação (ou KA antiga sem o campo) usa o próprio depósito.
+ */
+export function kaLabelQueueLane(warehouse: KaLabelWarehouse, rawLane: unknown): LabelDebitLane {
+  const lane = String(rawLane || "").trim();
+  if (lane === "sao_paulo" && warehouse === "motoboy") return "sao_paulo";
+  return warehouse;
 }
 
 function productLine(raw: unknown): KaPendingLabel["products"][number] | null {
@@ -79,6 +93,7 @@ export function parseKaPendingLabels(body: unknown): KaPendingLabel[] {
       status: String(rec.status || "").trim() || "Etiqueta",
       code: String(rec.code || "").trim(),
       warehouse,
+      lane: kaLabelQueueLane(warehouse, rec.lane),
       products,
     });
   }
