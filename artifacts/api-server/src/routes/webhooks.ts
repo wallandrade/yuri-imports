@@ -37,6 +37,7 @@ import { isOutboundRealEvent } from "../lib/outbound-webhook-url";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { paidAmountForConfirmedPix } from "../lib/order-edit-surplus-policy";
 import { applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
+import { settlePixAgainstDuplicate } from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
 
@@ -121,6 +122,46 @@ async function handleCallback(body: GatewayCallback) {
       if (row.status !== "paid" && row.status !== "completed") {
         const newStatus = confirmed ? "paid" : cancelled ? "cancelled" : row.status;
         if (newStatus !== row.status) {
+          if (confirmed && newStatus === "paid") {
+            const settled = await settlePixAgainstDuplicate({
+              orderId: row.id,
+              amount: body.amount,
+              transactionId: transactionId || null,
+              orderTotal: row.total,
+              existingPaidAmount: row.paidAmount,
+              markPaid: async (writer, paidAmount) => {
+                const updated = await writer.update(ordersTable).set({
+                  status: "paid",
+                  ...(paidAmount ? { paidAmount } : {}),
+                  updatedAt: new Date(),
+                }).where(and(
+                  eq(ordersTable.id, row.id),
+                  notInArray(ordersTable.status, ["paid", "completed"]),
+                ));
+                return affectedRowsOf(updated);
+              },
+            });
+            if (settled.applied) {
+              if (row.couponCode) await incrementCouponUse(row.couponCode);
+              await ensureOrderCommission(row.id);
+              await consumePromoStockForPaidOrder(row.id);
+              broadcastNotification({
+                type: "order_paid",
+                data: { id: row.id, transactionId, status: "paid" },
+              });
+              void sendOutboundWebhook("order_paid", {
+                id: row.id,
+                transactionId,
+                status: "paid",
+                clientName: row.clientName,
+                total: row.total,
+              });
+              await queueOrderPaidWhatsapp(row.id, true);
+              recordPixPaid(row.id);
+              queueReportanaOrderSync(row.id);
+              console.log(`[WEBHOOK] Order ${row.id} updated to paid`);
+            }
+          } else {
           const pixCash = confirmed ? paidAmountForConfirmedPix({ gatewayAmount: body.amount, orderTotal: row.total, existingPaidAmount: row.paidAmount }) : null;
           const setPaidAmount = pixCash ? { paidAmount: pixCash } : {};
           const updated = await db
@@ -131,35 +172,16 @@ async function handleCallback(body: GatewayCallback) {
               notInArray(ordersTable.status, ["paid", "completed"]),
             ));
           if (paymentEffectsAllowed(affectedRowsOf(updated))) {
-            if (confirmed && row.couponCode) {
-              await incrementCouponUse(row.couponCode);
-            }
-
-            if (confirmed && newStatus === "paid") {
-              await ensureOrderCommission(row.id);
-              await consumePromoStockForPaidOrder(row.id);
-            }
             if (!confirmed && newStatus === "cancelled") {
               await releasePageStockReservations(row.id, "cancelled");
             }
-
             broadcastNotification({
-              type: confirmed ? "order_paid" : "order_status_updated",
+              type: "order_status_updated",
               data: { id: row.id, transactionId, status: newStatus },
             });
-            if (confirmed && newStatus === "paid") {
-              void sendOutboundWebhook("order_paid", {
-                id: row.id,
-                transactionId,
-                status: newStatus,
-                clientName: row.clientName,
-                total: row.total,
-              });
-              await queueOrderPaidWhatsapp(row.id, true);
-              recordPixPaid(row.id);
-            }
             queueReportanaOrderSync(row.id);
             console.log(`[WEBHOOK] Order ${row.id} updated to ${newStatus}`);
+          }
           }
         }
       }
@@ -443,44 +465,64 @@ router.post("/webhook", async (req, res) => {
       const row = rows[0];
       if (row && row.status !== "paid" && row.status !== "completed") {
         const newStatus = isConfirmed ? "paid" : isCanceled ? "cancelled" : row.status;
-        if (newStatus !== row.status) {
-          const setFields: Record<string, unknown> = { status: newStatus, updatedAt: new Date() };
-          const pixCash = isConfirmed ? paidAmountForConfirmedPix({
-            gatewayAmount: typeof body.amount === "number" ? body.amount : null,
+        let heldDuplicate = false;
+        if (newStatus !== row.status && isConfirmed && newStatus === "paid") {
+          const settled = await settlePixAgainstDuplicate({
+            orderId: rawOrderId,
+            amount: typeof body.amount === "number" ? body.amount : null,
+            transactionId: rawTxId || null,
             orderTotal: row.total,
             existingPaidAmount: row.paidAmount,
-          }) : null;
-          if (pixCash) setFields.paidAmount = pixCash;
-          const updated = await db.update(ordersTable).set(setFields).where(and(
+            markPaid: async (writer, paidAmount) => {
+              const updated = await writer.update(ordersTable).set({
+                status: "paid",
+                ...(paidAmount ? { paidAmount } : {}),
+                updatedAt: new Date(),
+              }).where(and(
+                eq(ordersTable.id, rawOrderId),
+                notInArray(ordersTable.status, ["paid", "completed"]),
+              ));
+              return affectedRowsOf(updated);
+            },
+          });
+          heldDuplicate = settled.held;
+          if (settled.applied) {
+            if (row.couponCode) await incrementCouponUse(row.couponCode);
+            await ensureOrderCommission(rawOrderId);
+            await consumePromoStockForPaidOrder(rawOrderId);
+            broadcastNotification({ type: "order_paid", data: { id: rawOrderId, status: "paid" } });
+            void sendOutboundWebhook("order_paid", {
+              id: rawOrderId,
+              status: "paid",
+              clientName: row.clientName,
+              total: row.total,
+              source: "universal_webhook",
+            });
+            await queueOrderPaidWhatsapp(rawOrderId, true);
+            recordPixPaid(rawOrderId);
+            queueReportanaOrderSync(rawOrderId);
+            console.log(`[WEBHOOK/universal] Order ${rawOrderId} → paid`);
+          }
+        } else if (newStatus !== row.status) {
+          const updated = await db.update(ordersTable).set({ status: newStatus, updatedAt: new Date() }).where(and(
             eq(ordersTable.id, rawOrderId),
             notInArray(ordersTable.status, ["paid", "completed"]),
           ));
           if (paymentEffectsAllowed(affectedRowsOf(updated))) {
-            if (isConfirmed && row.couponCode) await incrementCouponUse(row.couponCode);
-            if (isConfirmed && newStatus === "paid") {
-              await ensureOrderCommission(rawOrderId);
-              await consumePromoStockForPaidOrder(rawOrderId);
-            }
-            if (!isConfirmed && newStatus === "cancelled") {
-              await releasePageStockReservations(rawOrderId, "cancelled");
-            }
-            broadcastNotification({ type: isConfirmed ? "order_paid" : "order_status_updated", data: { id: rawOrderId, status: newStatus } });
-            if (isConfirmed && newStatus === "paid") {
-              void sendOutboundWebhook("order_paid", {
-                id: rawOrderId,
-                status: newStatus,
-                clientName: row.clientName,
-                total: row.total,
-                source: "universal_webhook",
-              });
-              await queueOrderPaidWhatsapp(rawOrderId, true);
-              recordPixPaid(rawOrderId);
-            }
+            if (newStatus === "cancelled") await releasePageStockReservations(rawOrderId, "cancelled");
+            broadcastNotification({ type: "order_status_updated", data: { id: rawOrderId, status: newStatus } });
             queueReportanaOrderSync(rawOrderId);
             console.log(`[WEBHOOK/universal] Order ${rawOrderId} → ${newStatus}`);
           }
         }
-        res.json({ ok: true, matched: true, updated: "order", id: rawOrderId, status: newStatus });
+        res.json({
+          ok: true,
+          matched: true,
+          updated: heldDuplicate ? "held" : "order",
+          id: rawOrderId,
+          status: heldDuplicate ? row.status : newStatus,
+          held: heldDuplicate || undefined,
+        });
         return;
       }
     }
@@ -526,20 +568,30 @@ router.post("/webhook/pix/order/:token/:orderId", async (req, res) => {
         .limit(1);
       const row = rows[0];
       if (row && row.status !== "paid" && row.status !== "completed") {
-        const pixCash = paidAmountForConfirmedPix({
-          gatewayAmount: typeof raw.amount === "number" ? raw.amount : null,
+        const settled = await settlePixAgainstDuplicate({
+          orderId: String(orderId),
+          amount: typeof raw.amount === "number" ? raw.amount : null,
+          transactionId: incomingTx || null,
           orderTotal: row.total,
           existingPaidAmount: row.paidAmount,
+          markPaid: async (writer, paidAmount) => {
+            const updated = await writer.update(ordersTable).set({
+              status: "paid",
+              ...(incomingTx ? { transactionId: incomingTx } : {}),
+              ...(paidAmount ? { paidAmount } : {}),
+              updatedAt: new Date(),
+            }).where(and(eq(ordersTable.id, orderId), notInArray(ordersTable.status, ["paid", "completed"])));
+            return affectedRowsOf(updated);
+          },
         });
-        const paidNow = pixCash ? { paidAmount: pixCash } : {};
-        const updated = await db
-          .update(ordersTable)
-          .set({ status: "paid", ...(incomingTx ? { transactionId: incomingTx } : {}), ...paidNow, updatedAt: new Date() })
-          .where(and(eq(ordersTable.id, orderId), notInArray(ordersTable.status, ["paid", "completed"])));
-        if (paymentEffectsAllowed(affectedRowsOf(updated))) {
+        if (settled.held) {
+          res.json({ ok: true, held: true });
+          return;
+        }
+        if (settled.applied) {
           if (row.couponCode) await incrementCouponUse(row.couponCode);
-          await ensureOrderCommission(orderId);
-          await consumePromoStockForPaidOrder(orderId);
+          await ensureOrderCommission(String(orderId));
+          await consumePromoStockForPaidOrder(String(orderId));
           broadcastNotification({ type: "order_paid", data: { id: orderId, status: "paid" } });
           void sendOutboundWebhook("order_paid", {
             id: orderId,
@@ -548,9 +600,9 @@ router.post("/webhook/pix/order/:token/:orderId", async (req, res) => {
             total: row.total,
             source: "direct_order_webhook",
           });
-          await queueOrderPaidWhatsapp(orderId, true);
-          recordPixPaid(orderId);
-          queueReportanaOrderSync(orderId);
+          await queueOrderPaidWhatsapp(String(orderId), true);
+          recordPixPaid(String(orderId));
+          queueReportanaOrderSync(String(orderId));
           console.log(`[WEBHOOK] Order ${orderId} paid via direct URL`);
         }
       }

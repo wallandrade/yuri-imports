@@ -16,6 +16,18 @@ import {
 import { getCustomerSession, requireCustomerAuth } from "../middlewares/customer-auth";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction } from "../lib/pix-issue";
 import { adminProofDataError } from "../lib/admin-proof-data";
+import { paymentProofSha256 } from "../lib/duplicate-order-payment";
+import {
+  duplicateErrorCode,
+  duplicateHttpStatus,
+  DuplicateHoldSignal,
+  loadDuplicateDecision,
+  readOpenHoldAmount,
+  recheckDuplicateLocked,
+  recordPaymentProofHash,
+  releasePaymentHold,
+} from "../lib/duplicate-order-payment-store";
+import { inspectPaymentProof } from "../lib/payment-proof";
 import { acceptSelectedVariants, buildVariantLabel, parseVariantGroups, resolveLineImage, resolveOrderEditLineVariants, snapshotSelectedVariants, variantImageUrl } from "../lib/variant-groups";
 import {
   ensureOrderCommission,
@@ -2068,6 +2080,20 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
         discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
       });
       const next = storeCreditOutcomeAfterDebit({ before: locked, next: priced });
+      if (
+        next.fullyCovered
+        && locked.status !== "paid"
+        && locked.status !== "completed"
+      ) {
+        const freshDuplicate = await recheckDuplicateLocked(tx, {
+          orderId: id,
+          actor: "trusted_mark_paid",
+          actorIsPrimary: Boolean(getAdminScope(req)?.isPrimary),
+        });
+        if (freshDuplicate && (freshDuplicate.outcome === "hold" || freshDuplicate.outcome === "block_same_proof")) {
+          throw new DuplicateHoldSignal(freshDuplicate);
+        }
+      }
       const updates: Record<string, unknown> = {
         total: next.nextTotal.toFixed(2),
         storeCreditUsed: next.nextStoreCreditUsed.toFixed(2),
@@ -2149,6 +2175,16 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
       order: mapped,
     });
   } catch (err) {
+    if (err instanceof DuplicateHoldSignal) {
+      res.status(409).json({
+        ok: false,
+        error: duplicateErrorCode(err.decision),
+        message: err.decision.message,
+        conflicts: err.decision.conflicts,
+        held: err.decision.outcome === "hold",
+      });
+      return;
+    }
     console.error("Apply store credit error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao abater saldo do cliente." });
   }
@@ -2193,12 +2229,13 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
 
     let id = req.params.id;
     if (Array.isArray(id)) id = id[0];
-    const { status, cardInstallmentsActual, cardInstallmentValue, cardTotalActual, adminPassword } = req.body as {
+    const { status, cardInstallmentsActual, cardInstallmentValue, cardTotalActual, adminPassword, releaseLegitimate } = req.body as {
       status: string;
       cardInstallmentsActual?: number;
       cardInstallmentValue?: number;
       cardTotalActual?: number;
       adminPassword?: string;
+      releaseLegitimate?: boolean;
     };
 
     const allowed = ["pending", "awaiting_payment", "paid", "cancelled", "completed"];
@@ -2274,6 +2311,8 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
       shippingType: string | null;
     };
     let paidCommit: PaidCommit | null = null;
+    let duplicateConflicts: Array<{ orderId: string; orderNumber: string | number | null; sellerName: string; state: string }> = [];
+    let duplicateMessage = "";
     const isPrimaryAdmin = Boolean(getAdminScope(req)?.isPrimary);
     const statusMoneyColumns = {
       status: ordersTable.status,
@@ -2297,6 +2336,30 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     };
 
     if (isBeingPaid) {
+      if (!wasAlreadyPaid) {
+        const duplicate = await loadDuplicateDecision({
+          orderId: id,
+          actor: "trusted_mark_paid",
+          actorIsPrimary: isPrimaryAdmin,
+          releaseLegitimate: releaseLegitimate === true,
+        });
+        if (duplicate) {
+          const blocked = duplicateHttpStatus(duplicate);
+          if (blocked) {
+            recordAdminActivity(req, id, "status", "Pagamento segurado", duplicate.message);
+            res.status(blocked).json({
+              ok: false,
+              error: duplicateErrorCode(duplicate),
+              message: duplicate.message,
+              conflicts: duplicate.conflicts,
+              held: duplicate.outcome === "hold",
+            });
+            return;
+          }
+          duplicateConflicts = duplicate.conflicts;
+          duplicateMessage = duplicate.message;
+        }
+      }
       const decided = await db.transaction(async (tx) => {
         await lockOrderForWallet(tx, id);
         const [locked] = await tx.select(statusMoneyColumns).from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
@@ -2319,6 +2382,28 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         let rowsAffected = 0;
         let effects = false;
         if (!lockedWasPaid) {
+          const freshDuplicate = await recheckDuplicateLocked(tx, {
+            orderId: id,
+            actor: "trusted_mark_paid",
+            actorIsPrimary: isPrimaryAdmin,
+            releaseLegitimate: releaseLegitimate === true,
+          });
+          if (freshDuplicate && (freshDuplicate.outcome === "hold" || freshDuplicate.outcome === "block_same_proof")) {
+            return {
+              blocked: false as const,
+              duplicateHeld: freshDuplicate,
+              rowsAffected: 0,
+              effects: false,
+              moneyChanged: false,
+              wasAlreadyPaid: false,
+              couponCode: null,
+              clientName: locked.clientName,
+              total: locked.total,
+              shippingType: locked.shippingType,
+              confirmedDifference: 0,
+              fromStatus,
+            };
+          }
           const patch: Record<string, unknown> = {
             status,
             editDifferenceOpen: reconciled.editDifferenceOpen,
@@ -2326,6 +2411,10 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
             ...cardFields,
           };
           if (reconciled.paidAmount != null) patch.paidAmount = String(reconciled.paidAmount);
+          if (releaseLegitimate === true) {
+            const heldAmount = await readOpenHoldAmount(id);
+            if (heldAmount) patch.paidAmount = heldAmount;
+          }
           const updateResult = await tx.update(ordersTable).set(patch).where(and(
             buildAdminOrderWhere(id, adminScope),
             notInArray(ordersTable.status, ["paid", "completed"]),
@@ -2386,6 +2475,17 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
         res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
         return;
       }
+      if ("duplicateHeld" in decided && decided.duplicateHeld) {
+        recordAdminActivity(req, id, "status", "Pagamento segurado", decided.duplicateHeld.message);
+        res.status(409).json({
+          ok: false,
+          error: duplicateErrorCode(decided.duplicateHeld),
+          message: decided.duplicateHeld.message,
+          conflicts: decided.duplicateHeld.conflicts,
+          held: true,
+        });
+        return;
+      }
       if (decided.blocked) {
         res.status(409).json({ error: "OPEN_BALANCE", message: OPEN_BALANCE_HOLD_MESSAGE });
         return;
@@ -2418,6 +2518,10 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
 
     if (paidCommit && paidCommit.effects) {
       await ensureOrderCommission(id);
+      if (releaseLegitimate === true) {
+        const who = String((req as { adminSession?: { username?: string } }).adminSession?.username || "").trim();
+        await releasePaymentHold(id, who || "admin");
+      }
       if (!paidCommit.wasAlreadyPaid) await consumePromoStockForPaidOrder(id);
       const orderShippingType = String(paidCommit.shippingType ?? "");
       if (!paidCommit.wasAlreadyPaid && isStandardShipping(orderShippingType)) {
@@ -2471,7 +2575,12 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, forbidSellerStaff, as
     if (detail) {
       recordAdminActivity(req, id, "status", statusLabels[nextStatus] || `Status: ${nextStatus}`, detail);
     }
-    res.json({ ok: true, id, status });
+    res.json({
+      ok: true,
+      id,
+      status,
+      ...(duplicateConflicts.length ? { conflicts: duplicateConflicts, message: duplicateMessage } : {}),
+    });
   } catch (err) {
     console.error("Update order status error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao atualizar status." });
@@ -2769,8 +2878,55 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       return;
     }
 
+    const inspectedProof = inspectPaymentProof(proofData);
+    const proofBytes = inspectedProof.ok
+      ? inspectedProof.buffer
+      : (() => {
+        const match = String(proofData || "").match(/base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!match) return null;
+        const decoded = Buffer.from(match[1].replace(/\s/g, ""), "base64");
+        return decoded.length ? decoded : null;
+      })();
+    const proofHash = proofBytes ? paymentProofSha256(proofBytes) : null;
+    const currentProofStatus = String(existing[0].status || "").trim().toLowerCase();
+    const proofAlreadyPaid = currentProofStatus === "paid" || currentProofStatus === "completed";
+    if (proofHash) {
+      const duplicate = await loadDuplicateDecision({
+        orderId: id,
+        actor: "proof_upload",
+        incomingProofHash: proofHash,
+        actorIsPrimary: Boolean(getAdminScope(req)?.isPrimary),
+      });
+      if (duplicate) {
+        const blocked = duplicateHttpStatus(duplicate);
+        const blocksThisUpload = duplicate.outcome === "block_same_proof"
+          || (!proofAlreadyPaid && duplicate.outcome === "hold");
+        if (blocked && blocksThisUpload) {
+          res.status(blocked).json({
+            ok: false,
+            error: duplicateErrorCode(duplicate),
+            message: duplicate.message,
+            conflicts: duplicate.conflicts,
+            held: duplicate.outcome === "hold",
+          });
+          return;
+        }
+      }
+    }
+
     const proofSave = await db.transaction(async (tx) => {
       await lockOrderForWallet(tx, id);
+      if (!proofAlreadyPaid) {
+        const freshDuplicate = await recheckDuplicateLocked(tx, {
+          orderId: id,
+          actor: "proof_upload",
+          incomingProofHash: proofHash,
+          actorIsPrimary: Boolean(getAdminScope(req)?.isPrimary),
+        });
+        if (freshDuplicate && (freshDuplicate.outcome === "hold" || freshDuplicate.outcome === "block_same_proof")) {
+          return { duplicateHeld: freshDuplicate } as const;
+        }
+      }
       const [proofRow] = await tx.select({
         proofUrl: ordersTable.proofUrl,
         proofUrls: ordersTable.proofUrls,
@@ -2813,6 +2969,17 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       res.status(404).json({ error: "NOT_FOUND", message: "Pedido não encontrado." });
       return;
     }
+    const heldProof = "duplicateHeld" in proofSave ? proofSave.duplicateHeld : undefined;
+    if (heldProof) {
+      res.status(409).json({
+        ok: false,
+        error: duplicateErrorCode(heldProof),
+        message: heldProof.message,
+        conflicts: heldProof.conflicts,
+        held: heldProof.outcome === "hold",
+      });
+      return;
+    }
     const urls = proofSave.urls;
     const keepOpenDifference = proofSave.keepOpenDifference;
 
@@ -2834,6 +3001,7 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
       }
     }
     recordAdminActivity(req, id, "proof", "Enviou comprovante");
+    if (proofHash) await recordPaymentProofHash(id, proofHash, "order_proof");
     queueReportanaOrderSync(id);
     res.json({ ok: true, proofUrls: urls });
   } catch (err) {

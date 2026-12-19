@@ -5,7 +5,9 @@ import { sendCardProductImage, type SendCardCatalogProduct } from "@/lib/send-ca
 import { preconfirmPendingPath, shouldRefreshPreconfirmQueue } from "@/lib/preconfirm-queue";
 import { preconfirmProofOpenPath } from "@/lib/preconfirm-proof";
 import { PreconfirmProofView } from "@/components/admin/PreconfirmProofView";
+import { DuplicatePaymentCompare } from "@/components/admin/DuplicatePaymentCompare";
 import { formatCurrency } from "@/lib/utils";
+import { approveChoice, type PaymentConflict } from "@/lib/duplicate-payment-warning";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -28,6 +30,8 @@ export type PreconfirmQueueItem = {
   hasProof?: boolean;
   proofPath?: string | null;
   proofKind?: "image" | "pdf" | null;
+  sellerName?: string | null;
+  conflicts?: PaymentConflict[] | null;
 };
 
 type PhotoHover = { src: string; name: string; top: number; left: number };
@@ -220,6 +224,7 @@ export function PreconfirmQueueCardView({
                 <div className="flex items-center justify-between gap-2">
                   <p className="min-w-0 text-[11px] leading-4 text-violet-700/80">
                     Pré-confirmou {item.confirmedBy || "—"} · {formatWhen(item.confirmedAt)}
+                    {item.conflicts && item.conflicts.length > 0 ? " · outro pedido do mesmo cliente" : ""}
                   </p>
                   <div className="flex shrink-0 items-center gap-1">
                     <button
@@ -284,6 +289,7 @@ export function AdminPreconfirmQueueCard({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
+  const [compareItem, setCompareItem] = useState<PreconfirmQueueItem | null>(null);
 
   const load = useCallback(async () => {
     setError("");
@@ -310,7 +316,7 @@ export function AdminPreconfirmQueueCard({
     void load();
   }, [load, reloadToken]);
 
-  const review = async (item: PreconfirmQueueItem, decision: "approve" | "reject") => {
+  const review = async (item: PreconfirmQueueItem, decision: "approve" | "reject", releaseLegitimate = false) => {
     if (decision === "reject") {
       const label = orderLabel(item);
       const ok = window.confirm(`Recusar a pré-confirmação do pedido #${label}?`);
@@ -325,7 +331,7 @@ export function AdminPreconfirmQueueCard({
       const res = await fetch(`${BASE}/api/admin/orders/${item.orderId}/payment-preconfirm/${decision}`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ note: "" }),
+        body: JSON.stringify({ note: "", releaseLegitimate }),
       });
       if (res.status === 401) {
         onUnauthorized();
@@ -338,6 +344,7 @@ export function AdminPreconfirmQueueCard({
       const message = data.message || fallback;
       if (res.ok) toast.success(message);
       else toast.error(message);
+      if (res.ok) setCompareItem(null);
       if (shouldRefreshPreconfirmQueue(res.status)) onReviewed();
     } catch {
       toast.error(decision === "approve" ? "Não foi possível aprovar." : "Não foi possível recusar.");
@@ -351,6 +358,7 @@ export function AdminPreconfirmQueueCard({
   };
 
   return (
+    <>
     <PreconfirmQueueCardView
       items={items}
       catalog={catalog}
@@ -359,12 +367,33 @@ export function AdminPreconfirmQueueCard({
       isBusy={(orderId) => busyIds.has(orderId)}
       onOpenList={onOpenList}
       onOpenOrder={onOpenOrder}
-      onApprove={(item) => { void review(item, "approve"); }}
+      onApprove={(item) => {
+        if (approveChoice(item.conflicts) === "plain") void review(item, "approve");
+        else setCompareItem(item);
+      }}
       onReject={(item) => { void review(item, "reject"); }}
       onPhotoOpen={onPhotoOpen}
       onPhotoHover={onPhotoHover}
       onPhotoHoverEnd={onPhotoHoverEnd}
       headers={headers}
     />
+    {compareItem ? (
+      <DuplicatePaymentCompare
+        current={{
+          orderId: compareItem.orderId,
+          orderNumber: compareItem.orderNumber,
+          clientName: compareItem.clientName,
+          total: compareItem.total,
+          sellerName: compareItem.sellerName,
+          confirmedBy: compareItem.confirmedBy,
+        }}
+        conflicts={compareItem.conflicts || []}
+        busy={busyIds.has(compareItem.orderId)}
+        onClose={() => setCompareItem(null)}
+        onApproveOnly={() => { void review(compareItem, "approve", false); }}
+        onRelease={() => { void review(compareItem, "approve", true); }}
+      />
+    ) : null}
+    </>
   );
 }

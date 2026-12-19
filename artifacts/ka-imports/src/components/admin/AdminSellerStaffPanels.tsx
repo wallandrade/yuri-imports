@@ -4,6 +4,9 @@ import { Button } from "@/components/ui/button";
 import { shouldRefreshPreconfirmQueue } from "@/lib/preconfirm-queue";
 import { preconfirmProofOpenPath } from "@/lib/preconfirm-proof";
 import { PreconfirmProofView } from "@/components/admin/PreconfirmProofView";
+import { DuplicatePaymentCompare } from "@/components/admin/DuplicatePaymentCompare";
+import { approveChoice, duplicateWarningFromConflicts, type PaymentConflict } from "@/lib/duplicate-payment-warning";
+import { toast } from "sonner";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -23,6 +26,8 @@ type PreconfirmItem = {
   clientName?: string | null;
   total?: string | null;
   orderStatus?: string | null;
+  sellerName?: string | null;
+  conflicts?: PaymentConflict[] | null;
 };
 
 type AuditItem = {
@@ -69,6 +74,7 @@ export function AdminPreconfirmPanel({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [compareItem, setCompareItem] = useState<PreconfirmItem | null>(null);
   const skipReloadRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -101,7 +107,7 @@ export function AdminPreconfirmPanel({
     void load();
   }, [load, reloadToken]);
 
-  const review = async (orderId: string, decision: "approve" | "reject") => {
+  const review = async (orderId: string, decision: "approve" | "reject", releaseLegitimate = false) => {
     const note = decision === "reject" ? window.prompt("Motivo da rejeição (opcional)") : "";
     if (note === null) return;
     setBusy(orderId);
@@ -109,19 +115,25 @@ export function AdminPreconfirmPanel({
       const res = await fetch(`${BASE}/api/admin/orders/${orderId}/payment-preconfirm/${decision}`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ note }),
+        body: JSON.stringify({ note, releaseLegitimate }),
       });
       if (res.status === 401) {
         onUnauthorized();
         return;
       }
-      const data = await res.json() as { message?: string };
+      const data = await res.json() as { message?: string; conflicts?: PaymentConflict[] };
       if (shouldRefreshPreconfirmQueue(res.status)) {
         skipReloadRef.current = true;
         await load();
         onReviewed?.();
       }
       if (!res.ok) setError(data.message || "Não foi possível revisar.");
+      else {
+        setCompareItem(null);
+        if (data.conflicts && data.conflicts.length > 0) {
+          toast.warning(data.message || duplicateWarningFromConflicts(data.conflicts), { duration: 12000 });
+        }
+      }
     } catch {
       setError("Não foi possível revisar.");
     } finally {
@@ -148,13 +160,19 @@ export function AdminPreconfirmPanel({
           </div>
           <p className="text-sm">Vendedora: {item.confirmedBy} · status do pedido: {item.orderStatus || "—"} · total {item.total || "—"}</p>
           {item.note && <p className="text-sm">Observação: {item.note}</p>}
+          {item.conflicts && item.conflicts.length > 0 ? (
+            <p className="text-sm text-amber-800">{duplicateWarningFromConflicts(item.conflicts)}</p>
+          ) : null}
           {preconfirmProofOpenPath(item) ? (
             <PreconfirmProofView proofPath={preconfirmProofOpenPath(item) || ""} proofKind={item.proofKind} headers={headers} />
           ) : (
             <p className="text-sm text-muted-foreground">Sem comprovante</p>
           )}
           <div className="flex gap-2">
-            <Button size="sm" className="min-h-11" disabled={busy === item.orderId} onClick={() => void review(item.orderId, "approve")}>
+            <Button size="sm" className="min-h-11" disabled={busy === item.orderId} onClick={() => {
+              if (approveChoice(item.conflicts) === "plain") void review(item.orderId, "approve");
+              else setCompareItem(item);
+            }}>
               Aprovar
             </Button>
             <Button size="sm" variant="outline" className="min-h-11" disabled={busy === item.orderId} onClick={() => void review(item.orderId, "reject")}>
@@ -163,6 +181,23 @@ export function AdminPreconfirmPanel({
           </div>
         </article>
       ))}
+      {compareItem ? (
+        <DuplicatePaymentCompare
+          current={{
+            orderId: compareItem.orderId,
+            orderNumber: compareItem.orderNumber,
+            clientName: compareItem.clientName,
+            total: compareItem.total,
+            sellerName: compareItem.sellerName,
+            confirmedBy: compareItem.confirmedBy,
+          }}
+          conflicts={compareItem.conflicts || []}
+          busy={busy === compareItem.orderId}
+          onClose={() => setCompareItem(null)}
+          onApproveOnly={() => { void review(compareItem.orderId, "approve", false); }}
+          onRelease={() => { void review(compareItem.orderId, "approve", true); }}
+        />
+      ) : null}
     </div>
   );
 }

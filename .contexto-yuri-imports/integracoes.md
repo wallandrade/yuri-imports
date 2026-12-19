@@ -1,6 +1,6 @@
 # Integrações — Yuri Import
 
-> **Última atualização:** 2026-12-06
+> **Última atualização:** 2026-12-18
 
 Providers externos **presentes no código**. Precedência: código > memória.
 
@@ -8,6 +8,7 @@ Providers externos **presentes no código**. Precedência: código > memória.
 
 | Data | O quê | Impacto | O que NÃO mudou |
 |------|--------|---------|-----------------|
+| 2026-12-18 | PIX do segundo pedido do mesmo cliente fica segurado | Só pedido criado a até 48 horas. A confirmação relê os dois com a linha travada. O valor e a transação ficam em `order_payment_holds`. O admin principal libera depois. Pedido já pago não é reaberto. Sem a tabela, a confirmação segue | Cobrança de diferença, rifa e assinatura iguais. Sem polling na CNPay |
 | 2026-12-06 | Leitura do Muse só trava `/whatsapp/muse` | O token dessa leitura não responde mais pelo resto da API. A pré-confirmação do PIX volta a usar a sessão do admin | GET de status, chats e mensagens do Muse iguais |
 | 2026-12-06 | Correção de entrega sai na hora pela Z-API | CPF, CEP ou endereço recusado chama `send-text` na instância do vendedor. A faixa verde só aparece quando a Z-API aceita. A chave `n8n` deste aviso não entra. Reenviar tenta de novo | Fila de 6 min dos outros avisos, PIX e a cópia 48h iguais |
 | 2026-12-05 | Mês fechado da Cell Tech usa o DRE gerencial | `GET /relatorios/dre` sem `baixado`, dois meses numa chamada. Sem receita ou lucro, ou se a API falhar, não envia e não grava a chave; tenta nos dias 2 e 3, só das 8h às 19h. Não há reenvio de novembro depois disso. Cada GET do Gestão Click espera no máximo 30 s. A semana segue lucro bruto, soma a OS uma vez e, se um dos dois relatórios de OS falhar, tira a OS das duas semanas | Caixa do dia, fila, OS parada, PIX, motoboy e o n8n dos outros avisos iguais. WhatsApp da Cell Tech só pela Z-API |

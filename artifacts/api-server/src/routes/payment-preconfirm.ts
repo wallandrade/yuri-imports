@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import crypto from "crypto";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, orderPaymentPreconfirmsTable, ordersTable } from "@workspace/db";
+import { db, orderPaymentPreconfirmsTable, ordersTable, sellersTable } from "@workspace/db";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
 import {
   APPROVAL_ELIGIBLE_STATUSES,
@@ -39,6 +39,18 @@ import {
   type ProofBlobStore,
 } from "../lib/payment-proof";
 import { getR2ObjectPrivate, isR2Configured, putR2ObjectPrivate } from "../lib/r2";
+import { paymentProofSha256, type DuplicateConflict } from "../lib/duplicate-order-payment";
+import {
+  duplicateErrorCode,
+  duplicateHttpStatus,
+  forgetPreconfirmProofHash,
+  listOpenPaymentHolds,
+  loadDuplicateDecision,
+  readOpenHoldAmount,
+  recheckDuplicateLocked,
+  recordPaymentProofHash,
+  releasePaymentHold,
+} from "../lib/duplicate-order-payment-store";
 
 const router: IRouter = Router();
 const NOTE_MAX = 2000;
@@ -144,16 +156,37 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
           status: ordersTable.status,
           createdAt: ordersTable.createdAt,
           products: ordersTable.products,
+          sellerCode: ordersTable.sellerCode,
         })
         .from(ordersTable)
         .where(inArray(ordersTable.id, orderIds))
       : [];
     const byId = new Map(orders.map((order) => [order.id, order]));
+    let sellerNames = new Map<string, string>();
+    try {
+      const sellerRows = await db.select({ slug: sellersTable.slug, displayName: sellersTable.displayName }).from(sellersTable);
+      sellerNames = new Map(sellerRows.map((seller) => [String(seller.slug || "").trim().toLowerCase(), String(seller.displayName || "").trim()]));
+    } catch {
+      sellerNames = new Map();
+    }
+    const conflictLists = await Promise.all(rows.map(async (row) => {
+      try {
+        const decision = await loadDuplicateDecision({
+          orderId: row.orderId,
+          actor: "primary_approve",
+          actorIsPrimary: true,
+        });
+        return decision?.conflicts || [];
+      } catch {
+        return [] as DuplicateConflict[];
+      }
+    }));
 
     res.json({
-      items: rows.map((row) => {
+      items: rows.map((row, index) => {
         const order = byId.get(row.orderId);
         const proof = preconfirmListProofFields(includeProof, row.proofHint, Boolean(Number(row.hasProof)), row.orderId);
+        const sellerCode = String(order?.sellerCode || "").trim().toLowerCase();
         return {
           id: row.id,
           orderId: row.orderId,
@@ -173,7 +206,10 @@ router.get("/admin/orders/payment-preconfirms", requirePrimaryAdmin, async (req,
           total: order?.total ?? null,
           orderStatus: order?.status ?? null,
           orderCreatedAt: order?.createdAt ?? null,
+          sellerCode: sellerCode || null,
+          sellerName: sellerNames.get(sellerCode) || sellerCode || null,
           products: preconfirmListProducts(order?.products),
+          conflicts: conflictLists[index] || [],
         };
       }),
     });
@@ -202,6 +238,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
   const body = (req.body || {}) as { note?: string; proofUrl?: string };
   const note = String(body.note || "").trim();
   const proofUrl = String(body.proofUrl || "").trim();
+  let incomingProofHash: string | null = null;
   if (note.length > NOTE_MAX) {
     res.status(400).json({ error: "INVALID_INPUT", message: "Observação longa demais." });
     return;
@@ -212,6 +249,7 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       res.status(checked.status).json({ error: checked.error, message: checked.message });
       return;
     }
+    incomingProofHash = paymentProofSha256(checked.buffer);
   }
 
   try {
@@ -243,6 +281,23 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
     });
     if (!decision.ok) {
       res.status(409).json({ error: decision.error, message: decision.message });
+      return;
+    }
+
+    const duplicate = await loadDuplicateDecision({
+      orderId,
+      actor: "limited_preconfirm",
+      incomingProofHash,
+    });
+    const duplicateStatus = duplicate ? duplicateHttpStatus(duplicate) : null;
+    if (duplicate && duplicateStatus) {
+      res.status(duplicateStatus).json({
+        ok: false,
+        error: duplicateErrorCode(duplicate),
+        message: duplicate.message,
+        conflicts: duplicate.conflicts,
+        held: duplicate.outcome === "hold",
+      });
       return;
     }
 
@@ -295,6 +350,13 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       return;
     }
 
+    if (incomingProofHash) {
+      const recorded = await recordPaymentProofHash(orderId, incomingProofHash, "preconfirm");
+      if (recorded === "missing") {
+        console.warn("[pagamento-duplicado] comprovante gravado sem a tabela de hash; a checagem de imagem repetida ficou de fora", { orderId });
+      }
+    }
+
     recordAdminActivity(
       req,
       orderId,
@@ -312,6 +374,8 @@ router.post("/admin/orders/:id/payment-preconfirm", requireAdminAuth, async (req
       confirmedAt,
       hasProof: Boolean(proofReference),
       proofPath: proofReference ? preconfirmProofPath(orderId) : null,
+      conflicts: duplicate?.conflicts || [],
+      message: duplicate?.outcome === "warn" ? duplicate.message : undefined,
     });
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -331,7 +395,9 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
     return;
   }
   const orderId = routeId(req.params.id);
-  const reviewNote = String((req.body as { note?: string } | undefined)?.note || "").trim().slice(0, NOTE_MAX);
+  const reviewBody = (req.body || {}) as { note?: string; releaseLegitimate?: boolean };
+  const reviewNote = String(reviewBody.note || "").trim().slice(0, NOTE_MAX);
+  const releaseLegitimate = reviewBody.releaseLegitimate === true;
 
   try {
     const pending = await db
@@ -368,12 +434,58 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
 
     const order = orderRows[0];
     const beforeStatus = order.status;
+    let duplicateConflicts: DuplicateConflict[] = [];
+    let duplicateMessage = "";
+    if (decision === "approve") {
+      const duplicate = await loadDuplicateDecision({
+        orderId,
+        actor: "primary_approve",
+        actorIsPrimary: true,
+        releaseLegitimate,
+      });
+      if (duplicate) {
+        const blocked = duplicateHttpStatus(duplicate);
+        if (blocked) {
+          recordAdminActivity(req, orderId, "payment_preconfirm", "Aprovação segurada", duplicate.message);
+          res.status(blocked).json({
+            ok: false,
+            error: duplicateErrorCode(duplicate),
+            message: duplicate.message,
+            conflicts: duplicate.conflicts,
+            held: duplicate.outcome === "hold",
+            preconfirmStatus: "pending_admin",
+            orderStatus: beforeStatus,
+            confirmPayment: false,
+          });
+          return;
+        }
+        duplicateConflicts = duplicate.conflicts;
+        duplicateMessage = duplicate.message;
+      }
+    }
     const reviewedAt = new Date();
     const eligible = decision === "approve" && isApprovalEligibleStatus(order.status);
     const obsoleteNote = "Pedido não está pendente de pagamento. Pré-confirmação obsoleta.";
     const nextPreconfirmStatus = decision === "reject" || !eligible ? "rejected" : "approved";
 
     const claim = await db.transaction(async (tx) => {
+      if (decision === "approve") {
+        const freshDuplicate = await recheckDuplicateLocked(tx, {
+          orderId,
+          actor: "primary_approve",
+          actorIsPrimary: true,
+          releaseLegitimate,
+        });
+        if (freshDuplicate && (freshDuplicate.outcome === "hold" || freshDuplicate.outcome === "block_same_proof")) {
+          return {
+            duplicateHeld: freshDuplicate,
+            preconfirmRowsAffected: 0,
+            orderRowsAffected: 0,
+            confirmedDifference: 0,
+            paidAmount: null as number | null,
+          };
+        }
+      }
       const preResult = await tx.update(orderPaymentPreconfirmsTable).set({
         status: nextPreconfirmStatus,
         reviewedBy: scope.username,
@@ -430,6 +542,10 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
         updatedAt: new Date(),
       };
       if (plan.paidAmount != null && plan.paidAmount > 0) updates.paidAmount = plan.paidAmount.toFixed(2);
+      if (releaseLegitimate) {
+        const heldAmount = await readOpenHoldAmount(orderId);
+        if (heldAmount) updates.paidAmount = heldAmount;
+      }
       const copiedProof = orderProofFromPreconfirm(pending[0].proofUrl);
       if (copiedProof && !locked.proofUrl) updates.proofUrl = copiedProof;
 
@@ -453,6 +569,21 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       };
     });
 
+    if ("duplicateHeld" in claim && claim.duplicateHeld) {
+      recordAdminActivity(req, orderId, "payment_preconfirm", "Aprovação segurada", claim.duplicateHeld.message);
+      res.status(409).json({
+        ok: false,
+        error: duplicateErrorCode(claim.duplicateHeld),
+        message: claim.duplicateHeld.message,
+        conflicts: claim.duplicateHeld.conflicts,
+        held: claim.duplicateHeld.outcome === "hold",
+        preconfirmStatus: "pending_admin",
+        orderStatus: beforeStatus,
+        confirmPayment: false,
+      });
+      return;
+    }
+
     const resolution = resolveApprovalClaim({
       decision,
       orderStatus: beforeStatus,
@@ -462,6 +593,7 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
 
     if (resolution.runSideEffects) {
       await runPaidSideEffects(orderId, order);
+      if (releaseLegitimate) await releasePaymentHold(orderId, scope.username);
       const detail = manualPaidAuditDetail({
         confirmedDifference: claim.confirmedDifference,
         who: scope.username,
@@ -470,6 +602,7 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
       }) || `De ${beforeStatus} para paid`;
       recordAdminActivity(req, orderId, "status", "Aprovou a pré-confirmação e marcou como pago", detail);
     } else if (resolution.reason === "rejected") {
+      if (decision === "reject") await forgetPreconfirmProofHash(orderId);
       recordAdminActivity(req, orderId, "payment_preconfirm", "Rejeitou a pré-confirmação", reviewNote || "Sem observação");
     } else if (resolution.reason === "obsolete") {
       recordAdminActivity(req, orderId, "payment_preconfirm", "Encerrou a pré-confirmação sem confirmar", obsoleteNote);
@@ -506,7 +639,10 @@ async function review(req: Request, res: Response, decision: "approve" | "reject
         ? (resolution.reason === "lost_race" ? "NOT_PENDING" : "NOT_ELIGIBLE")
         : undefined,
       orderId,
-      message: resolution.message,
+      message: resolution.runSideEffects && duplicateMessage
+        ? `Pagamento confirmado. ${duplicateMessage}`
+        : resolution.message,
+      conflicts: duplicateConflicts,
       preconfirmStatus: resolution.preconfirmStatus,
       orderStatus: resolution.orderStatusAfter,
       confirmPayment: resolution.runSideEffects,
@@ -562,6 +698,16 @@ router.get("/admin/orders/:id/payment-preconfirm/proof", requireAdminAuth, async
     if (schemaFailure(res, err)) return;
     console.error("[preconfirm] proof read error");
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao abrir o comprovante." });
+  }
+});
+
+router.get("/admin/orders/payment-holds", requirePrimaryAdmin, async (_req, res) => {
+  try {
+    const items = await listOpenPaymentHolds();
+    res.json({ items });
+  } catch {
+    console.error("[pagamento-duplicado] lista de PIX segurado");
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao listar PIX segurado." });
   }
 });
 
