@@ -31,3 +31,7 @@ Thumbs.db
 # Scripts de utilidade temporários
 lib/db/reset.js
 seed-admin.ts
+
+# Exportações de pedidos e variáveis de ambiente coladas não vão para o repositório
+attached_assets/*.csv
+attached_assets/*ambiente*
