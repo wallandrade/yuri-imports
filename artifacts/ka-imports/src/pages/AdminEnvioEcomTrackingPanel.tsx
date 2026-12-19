@@ -188,33 +188,64 @@ function randomValueInRangeText(min: number, max: number): string {
 
 type LabelOptionDraft = { id: string; name: string; value: string };
 
-const LABEL_POOL_MAX = 30;
+const LABEL_POOL_MAX = 50;
 
 const SUGGESTED_LABEL_OPTIONS: Array<{ name: string; value: string }> = [
-  { name: "Peça sensor painel Land Rover", value: "902,68" },
-  { name: "Peça sensor Camaro 2026", value: "930,43" },
-  { name: "Peça sensor placa Range Rover", value: "814,46" },
-  { name: "Peça botão painel BMW", value: "985,30" },
-  { name: "Peça sensor estacionamento Mercedes", value: "876,20" },
-  { name: "Peça emblema grade Porsche", value: "941,15" },
-  { name: "Peça sensor chuva Audi", value: "858,90" },
-  { name: "Peça chave canivete Bentley", value: "967,40" },
-  { name: "Peça conector módulo Jaguar", value: "823,75" },
-  { name: "Peça botão vidro Lexus", value: "912,08" },
-  { name: "Peça sensor pressão pneu Maserati", value: "889,55" },
-  { name: "Peça relé pequeno Ferrari", value: "954,12" },
-  { name: "Peça sensor temperatura Rolls-Royce", value: "837,60" },
-  { name: "Peça interruptor painel Lamborghini", value: "978,25" },
-  { name: "Peça sensor ABS Porsche", value: "865,33" },
-  { name: "Peça moldura botão Mercedes", value: "921,70" },
-  { name: "Peça sensor ré Audi", value: "848,19" },
-  { name: "Peça atuador trava BMW", value: "993,80" },
-  { name: "Peça capa chave Land Rover", value: "806,42" },
-  { name: "Peça sensor luz RAM", value: "917,55" },
+  { name: "Perfume feminino importado 100 ml", value: "902,68" },
+  { name: "Sérum facial antienvelhecimento premium", value: "930,43" },
+  { name: "Relógio feminino de aço inoxidável", value: "814,46" },
+  { name: "Óculos de sol feminino de grife", value: "985,30" },
+  { name: "Carteira feminina de couro legítimo", value: "876,20" },
+  { name: "Brinco de ouro 18K pequeno", value: "941,15" },
+  { name: "Anel solitário feminino", value: "858,90" },
+  { name: "Pulseira feminina de prata com cristais", value: "967,40" },
+  { name: "Colar feminino com pedra natural", value: "823,75" },
+  { name: "Pingente de ouro 18K", value: "912,08" },
+  { name: "Creme facial regenerador importado", value: "889,55" },
+  { name: "Mini bolsa feminina de grife", value: "954,12" },
+  { name: "Porta-cartões feminino de luxo", value: "837,60" },
+  { name: "Aparelho massageador facial elétrico", value: "978,25" },
+  { name: "Escova de limpeza facial eletrônica premium", value: "865,33" },
+  { name: "Depilador elétrico feminino premium", value: "921,70" },
+  { name: "Mini prancha de cabelo profissional", value: "848,19" },
+  { name: "Modelador de cachos portátil", value: "993,80" },
+  { name: "Kit de maquiagem importada de luxo", value: "806,42" },
+  { name: "Paleta de sombras de edição limitada", value: "917,55" },   
+    { name: "Creme importado para área dos olhos", value: "845,27" },   
+    { name: "Kit de batons de luxo", value: "963,18" },   
+    { name: "Perfume feminino de nicho 50 ml", value: "889,40" },   
+    { name: "Óleo facial regenerador premium", value: "918,73" },   
+    { name: "Máscara facial eletrônica compacta", value: "857,62" },   
+    { name: "Smartwatch feminino compacto", value: "975,44" },   
+    { name: "Fone Bluetooth premium rosé", value: "834,91" },   
+    { name: "Tornozeleira feminina de ouro", value: "946,28" },   
+    { name: "Piercing de ouro com pedra preciosa", value: "901,37" },   
+    { name: "Broche feminino com cristais importados", value: "872,54" },   
+    { name: "Bracelete feminino de designer", value: "988,16" },   
+    { name: "Conjunto de brincos e colar de prata", value: "819,83" },   
+    { name: "Gargantilha feminina de designer", value: "935,69" },   
+    { name: "Medalha religiosa de ouro pequena", value: "864,05" },   
+    { name: "Brinco de pérolas naturais", value: "952,31" },   
+    { name: "Anel feminino com topázio", value: "827,48" },   
+    { name: "Pulseira feminina com berloques", value: "914,92" },   
+    { name: "Nécessaire feminina de grife", value: "883,26" },   
+    { name: "Lenço feminino de seda italiana", value: "971,58" },   
+    { name: "Cinto feminino de couro de grife", value: "842,14" },   
+    { name: "Presilha de cabelo de grife", value: "926,77" },   
+    { name: "Chaveiro feminino de designer", value: "859,39" },   
+    { name: "Porta-joias portátil de couro premium", value: "984,63" },   
+    { name: "Espelho compacto de maquiagem de luxo", value: "811,95" },   
+    { name: "Aparelho facial de microcorrente", value: "943,52" },   
+    { name: "Aparelho portátil de fototerapia facial", value: "877,08" },   
+    { name: "Massageador elétrico para área dos olhos", value: "961,84" },   
+    { name: "Kit de pincéis profissionais importados", value: "831,67" },   
+    { name: "Tratamento capilar premium em ampolas", value: "908,23" },   
+    { name: "Concentrado facial de vitamina C importado", value: "896,41" },
 ];
 
 let labelOptionSeq = 0;
 function nextLabelOptionId(): string {
+  
   labelOptionSeq += 1;
   return `label-opt-${labelOptionSeq}`;
 }
@@ -606,7 +637,7 @@ export default function AdminEnvioEcomTrackingPanel({
       range ? randomValueInRangeText(range.min, range.max) : row.value,
     )));
     if (range) {
-      toast.success(`20 sugestões com valor entre R$ ${formatDeclaredValueInput(range.min)} e R$ ${formatDeclaredValueInput(range.max)}. Salve para gravar.`);
+      toast.success(`50 sugestões com valor entre R$ ${formatDeclaredValueInput(range.min)} e R$ ${formatDeclaredValueInput(range.max)}. Salve para gravar.`);
     }
   };
 
@@ -658,7 +689,7 @@ export default function AdminEnvioEcomTrackingPanel({
           <p className="text-xs text-amber-900/80 mt-0.5">
             O create manda sempre 1 linha. O nome vem da próxima opção da lista e não repete até a lista acabar.
             Com mínimo e máximo, o valor declarado de cada etiqueta fica nessa faixa e o valor da linha não entra.
-            Usar 20 sugestões, com a faixa preenchida, coloca em cada linha um valor dentro do mínimo e do máximo.
+            Usar 50 sugestões, com a faixa preenchida, coloca em cada linha um valor dentro do mínimo e do máximo.
             A quantidade vale para todas.
             Pedido, estoque, comissão e cotação (pacote 2×12×17, 0,3 kg, R$ 5) não mudam. Envios já gerados não mudam.
           </p>
@@ -707,7 +738,7 @@ export default function AdminEnvioEcomTrackingPanel({
             disabled={itemNameLoading || itemNameSaving || !itemLabelReady}
             onClick={applySuggestedOptions}
           >
-            Usar 20 sugestões
+            Usar 50 sugestões
           </Button>
           <Button
             className="h-11 gap-1.5 bg-amber-700 hover:bg-amber-800 sm:ml-auto"
@@ -726,7 +757,7 @@ export default function AdminEnvioEcomTrackingPanel({
                 value={row.name}
                 onChange={(e) => updateOption(row.id, { name: e.target.value.slice(0, 120) })}
                 disabled={itemNameLoading || itemNameSaving || !itemLabelReady}
-                placeholder="Ex.: Peça sensor Land Rover"
+                placeholder="Ex.: Perfume feminino importado 100 ml"
                 className="flex-1 min-w-0 h-11 px-3 rounded-xl border-2 border-amber-200 bg-white focus:border-amber-500 outline-none text-sm"
                 maxLength={120}
               />
