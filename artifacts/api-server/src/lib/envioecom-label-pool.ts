@@ -14,7 +14,7 @@ export const ENVIOECOM_SHIPMENT_ITEM_QTY_MAX = 999;
 export const ENVIOECOM_SHIPMENT_ITEM_POOL_KEY = "envioecom_shipment_item_pool";
 export const ENVIOECOM_SHIPMENT_ITEM_POOL_ORDER_KEY = "envioecom_shipment_item_pool_order";
 export const ENVIOECOM_SHIPMENT_ITEM_POOL_CURSOR_KEY = "envioecom_shipment_item_pool_cursor";
-export const ENVIOECOM_LABEL_POOL_MAX = 30;
+export const ENVIOECOM_LABEL_POOL_MAX = 50;
 export const ENVIOECOM_LABEL_NAME_MAX = 120;
 
 export type LabelPoolOption = {
