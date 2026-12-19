@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  diagnoseProofInbound,
   isProofGroupCandidate,
   parseProofOrderNumber,
   proofGroupConfig,
@@ -81,7 +82,8 @@ test("inbound: documento PDF também entra, com número puro na legenda", () => 
 });
 
 test("inbound: ignora conversa individual, texto sem mídia e callback de envio", () => {
-  assert.equal(readProofInbound(proofBody({ isGroup: false })), null);
+  // Conversa 1:1 realista: phone é o número da pessoa, sem @g.us e sem isGroup.
+  assert.equal(readProofInbound(proofBody({ isGroup: false, phone: SENDER, participantPhone: undefined })), null);
   assert.equal(readProofInbound(proofBody({ image: undefined, text: "#3379" })), null);
   assert.equal(readProofInbound(proofBody({ type: "MessageStatusCallback" })), null);
 });
@@ -98,4 +100,93 @@ test("candidato: exige grupo certo, remetente autorizado e número na legenda", 
     image: { imageUrl: "https://zapi.example/x.jpg", caption: "obrigada!", mimeType: "image/jpeg" },
   }), config), false);
   assert.equal(isProofGroupCandidate(proofBody(), null), false);
+});
+
+const JID_SENDER = "5511917082244";
+
+function diagConfig() {
+  return proofGroupConfig({
+    INTERNAL_PROOF_GROUP_ID: GROUP_ID,
+    PROOF_ALLOWED_SENDERS: `${SENDER},${JID_SENDER}`,
+  } as NodeJS.ProcessEnv);
+}
+
+test("inbound tolerante: remetente como JID (@s.whatsapp.net) casa com o telefone autorizado", () => {
+  const body = proofBody({ participantPhone: undefined, participant: `${JID_SENDER}@s.whatsapp.net` });
+  const inbound = readProofInbound(body);
+  assert.ok(inbound);
+  assert.equal(inbound.senderPhone, JID_SENDER);
+  assert.equal(isProofGroupCandidate(body, diagConfig()), true);
+});
+
+test("inbound tolerante: grupo vem do chatId com @g.us quando o phone não é o grupo", () => {
+  const body = proofBody({ isGroup: undefined, phone: "5535999768759", chatId: GROUP_ID });
+  const inbound = readProofInbound(body);
+  assert.ok(inbound);
+  assert.equal(inbound.groupId, "120363012345678901");
+  assert.equal(inbound.chatId, GROUP_ID);
+  assert.equal(isProofGroupCandidate(body, diagConfig()), true);
+});
+
+test("inbound tolerante: isGroup como string 'true' e como número 1", () => {
+  assert.equal(isProofGroupCandidate(proofBody({ isGroup: "true" }), diagConfig()), true);
+  assert.equal(isProofGroupCandidate(proofBody({ isGroup: 1 }), diagConfig()), true);
+});
+
+test("diagnose: payload válido é ok e candidato", () => {
+  const diag = diagnoseProofInbound(proofBody(), diagConfig());
+  assert.equal(diag.reason, "ok");
+  assert.equal(diag.candidate, true);
+  assert.equal(diag.isGroupLike, true);
+  assert.equal(diag.groupIdRaw, GROUP_ID);
+  assert.equal(diag.groupIdNormalizado, "120363012345678901");
+  assert.equal(diag.senderRaw, SENDER);
+  assert.equal(diag.senderField, "participantPhone");
+  assert.equal(diag.hasMedia, "image");
+  assert.equal(diag.orderNumber, 3379);
+});
+
+test("diagnose: cada motivo principal de recusa", () => {
+  const config = diagConfig();
+  assert.equal(diagnoseProofInbound(proofBody({ phone: "120363999999999999@g.us" }), config).reason, "group_mismatch");
+  assert.equal(diagnoseProofInbound(proofBody({ participantPhone: "5535111223344" }), config).reason, "sender_not_allowed");
+  assert.equal(diagnoseProofInbound(proofBody({
+    image: { imageUrl: "https://zapi.example/x.jpg", caption: "obrigada!", mimeType: "image/jpeg" },
+  }), config).reason, "no_order_number");
+  assert.equal(diagnoseProofInbound(proofBody({ image: undefined, text: "#3379" }), config).reason, "no_media");
+  assert.equal(diagnoseProofInbound(proofBody(), null).reason, "config_missing");
+  assert.equal(diagnoseProofInbound({ type: "ReceivedCallback", phone: SENDER, text: "oi" }, config).reason, "not_group");
+});
+
+test("diagnose: JID mostra o campo usado; LID puro não casa e aparece no senderRaw", () => {
+  const config = diagConfig();
+  const jid = diagnoseProofInbound(
+    proofBody({ participantPhone: undefined, participant: `${JID_SENDER}@s.whatsapp.net` }),
+    config,
+  );
+  assert.equal(jid.senderField, "participant");
+  assert.equal(jid.senderRaw, `${JID_SENDER}@s.whatsapp.net`);
+  assert.equal(jid.reason, "ok");
+
+  const lid = diagnoseProofInbound(
+    proofBody({ participantPhone: undefined, participantLid: "123456789012345@lid" }),
+    config,
+  );
+  assert.equal(lid.senderField, "participantLid");
+  assert.equal(lid.senderRaw, "123456789012345@lid");
+  assert.equal(lid.reason, "sender_not_allowed");
+  assert.equal(lid.candidate, false);
+});
+
+test("diagnose: conversa 1:1 de suporte não parece grupo (sem log) e payload malformado não quebra", () => {
+  const config = diagConfig();
+  const direct = diagnoseProofInbound(
+    { type: "ReceivedCallback", isGroup: false, phone: SENDER, text: "oi, cadê meu pedido?" },
+    config,
+  );
+  assert.equal(direct.isGroupLike, false);
+  assert.equal(direct.reason, "not_group");
+  assert.equal(diagnoseProofInbound(null, config).isGroupLike, false);
+  assert.equal(diagnoseProofInbound("lixo", config).reason, "not_group");
+  assert.equal(diagnoseProofInbound(undefined, null).reason, "config_missing");
 });

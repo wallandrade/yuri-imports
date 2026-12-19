@@ -30,6 +30,14 @@ import { phonesMatch } from "./whatsapp-group-moderation";
  *
  * Este arquivo é só parsing/config (sem banco), testável isolado.
  * O lado com banco fica em whatsapp-proof-group-handler.ts.
+ *
+ * Diagnóstico (dez/2026): os testes reais no grupo não geraram nenhum log
+ * "[WhatsApp comprovantes]" — o ramo era silencioso pra não-candidato e não
+ * dava pra saber se o webhook não chegou ou se o payload não casou.
+ * diagnoseProofInbound() expõe o motivo exato da recusa e o parser ficou
+ * tolerante ao formato (grupo via phone/chatId/groupId, isGroup como string,
+ * remetente como JID/LID) sem afrouxar as exigências de segurança: grupo
+ * certo + remetente autorizado + número do pedido na legenda.
  */
 
 export const PROOF_GROUP_SOURCE = "whatsapp_group";
@@ -134,27 +142,74 @@ function mediaBlock(body: Record<string, unknown>): { kind: "image" | "document"
   return null;
 }
 
+/** isGroup pode vir como boolean, string "true" ou número 1, conforme a origem do payload. */
+function isGroupFlagValue(value: unknown): boolean {
+  return value === true || value === "true" || value === 1;
+}
+
+function stringField(row: Record<string, unknown>, field: string): string {
+  const value = row[field];
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Um valor "parece id de grupo" quando termina em @g.us ou é um id longo
+ * (grupos novos têm 18+ dígitos; os antigos são "numero-timestamp").
+ * Telefone de conversa 1:1 tem no máximo 13 dígitos e nunca casa aqui.
+ */
+function looksLikeGroupId(value: string): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  if (/@g\.us$/i.test(text)) return true;
+  const bare = text.replace(/@.*$/, "");
+  if (/^\d+-\d+$/.test(bare)) return bare.replace(/\D/g, "").length >= 15;
+  return /^\d+$/.test(bare) && bare.length >= 15;
+}
+
+/** Primeiro campo, entre phone/chatId/groupId, que parecer id de grupo. */
+function pickGroupValue(row: Record<string, unknown>): string {
+  for (const field of ["phone", "chatId", "groupId"]) {
+    const value = stringField(row, field);
+    if (value && looksLikeGroupId(value)) return value;
+  }
+  return "";
+}
+
+/** Remove o sufixo de JID/LID ("@s.whatsapp.net"/"@lid") do remetente. */
+function cleanSenderValue(value: string): string {
+  return value.trim().replace(/@(s\.whatsapp\.net|lid)$/i, "").trim();
+}
+
+const SENDER_FIELDS = ["participantPhone", "participant", "author", "senderPhone", "participantLid"] as const;
+
+/** Remetente bruto + campo de origem + valor limpo (sem sufixo de JID/LID). */
+function pickSender(row: Record<string, unknown>): { raw: string; field: string; cleaned: string } {
+  for (const field of SENDER_FIELDS) {
+    const value = stringField(row, field);
+    if (value.trim()) return { raw: value, field, cleaned: cleanSenderValue(value) };
+  }
+  return { raw: "", field: "", cleaned: "" };
+}
+
 /** Lê o payload da Z-API no formato do webhook atual. Só mensagem de grupo com mídia entra. */
 export function readProofInbound(body: unknown): ProofInbound | null {
   if (!body || typeof body !== "object") return null;
   const row = body as Record<string, unknown>;
-  const group = row.isGroup === true || row.isGroup === "true";
+  const groupValue = pickGroupValue(row);
+  const group = isGroupFlagValue(row.isGroup) || groupValue !== "";
   if (!group || row.isNewsletter === true || row.broadcast === true) return null;
   const type = String(row.type || "");
   if (type && !/received/i.test(type)) return null;
   const media = mediaBlock(row);
   if (!media) return null;
-  const participant = typeof row.participantPhone === "string"
-    ? row.participantPhone
-    : typeof row.participant === "string"
-      ? row.participant
-      : "";
+  const groupRaw = groupValue || stringField(row, "phone");
+  const sender = pickSender(row);
   const textCaption = typeof row.text === "string" ? row.text : "";
   const caption = media.caption || textCaption;
   return {
-    groupId: normalizeGroupId(String(row.phone || "")),
-    chatId: String(row.phone || "").trim(),
-    senderPhone: participant.trim(),
+    groupId: normalizeGroupId(groupRaw),
+    chatId: groupRaw.trim(),
+    senderPhone: sender.cleaned,
     senderName: String(row.senderName || row.notifyName || "").trim(),
     messageId: String(row.messageId || "").trim(),
     mediaKind: media.kind,
@@ -176,5 +231,116 @@ export function isProofGroupCandidate(body: unknown, config: ProofGroupConfig | 
   if (inbound.groupId !== config.groupId) return false;
   if (inbound.orderNumber == null) return false;
   return config.allowedSenders.some((phone) => phonesMatch(phone, inbound.senderPhone));
+}
+
+export type ProofDiagnoseReason =
+  | "ok"
+  | "config_missing"
+  | "not_group"
+  | "no_media"
+  | "group_mismatch"
+  | "no_order_number"
+  | "sender_not_allowed";
+
+export type ProofInboundDiagnosis = {
+  /** Parece mensagem de grupo (pra decidir se vale logar o diagnóstico). */
+  isGroupLike: boolean;
+  /** Valor bruto do campo que trouxe o id do grupo ("" se nenhum). */
+  groupIdRaw: string;
+  groupIdNormalizado: string;
+  /** Valor bruto do campo de remetente encontrado ("" se nenhum). */
+  senderRaw: string;
+  /** Qual campo trouxe o remetente ("" se nenhum). */
+  senderField: string;
+  hasMedia: "image" | "document" | "none";
+  orderNumber: number | null;
+  candidate: boolean;
+  reason: ProofDiagnoseReason;
+};
+
+const PARTICIPANT_FIELDS = ["participantPhone", "participant", "participantLid", "author"] as const;
+
+/**
+ * Diagnóstico do payload pro log "[WhatsApp comprovantes][diag]": diz se a
+ * mensagem é candidata e, se não for, exatamente por quê — sem lançar
+ * exceção pra payload malformado. isGroupLike usa um critério mais largo
+ * que o do parser (inclui presença de campo de participante) porque a
+ * função dele é decidir se a chegada vale ser logada; candidate/reason
+ * seguem as mesmas regras do isProofGroupCandidate.
+ */
+export function diagnoseProofInbound(
+  body: unknown,
+  config: ProofGroupConfig | null = proofGroupConfig(),
+): ProofInboundDiagnosis {
+  const empty: ProofInboundDiagnosis = {
+    isGroupLike: false,
+    groupIdRaw: "",
+    groupIdNormalizado: "",
+    senderRaw: "",
+    senderField: "",
+    hasMedia: "none",
+    orderNumber: null,
+    candidate: false,
+    reason: config ? "not_group" : "config_missing",
+  };
+  try {
+    if (!body || typeof body !== "object") return empty;
+    const row = body as Record<string, unknown>;
+    const sender = pickSender(row);
+    const groupValue = pickGroupValue(row);
+    const groupRaw = groupValue || stringField(row, "phone");
+    const participantPresent = PARTICIPANT_FIELDS.some((field) => stringField(row, field).trim() !== "");
+    const isGroupLike =
+      isGroupFlagValue(row.isGroup) ||
+      /@g\.us/i.test(stringField(row, "phone")) ||
+      /@g\.us/i.test(stringField(row, "chatId")) ||
+      groupValue !== "" ||
+      participantPresent;
+    const media = mediaBlock(row);
+    const textCaption = typeof row.text === "string" ? row.text : "";
+    const caption = media ? media.caption || textCaption : textCaption;
+    const diagnosis: ProofInboundDiagnosis = {
+      isGroupLike,
+      groupIdRaw: groupRaw,
+      groupIdNormalizado: normalizeGroupId(groupRaw),
+      senderRaw: sender.raw,
+      senderField: sender.field,
+      hasMedia: media ? media.kind : "none",
+      orderNumber: parseProofOrderNumber(caption),
+      candidate: false,
+      reason: "not_group",
+    };
+    if (!config) {
+      diagnosis.reason = "config_missing";
+      return diagnosis;
+    }
+    const group = isGroupFlagValue(row.isGroup) || groupValue !== "";
+    const type = String(row.type || "");
+    if (!group || row.isNewsletter === true || row.broadcast === true || (type && !/received/i.test(type))) {
+      diagnosis.reason = "not_group";
+      return diagnosis;
+    }
+    if (!media) {
+      diagnosis.reason = "no_media";
+      return diagnosis;
+    }
+    if (diagnosis.groupIdNormalizado !== config.groupId) {
+      diagnosis.reason = "group_mismatch";
+      return diagnosis;
+    }
+    if (diagnosis.orderNumber == null) {
+      diagnosis.reason = "no_order_number";
+      return diagnosis;
+    }
+    if (!config.allowedSenders.some((phone) => phonesMatch(phone, sender.cleaned))) {
+      diagnosis.reason = "sender_not_allowed";
+      return diagnosis;
+    }
+    diagnosis.reason = "ok";
+    diagnosis.candidate = true;
+    return diagnosis;
+  } catch {
+    return empty;
+  }
 }
 
