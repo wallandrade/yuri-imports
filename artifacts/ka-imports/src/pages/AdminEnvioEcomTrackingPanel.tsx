@@ -245,7 +245,7 @@ const SUGGESTED_LABEL_OPTIONS: Array<{ name: string; value: string }> = [
 
 let labelOptionSeq = 0;
 function nextLabelOptionId(): string {
-    labelOptionSeq += 1;
+  labelOptionSeq += 1;
   return `label-opt-${labelOptionSeq}`;
 }
 
