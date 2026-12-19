@@ -3,6 +3,10 @@ import { requirePrimaryAdmin } from "./admin-auth";
 import { supportAiEnabled, setSupportAiEnabled } from "../lib/whatsapp-support-ai";
 import { startWhatsappHistoryImport, supportExampleTotal, whatsappHistoryImportStatus } from "../lib/whatsapp-history-import";
 import { handleGroupModeration, isGroupModerationCandidate } from "../lib/whatsapp-group-moderation";
+import { isProofGroupCandidate } from "../lib/whatsapp-proof-group";
+import { handleProofGroupInbound } from "../lib/whatsapp-proof-group-handler";
+import { isStatementCandidate } from "../lib/whatsapp-statement";
+import { handleStatementInbound } from "../lib/whatsapp-statement-store";
 import { handleSupportInbound, supportInboundLog, supportToken, supportTokensMatch } from "../lib/whatsapp-support";
 import { listWhatsappOutboundQueue } from "../lib/whatsapp-outbound-queue";
 
@@ -16,6 +20,18 @@ router.post("/whatsapp/support/inbound", async (req, res) => {
     console.log("[WhatsApp atendimento] inbound", supportInboundLog(req.body, tokenOk));
     if (!tokenOk) {
       res.status(401).json({ error: "UNAUTHORIZED" });
+      return;
+    }
+    if (isProofGroupCandidate(req.body)) {
+      const proof = await handleProofGroupInbound(req.body);
+      console.log("[WhatsApp comprovantes] resultado", proof);
+      res.status(200).json(proof);
+      return;
+    }
+    if (isStatementCandidate(req.body)) {
+      const statement = await handleStatementInbound(req.body);
+      console.log("[WhatsApp extratos] resultado", statement);
+      res.status(200).json(statement);
       return;
     }
     if (isGroupModerationCandidate(req.body)) {
@@ -45,6 +61,18 @@ router.post("/whatsapp/groups/inbound", async (req, res) => {
     const got = String(req.query.token || req.get("x-whatsapp-support-token") || "").trim();
     if (!supportTokensMatch(expected, got)) {
       res.status(401).json({ error: "UNAUTHORIZED" });
+      return;
+    }
+    if (isProofGroupCandidate(req.body)) {
+      const proof = await handleProofGroupInbound(req.body);
+      console.log("[WhatsApp comprovantes] resultado", proof);
+      res.status(200).json(proof);
+      return;
+    }
+    if (isStatementCandidate(req.body)) {
+      const statement = await handleStatementInbound(req.body);
+      console.log("[WhatsApp extratos] resultado", statement);
+      res.status(200).json(statement);
       return;
     }
     const moderated = await handleGroupModeration(req.body);
