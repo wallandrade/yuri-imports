@@ -44,6 +44,7 @@ import {
   duplicateErrorCode,
   duplicateHttpStatus,
   forgetPreconfirmProofHash,
+  dismissKaProofHold,
   listOpenPaymentHolds,
   loadDuplicateDecision,
   readOpenHoldAmount,
@@ -708,6 +709,30 @@ router.get("/admin/orders/payment-holds", requirePrimaryAdmin, async (_req, res)
   } catch {
     console.error("[pagamento-duplicado] lista de PIX segurado");
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao listar PIX segurado." });
+  }
+});
+
+/**
+ * Fecha o aviso de comprovante de pedido da Ka (grupo interno). Só a
+ * pendência "ka:<id>" muda; nada é marcado como pago aqui nem na Ka.
+ */
+router.post("/admin/orders/payment-holds/ka/dismiss", requirePrimaryAdmin, async (req, res) => {
+  const orderRef = String((req.body as { orderRef?: unknown } | undefined)?.orderRef ?? "").trim();
+  if (!orderRef.startsWith("ka:")) {
+    res.status(400).json({ error: "INVALID_ORDER_REF", message: "Pendência da Ka inválida." });
+    return;
+  }
+  try {
+    const scope = getAdminScope(req);
+    const closed = await dismissKaProofHold(orderRef, scope?.username || "admin");
+    if (closed === 0) {
+      res.status(404).json({ error: "NOT_FOUND", message: "Aviso não encontrado ou já fechado." });
+      return;
+    }
+    res.json({ ok: true, closed });
+  } catch {
+    console.error("[pagamento-duplicado] dispensar aviso da Ka");
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao fechar o aviso." });
   }
 });
 

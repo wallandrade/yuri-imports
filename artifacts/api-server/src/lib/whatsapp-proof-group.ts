@@ -16,8 +16,16 @@ import { phonesMatch } from "./whatsapp-group-moderation";
  * Fora da v1 (de propósito):
  * - OCR/extração de valor, pagador e ID da transação da imagem. A conferência
  *   de valor acontece no passo de aprovação, com o hash e os metadados salvos.
- * - Cruzamento com a Ka: este banco é o da Yuri. A base de hashes compartilhada
- *   entre as lojas depende da Ka rodar o mesmo ramo contra a mesma base.
+ *
+ * Ka × Yuri (dez/2026): o grupo recebe comprovante das duas lojas. A loja
+ * do comprovante sai, nesta ordem, de: "ka" ou "yuri" escrito na legenda;
+ * remetente na lista PROOF_KA_SENDERS (vendedoras da Ka) → Ka; qualquer
+ * outro remetente → Yuri (como antes). Pedido da Ka é consultado na API da
+ * Ka (ka-proof-orders.ts) e fica no banco da Yuri com a referência
+ * "ka:<id>": a base de hashes, as pendências e a conferência com extrato
+ * passam a ser uma só pras duas lojas. Número de pedido igual nas duas
+ * lojas nunca troca de loja sozinho: só cai pra Ka quando a loja não veio
+ * explícita e o número não existe na Yuri.
  *
  * v2 (extratos): o Wallace manda os extratos (PDF/CSV) no mesmo grupo, de
  * bancos diferentes, várias vezes ao dia. O ramo guarda todos (acumulativo),
@@ -42,11 +50,36 @@ import { phonesMatch } from "./whatsapp-group-moderation";
 
 export const PROOF_GROUP_SOURCE = "whatsapp_group";
 
+export type ProofStore = "yuri" | "ka";
+
+/** Prefixo da referência de pedido da Ka guardada nas tabelas da Yuri (order_id = "ka:<id do pedido na Ka>"). */
+export const KA_ORDER_REF_PREFIX = "ka:";
+
+export function kaOrderRef(kaOrderId: string): string {
+  return `${KA_ORDER_REF_PREFIX}${String(kaOrderId || "").trim()}`;
+}
+
+export function isKaOrderRef(orderRef: string | null | undefined): boolean {
+  return String(orderRef || "").startsWith(KA_ORDER_REF_PREFIX);
+}
+
+export function storeOfOrderRef(orderRef: string | null | undefined): ProofStore {
+  return isKaOrderRef(orderRef) ? "ka" : "yuri";
+}
+
+/** Rótulo do pedido nas mensagens: Yuri segue "#3379" (texto de antes); Ka vira "Ka #3379". */
+export function proofOrderLabel(orderNumber: number | null, store: ProofStore = "yuri"): string {
+  const number = `#${orderNumber ?? "?"}`;
+  return store === "ka" ? `Ka ${number}` : number;
+}
+
 export type ProofGroupConfig = {
   groupId: string;
   allowedSenders: string[];
   /** Números do Wallace autorizados a mandar extrato. Vazio = ingestão de extrato desligada. */
   statementSenders: string[];
+  /** Vendedoras da Ka (PROOF_KA_SENDERS): comprovante delas é da Ka, salvo "yuri" na legenda. Também são remetentes autorizados. */
+  kaSenders: string[];
   replyEnabled: boolean;
 };
 
@@ -62,6 +95,8 @@ export type ProofInbound = {
   mimeType: string;
   caption: string;
   orderNumber: number | null;
+  /** Loja escrita na legenda ("ka"/"yuri"), ou null. */
+  storeHint: ProofStore | null;
 };
 
 function switchOn(value: string | undefined): boolean {
@@ -80,24 +115,28 @@ export function proofGroupChatId(config: ProofGroupConfig): string {
   return config.groupId.includes("-") ? config.groupId : `${config.groupId}-group`;
 }
 
-/** Etapa 1 no grupo: o comprovante casou com o pedido na Yuri. Não confirma pagamento — quem aprova é o Wallace. */
-export function proofReceivedMessage(orderNumber: number): string {
-  return `Pedido #${orderNumber} confirmado somente na Yuri ✅\nComprovante registrado, aguardando extrato.`;
+/**
+ * Etapa 1 no grupo: o comprovante casou com o pedido na loja dele. Não
+ * confirma pagamento — quem aprova é o Wallace. Texto da Yuri inalterado.
+ */
+export function proofReceivedMessage(orderNumber: number, store: ProofStore = "yuri"): string {
+  const storeName = store === "ka" ? "Ka" : "Yuri";
+  return `Pedido #${orderNumber} confirmado somente na ${storeName} ✅\nComprovante registrado, aguardando extrato.`;
 }
 
 /** Etapa 2 no grupo: o Pix do comprovante apareceu no extrato que o Wallace mandou. Não confirma pagamento. */
-export function proofStatementMatchedMessage(orderNumber: number | null): string {
-  return `Comprovante do pedido #${orderNumber ?? "?"} confirmado no extrato ✅`;
+export function proofStatementMatchedMessage(orderNumber: number | null, store: ProofStore = "yuri"): string {
+  return `Comprovante do pedido ${proofOrderLabel(orderNumber, store)} confirmado no extrato ✅`;
 }
 
 /** Etapa 2 com dúvida: há Pix de mesmo valor no extrato, mas não dá pra garantir que é deste pedido. Sem ✅. */
-export function proofStatementReviewMessage(orderNumber: number | null): string {
-  return `Comprovante do pedido #${orderNumber ?? "?"}: Pix de mesmo valor no extrato, mas precisa de conferência manual ⚠️`;
+export function proofStatementReviewMessage(orderNumber: number | null, store: ProofStore = "yuri"): string {
+  return `Comprovante do pedido ${proofOrderLabel(orderNumber, store)}: Pix de mesmo valor no extrato, mas precisa de conferência manual ⚠️`;
 }
 
 /** Aviso no grupo: o comprovante chegou, mas o pedido já estava pago. Não diz que ESTE comprovante pagou o pedido — ele fica registrado pra conferência do Wallace. */
-export function proofAlreadyPaidMessage(orderNumber: number): string {
-  return `Pedido #${orderNumber} já estava pago ✅\nComprovante registrado pra conferência.`;
+export function proofAlreadyPaidMessage(orderNumber: number, store: ProofStore = "yuri"): string {
+  return `Pedido ${proofOrderLabel(orderNumber, store)} já estava pago ✅\nComprovante registrado pra conferência.`;
 }
 
 /** Status em que o pedido está de fato pago (o "já estava pago ✅" só sai pra estes). */
@@ -110,15 +149,16 @@ const PROOF_CANCELLED_ORDER_STATUSES = ["cancelled", "canceled", "cancelado"] as
  * cancelado ganha aviso de cancelado; qualquer outro status, um aviso
  * neutro. Nenhum deles confirma pagamento.
  */
-export function proofNotAwaitingPaymentMessage(orderNumber: number, status: string): string {
+export function proofNotAwaitingPaymentMessage(orderNumber: number, status: string, store: ProofStore = "yuri"): string {
   const normalized = String(status || "").trim().toLowerCase();
+  const label = proofOrderLabel(orderNumber, store);
   if ((PROOF_PAID_ORDER_STATUSES as readonly string[]).includes(normalized)) {
-    return proofAlreadyPaidMessage(orderNumber);
+    return proofAlreadyPaidMessage(orderNumber, store);
   }
   if ((PROOF_CANCELLED_ORDER_STATUSES as readonly string[]).includes(normalized)) {
-    return `Pedido #${orderNumber} está cancelado ⚠️\nComprovante registrado pra conferência do Wallace.`;
+    return `Pedido ${label} está cancelado ⚠️\nComprovante registrado pra conferência do Wallace.`;
   }
-  return `Pedido #${orderNumber} não está aguardando pagamento.\nComprovante registrado pra conferência do Wallace.`;
+  return `Pedido ${label} não está aguardando pagamento.\nComprovante registrado pra conferência do Wallace.`;
 }
 
 export function normalizeGroupId(value: string): string {
@@ -148,13 +188,57 @@ export function proofGroupConfig(env: NodeJS.ProcessEnv = process.env): ProofGro
     groupId,
     allowedSenders,
     statementSenders: phoneList(env.PROOF_STATEMENT_SENDERS),
+    kaSenders: phoneList(env.PROOF_KA_SENDERS),
     replyEnabled: switchOn(env.PROOF_GROUP_REPLY_ENABLED),
   };
 }
 
-/** Número do pedido na legenda: "#3379" em qualquer posição, ou a legenda inteira sendo só o número. */
+/** Remetente autorizado a mandar comprovante: PROOF_ALLOWED_SENDERS ou PROOF_KA_SENDERS. */
+export function isProofSenderAllowed(config: ProofGroupConfig, senderPhone: string): boolean {
+  return [...config.allowedSenders, ...(config.kaSenders || [])].some((phone) => phonesMatch(phone, senderPhone));
+}
+
+/** Loja escrita na legenda: a palavra "ka" ou "yuri" (sem diferenciar maiúscula). As duas juntas = nenhuma. */
+export function parseProofStoreHint(caption: string): ProofStore | null {
+  const text = String(caption || "");
+  const ka = /(^|[^\p{L}\p{N}])ka($|[^\p{L}\p{N}])/iu.test(text);
+  const yuri = /(^|[^\p{L}\p{N}])yur[iy]($|[^\p{L}\p{N}])/iu.test(text);
+  if (ka && !yuri) return "ka";
+  if (yuri && !ka) return "yuri";
+  return null;
+}
+
+export type ProofStoreDecision = {
+  store: ProofStore;
+  /** caption = escrito na legenda; ka_sender = vendedora da Ka; default = regra de antes (Yuri). */
+  source: "caption" | "ka_sender" | "default";
+};
+
+/**
+ * Loja do comprovante: legenda manda; senão, vendedora da Ka → Ka;
+ * senão Yuri (comportamento de antes).
+ */
+export function resolveProofStore(
+  inbound: Pick<ProofInbound, "storeHint" | "senderPhone">,
+  config: Pick<ProofGroupConfig, "kaSenders">,
+): ProofStoreDecision {
+  if (inbound.storeHint) return { store: inbound.storeHint, source: "caption" };
+  if ((config.kaSenders || []).some((phone) => phonesMatch(phone, inbound.senderPhone))) {
+    return { store: "ka", source: "ka_sender" };
+  }
+  return { store: "yuri", source: "default" };
+}
+
+/**
+ * Número do pedido na legenda: "#3379" em qualquer posição, ou a legenda
+ * inteira sendo só o número — também com a loja junto ("ka 3379", "3379 yuri").
+ */
 export function parseProofOrderNumber(caption: string): number | null {
-  const text = String(caption || "").trim();
+  const text = String(caption || "")
+    .trim()
+    .replace(/^(ka|yur[iy])\s*[:\-]?\s*/i, "")
+    .replace(/\s*[:\-]?\s*(ka|yur[iy])$/i, "")
+    .trim();
   if (!text) return null;
   const hashed = text.match(/#(\d{1,10})\b/);
   if (hashed) {
@@ -273,6 +357,7 @@ export function readProofInbound(body: unknown): ProofInbound | null {
     mimeType: media.mimeType,
     caption,
     orderNumber: parseProofOrderNumber(caption),
+    storeHint: parseProofStoreHint(caption),
   };
 }
 
@@ -286,7 +371,7 @@ export function isProofGroupCandidate(body: unknown, config: ProofGroupConfig | 
   if (!inbound) return false;
   if (inbound.groupId !== config.groupId) return false;
   if (inbound.orderNumber == null) return false;
-  return config.allowedSenders.some((phone) => phonesMatch(phone, inbound.senderPhone));
+  return isProofSenderAllowed(config, inbound.senderPhone);
 }
 
 export type ProofDiagnoseReason =
@@ -388,7 +473,7 @@ export function diagnoseProofInbound(
       diagnosis.reason = "no_order_number";
       return diagnosis;
     }
-    if (!config.allowedSenders.some((phone) => phonesMatch(phone, sender.cleaned))) {
+    if (!isProofSenderAllowed(config, sender.cleaned)) {
       diagnosis.reason = "sender_not_allowed";
       return diagnosis;
     }

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { pool } from "@workspace/db";
 import { isMissingSchemaError } from "./admin-user-access";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
+import { loadExternalProofOrder } from "./ka-proof-orders";
 import { recordOrderActivity } from "./order-activity";
 import { isR2Configured, putR2ObjectPrivate } from "./r2";
 import { phoneDigits, phonesMatch } from "./whatsapp-group-moderation";
@@ -12,6 +13,8 @@ import {
   proofStatementMatchedMessage,
   proofStatementReviewMessage,
   type ProofGroupConfig,
+  isKaOrderRef,
+  storeOfOrderRef,
 } from "./whatsapp-proof-group";
 import { sendZapiMessage } from "./zapi-client";
 import {
@@ -303,6 +306,17 @@ type OrderForStatement = {
 };
 
 async function loadOrderForStatement(orderId: string): Promise<OrderForStatement | null> {
+  // Pedido da Ka: vem do retrato salvo quando o comprovante chegou.
+  if (isKaOrderRef(orderId)) {
+    const external = await loadExternalProofOrder(orderId);
+    if (!external) return null;
+    return {
+      id: external.orderRef,
+      totalCents: external.totalCents,
+      createdAt: external.createdAt,
+      customerName: external.clientName,
+    };
+  }
   const [rows] = await pool.query(
     `SELECT id, total, created_at, client_name FROM orders WHERE id = ? LIMIT 1`,
     [orderId],
@@ -371,8 +385,9 @@ async function loadCompetitors(check: ProofCheckRow, amountCents: number): Promi
      LIMIT 200`,
     [check.id, check.orderId, amountCents],
   );
+  const competitorRows = [...asRows(rows), ...(await loadKaCompetitorRows(check, amountCents))];
   const competitors: StatementCompetitor[] = [];
-  for (const row of asRows(rows)) {
+  for (const row of competitorRows) {
     const orderCreatedAt = toIso(row.order_created_at);
     const checkCreatedAt = toIso(row.check_created_at) || orderCreatedAt;
     if (!orderCreatedAt && !checkCreatedAt) continue;
@@ -384,6 +399,33 @@ async function loadCompetitors(check: ProofCheckRow, amountCents: number): Promi
     });
   }
   return competitors;
+}
+
+/** Concorrentes da Ka (mesma regra, retrato salvo no lugar de orders). Sem a tabela, nenhum. */
+async function loadKaCompetitorRows(check: ProofCheckRow, amountCents: number): Promise<Array<Record<string, unknown>>> {
+  try {
+    const [rows] = await pool.query(
+      `SELECT c.created_at AS check_created_at, x.order_created_at AS order_created_at, x.client_name AS client_name
+       FROM whatsapp_proof_statement_checks c
+       JOIN whatsapp_proof_external_orders x ON x.order_ref = c.order_id
+       WHERE c.status IN ('awaiting_statement', 'needs_review')
+         AND c.id <> ?
+         AND c.order_id <> ?
+         AND ROUND(x.total * 100) = ?
+       LIMIT 200`,
+      [check.id, check.orderId, amountCents],
+    );
+    return asRows(rows);
+  } catch (err) {
+    if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
+}
+
+/** Atividade do pedido só existe na Yuri; pedido da Ka ("ka:<id>") fica com a nota na pendência. */
+async function recordStatementActivity(input: Parameters<typeof recordOrderActivity>[0]): Promise<void> {
+  if (isKaOrderRef(input.orderId)) return;
+  await recordOrderActivity(input).catch(() => undefined);
 }
 
 async function appendHoldStatementNote(orderId: string, note: string): Promise<void> {
@@ -523,7 +565,7 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
     const detail = `Pix de ${formatBrl(order.totalCents)} no extrato, mas precisa de conferência manual: ${REVIEW_REASON_TEXT[decision.reason]}.`;
     if (!(await markNeedsReview(check, detail))) return "none";
     await appendHoldStatementNote(check.orderId, `Extrato: ${detail}`);
-    await recordOrderActivity({
+    await recordStatementActivity({
       orderId: check.orderId,
       type: "status",
       label: "Comprovante: extrato pede conferência manual",
@@ -539,7 +581,7 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
       lineCount: decision.lineCount,
     });
     // Aviso no grupo uma vez só, na transição pra "needs_review". Sem ✅.
-    await sendGroupNotice(proofStatementReviewMessage(check.orderNumber), {
+    await sendGroupNotice(proofStatementReviewMessage(check.orderNumber, storeOfOrderRef(check.orderId)), {
       result: "group_reply_statement_review",
       orderNumber: check.orderNumber,
     });
@@ -556,7 +598,7 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
     return "none";
   }
   await appendHoldStatementNote(check.orderId, `Extrato: ${detail}`);
-  await recordOrderActivity({
+  await recordStatementActivity({
     orderId: check.orderId,
     type: "status",
     label: "Comprovante casou com o extrato",
@@ -575,7 +617,7 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
   // vez, na transição pra "matched" — e só pra linha única, livre e com o
   // nome do cliente. Falha no envio não desfaz o casamento. A mensagem
   // confirma a conferência com o extrato, nunca o pagamento.
-  await sendGroupNotice(proofStatementMatchedMessage(check.orderNumber), {
+  await sendGroupNotice(proofStatementMatchedMessage(check.orderNumber, storeOfOrderRef(check.orderId)), {
     result: "group_reply_statement_matched",
     orderNumber: check.orderNumber,
   });

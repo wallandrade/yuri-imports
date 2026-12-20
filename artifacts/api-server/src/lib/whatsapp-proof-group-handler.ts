@@ -2,18 +2,31 @@ import crypto from "crypto";
 import { pool } from "@workspace/db";
 import { isMissingSchemaError } from "./admin-user-access";
 import { recordPaymentProofHash } from "./duplicate-order-payment-store";
+import {
+  fetchKaProofOrder,
+  kaProofPeerConfigured,
+  loadExternalProofOrder,
+  saveKaProofOrderSnapshot,
+  type KaProofOrderLookup,
+} from "./ka-proof-orders";
 import { recordOrderActivity } from "./order-activity";
-import { phoneDigits, phonesMatch } from "./whatsapp-group-moderation";
+import { phoneDigits } from "./whatsapp-group-moderation";
 import { registerProofStatementCheck } from "./whatsapp-statement-store";
 import { sendZapiMessage } from "./zapi-client";
 import {
   PROOF_GROUP_SOURCE,
+  isKaOrderRef,
+  isProofSenderAllowed,
+  kaOrderRef,
   proofGroupChatId,
   proofGroupConfig,
   proofNotAwaitingPaymentMessage,
+  proofOrderLabel,
   proofReceivedMessage,
   readProofInbound,
+  resolveProofStore,
   type ProofGroupConfig,
+  type ProofStore,
 } from "./whatsapp-proof-group";
 
 /**
@@ -36,6 +49,7 @@ export type ProofGroupResult = {
   reason?: string;
   orderNumber?: number | null;
   sha256?: string;
+  store?: ProofStore;
 };
 
 async function downloadMedia(url: string): Promise<Buffer> {
@@ -55,7 +69,7 @@ async function downloadMedia(url: string): Promise<Buffer> {
   }
 }
 
-type ProofOrderRow = { id: string; orderNumber: number; status: string };
+export type ProofOrderRow = { id: string; orderNumber: number; status: string };
 
 async function findOrderByNumber(orderNumber: number): Promise<ProofOrderRow | null> {
   const [rows] = await pool.query(
@@ -72,27 +86,131 @@ async function findOrderByNumber(orderNumber: number): Promise<ProofOrderRow | n
   };
 }
 
-async function findProofHashOwner(sha256: string): Promise<{ orderId: string; orderNumber: number | null } | null> {
+type ProofHashOwner = { orderId: string; orderNumber: number | null; store: ProofStore };
+
+/**
+ * Outro pedido (de qualquer loja) que já tem a mesma imagem registrada.
+ * Pedido da Ka aparece como "ka:<id>"; o número vem do retrato salvo.
+ */
+async function findProofHashOwner(sha256: string, currentOrderRef: string): Promise<ProofHashOwner | null> {
+  let orderId: string;
   try {
     const [rows] = await pool.query(
-      `SELECT h.order_id AS order_id, o.order_number AS order_number
-       FROM order_payment_proof_hashes h
-       LEFT JOIN orders o ON o.id = h.order_id
-       WHERE h.sha256 = ?
+      `SELECT order_id FROM order_payment_proof_hashes
+       WHERE sha256 = ? AND order_id <> ?
+       ORDER BY created_at ASC
        LIMIT 1`,
-      [sha256],
+      [sha256, currentOrderRef],
     );
     const list = Array.isArray(rows) ? rows as Array<Record<string, unknown>> : [];
     const row = list[0];
     if (!row) return null;
-    return {
-      orderId: String(row.order_id || ""),
-      orderNumber: row.order_number == null ? null : Number(row.order_number),
-    };
+    orderId = String(row.order_id || "");
   } catch (err) {
     if (isMissingSchemaError(err)) return null;
     throw err;
   }
+  if (isKaOrderRef(orderId)) {
+    const external = await loadExternalProofOrder(orderId).catch(() => null);
+    return { orderId, orderNumber: external?.orderNumber ?? null, store: "ka" };
+  }
+  const [rows] = await pool.query(`SELECT order_number FROM orders WHERE id = ? LIMIT 1`, [orderId]);
+  const row = (Array.isArray(rows) ? rows as Array<Record<string, unknown>> : [])[0];
+  return {
+    orderId,
+    orderNumber: row?.order_number == null ? null : Number(row.order_number),
+    store: "yuri",
+  };
+}
+
+/** Pedido-alvo do comprovante, já na loja certa. orderRef = id na Yuri ou "ka:<id>". */
+type ProofTarget = {
+  store: ProofStore;
+  orderRef: string;
+  orderNumber: number;
+  status: string;
+  /** Aviso pro Wallace na pendência (ex.: a outra loja também tem esse número). */
+  note: string | null;
+};
+
+type TargetResult =
+  | { kind: "found"; target: ProofTarget }
+  | { kind: "not_found"; store: ProofStore }
+  | { kind: "ka_unavailable"; reason: string }
+  | { kind: "tables_missing" };
+
+export type ProofTargetDeps = {
+  findYuriOrder: (orderNumber: number) => Promise<ProofOrderRow | null>;
+  fetchKa: (orderNumber: number) => Promise<KaProofOrderLookup>;
+  saveKaSnapshot: typeof saveKaProofOrderSnapshot;
+  kaConfigured: () => boolean;
+};
+
+const defaultTargetDeps: ProofTargetDeps = {
+  findYuriOrder: findOrderByNumber,
+  fetchKa: (orderNumber) => fetchKaProofOrder(orderNumber),
+  saveKaSnapshot: saveKaProofOrderSnapshot,
+  kaConfigured: kaProofPeerConfigured,
+};
+
+async function kaTarget(lookup: KaProofOrderLookup, note: string | null, deps: ProofTargetDeps): Promise<TargetResult | null> {
+  if (lookup.status !== "found") return null;
+  if (!(await deps.saveKaSnapshot(lookup.order))) return { kind: "tables_missing" };
+  return {
+    kind: "found",
+    target: {
+      store: "ka",
+      orderRef: kaOrderRef(lookup.order.id),
+      orderNumber: lookup.order.orderNumber,
+      status: lookup.order.status,
+      note,
+    },
+  };
+}
+
+/**
+ * Acha o pedido na loja do comprovante. Loja explícita (legenda ou
+ * vendedora da Ka) nunca troca. Na regra de antes (Yuri por padrão), só
+ * cai pra Ka quando o número não existe na Yuri; se existe nas duas, fica
+ * na Yuri com um aviso na pendência.
+ */
+async function resolveProofTarget(
+  inbound: { orderNumber: number; storeHint: ProofStore | null; senderPhone: string },
+  config: Pick<ProofGroupConfig, "kaSenders">,
+  deps: ProofTargetDeps = defaultTargetDeps,
+): Promise<TargetResult> {
+  const decision = resolveProofStore(inbound, config);
+  const orderNumber = inbound.orderNumber;
+  if (decision.store === "ka") {
+    const lookup = await deps.fetchKa(orderNumber);
+    if (lookup.status === "unavailable") return { kind: "ka_unavailable", reason: lookup.reason };
+    if (lookup.status === "not_found") return { kind: "not_found", store: "ka" };
+    return (await kaTarget(lookup, null, deps))!;
+  }
+
+  const order = await deps.findYuriOrder(orderNumber);
+  const kaChecked = decision.source === "default" && deps.kaConfigured();
+  if (!order) {
+    if (!kaChecked) return { kind: "not_found", store: "yuri" };
+    const lookup = await deps.fetchKa(orderNumber);
+    const ka = await kaTarget(
+      lookup,
+      `Loja: não veio na legenda e o número não existe na Yuri; achado na Ka.`,
+      deps,
+    );
+    return ka ?? { kind: "not_found", store: "yuri" };
+  }
+  let note: string | null = null;
+  if (kaChecked) {
+    const lookup = await deps.fetchKa(orderNumber);
+    if (lookup.status === "found") {
+      note = `Atenção: a Ka também tem um pedido #${orderNumber}. Se este comprovante for da Ka, mande de novo com "ka" na legenda.`;
+    }
+  }
+  return {
+    kind: "found",
+    target: { store: "yuri", orderRef: order.id, orderNumber: order.orderNumber, status: order.status, note },
+  };
 }
 
 type HoldInsertResult = "inserted" | "already_open" | "missing_table";
@@ -144,7 +262,7 @@ export async function handleProofGroupInbound(
   if (!inbound || inbound.groupId !== config.groupId) {
     return { handled: false, skipped: true, reason: "not_proof_group" };
   }
-  if (!config.allowedSenders.some((phone) => phonesMatch(phone, inbound.senderPhone))) {
+  if (!isProofSenderAllowed(config, inbound.senderPhone)) {
     proofLog({ result: "sender_not_allowed", sender: phoneDigits(inbound.senderPhone), groupTail: inbound.groupId.slice(-6) });
     return { handled: false, skipped: true, reason: "sender_not_allowed" };
   }
@@ -169,12 +287,21 @@ export async function handleProofGroupInbound(
   }
   const sha256 = crypto.createHash("sha256").update(media).digest("hex");
 
-  const order = await findOrderByNumber(orderNumber);
-  if (!order) {
+  const resolved = await resolveProofTarget(
+    { orderNumber, storeHint: inbound.storeHint, senderPhone: inbound.senderPhone },
+    config,
+  );
+  if (resolved.kind !== "found") {
     // Sem pedido não há onde pendurar o hold (order_id é obrigatório nas
     // duas tabelas). Fica só no log estruturado pro Wallace investigar.
+    const reason =
+      resolved.kind === "not_found" ? "order_not_found"
+      : resolved.kind === "ka_unavailable" ? "ka_lookup_unavailable"
+      : "proof_tables_missing";
     proofLog({
-      result: "order_not_found",
+      result: reason,
+      store: resolved.kind === "not_found" ? resolved.store : "ka",
+      ...(resolved.kind === "ka_unavailable" ? { error: resolved.reason } : {}),
       orderNumber,
       sha256,
       sender: phoneDigits(inbound.senderPhone),
@@ -184,40 +311,46 @@ export async function handleProofGroupInbound(
       mimeType: inbound.mimeType,
       mediaBytes: media.length,
     });
-    return { handled: true, ok: false, reason: "order_not_found", orderNumber, sha256 };
+    return { handled: true, ok: false, reason, orderNumber, sha256 };
   }
 
-  const owner = await findProofHashOwner(sha256);
-  const duplicate = Boolean(owner && owner.orderId !== order.id);
-  const awaitingPayment = (PROOF_AWAITING_PAYMENT_STATUSES as readonly string[]).includes(order.status);
+  const target = resolved.target;
+  const store = target.store;
+  const orderLabel = proofOrderLabel(orderNumber, store);
+  const owner = await findProofHashOwner(sha256, target.orderRef);
+  const duplicate = Boolean(owner);
+  const awaitingPayment = (PROOF_AWAITING_PAYMENT_STATUSES as readonly string[]).includes(target.status);
 
   let reason: string;
   let message: string;
   if (duplicate) {
     reason = "duplicate_proof";
-    message = `Comprovante duplicado: a mesma imagem já foi registrada no pedido #${owner?.orderNumber ?? "?"} (outra vendedora/loja). Segurado aguardando a decisão do Wallace. Hash ${sha256.slice(0, 12)}…`;
+    const ownerLabel = `${owner?.store === "ka" ? "Ka" : "Yuri"} #${owner?.orderNumber ?? "?"}`;
+    message = `Comprovante duplicado: a mesma imagem já foi registrada no pedido ${ownerLabel} (outra vendedora/loja). Segurado aguardando a decisão do Wallace. Hash ${sha256.slice(0, 12)}…`;
   } else if (!awaitingPayment) {
     reason = "order_not_awaiting_payment";
-    message = `Comprovante recebido no grupo interno, mas o pedido #${orderNumber} não está aguardando pagamento (status atual: ${order.status}). Aguardando conferência do Wallace. Hash ${sha256.slice(0, 12)}…`;
+    message = `Comprovante recebido no grupo interno, mas o pedido ${orderLabel} não está aguardando pagamento (status atual: ${target.status}). Aguardando conferência do Wallace. Hash ${sha256.slice(0, 12)}…`;
   } else {
     reason = "pending_approval";
-    message = `Comprovante recebido no grupo interno (WhatsApp) pro pedido #${orderNumber}. Aguardando conferência e aprovação do Wallace — valor e pagador conferidos na aprovação (sem OCR nesta versão). Hash ${sha256.slice(0, 12)}…`;
+    message = `Comprovante recebido no grupo interno (WhatsApp) pro pedido ${orderLabel}. Aguardando conferência e aprovação do Wallace — valor e pagador conferidos na aprovação (sem OCR nesta versão). Hash ${sha256.slice(0, 12)}…`;
   }
+  if (target.note) message = `${message} ${target.note}`;
 
   if (!duplicate) {
-    await recordPaymentProofHash(order.id, sha256, PROOF_GROUP_SOURCE);
+    await recordPaymentProofHash(target.orderRef, sha256, PROOF_GROUP_SOURCE);
   }
 
   const hold = await insertProofHold({
-    orderId: order.id,
+    orderId: target.orderRef,
     otherOrderId: duplicate ? owner?.orderId ?? null : null,
     otherOrderNumber: duplicate ? owner?.orderNumber ?? null : null,
     message: `${message} Remetente: ${inbound.senderName || "?"} (${phoneDigits(inbound.senderPhone)}). Mensagem: ${inbound.messageId || "?"}.`,
   });
 
-  if (hold === "inserted") {
+  // Atividade só existe pra pedido da Yuri (o da Ka mora no banco da Ka).
+  if (hold === "inserted" && store === "yuri") {
     await recordOrderActivity({
-      orderId: order.id,
+      orderId: target.orderRef,
       type: "status",
       label: duplicate ? "Comprovante duplicado segurado" : "Comprovante no grupo (pendente)",
       actorType: "webhook",
@@ -232,20 +365,21 @@ export async function handleProofGroupInbound(
   let statementStatus: "matched" | "needs_review" | "awaiting_statement" | "unavailable" | null = null;
   if (hold === "inserted" && reason === "pending_approval") {
     const statement = await registerProofStatementCheck({
-      orderId: order.id,
+      orderId: target.orderRef,
       orderNumber,
       proofSha256: sha256,
     }).catch(() => ({ status: "unavailable" as const }));
     statementStatus = statement.status;
-    proofLog({ result: "statement_check", orderNumber, statement: statement.status });
+    proofLog({ result: "statement_check", store, orderNumber, statement: statement.status });
   }
 
   proofLog({
     result: reason,
     hold,
+    store,
     orderNumber,
-    orderId: order.id,
-    orderStatus: order.status,
+    orderId: target.orderRef,
+    orderStatus: target.status,
     sha256,
     sender: phoneDigits(inbound.senderPhone),
     senderName: inbound.senderName,
@@ -256,10 +390,10 @@ export async function handleProofGroupInbound(
   });
 
   if (hold === "missing_table") {
-    return { handled: true, ok: false, reason: "proof_tables_missing", orderNumber, sha256 };
+    return { handled: true, ok: false, reason: "proof_tables_missing", orderNumber, sha256, store };
   }
   if (hold === "already_open") {
-    return { handled: true, ok: false, reason: "hold_already_open", orderNumber, sha256 };
+    return { handled: true, ok: false, reason: "hold_already_open", orderNumber, sha256, store };
   }
 
   // Etapa 1 no grupo (só com a flag ligada): o comprovante casou com o
@@ -277,7 +411,7 @@ export async function handleProofGroupInbound(
       instance: "main",
       phone: destination,
       kind: "text",
-      message: proofReceivedMessage(orderNumber),
+      message: proofReceivedMessage(orderNumber, store),
     }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
     proofLog({
       result: "group_reply",
@@ -300,18 +434,21 @@ export async function handleProofGroupInbound(
       instance: "main",
       phone: destination,
       kind: "text",
-      message: proofNotAwaitingPaymentMessage(orderNumber, order.status),
+      message: proofNotAwaitingPaymentMessage(orderNumber, target.status, store),
     }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
     proofLog({
       result: "group_reply",
       orderNumber,
       stage: "not_awaiting_payment",
-      orderStatus: order.status,
+      orderStatus: target.status,
       sent: sent.ok,
       destination,
       ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
     });
   }
 
-  return { handled: true, ok: true, reason, orderNumber, sha256 };
+  return { handled: true, ok: true, reason, orderNumber, sha256, store };
 }
+
+/** Só pra teste: a decisão de loja/pedido com a consulta à Ka trocável. */
+export const __testing = { resolveProofTarget };
