@@ -1,5 +1,6 @@
 -- Comprovantes × extrato: cada linha do extrato casa com UM pedido só.
--- Aplicar DEPOIS da revisão, com backup. Não rodar daqui no deploy automático.
+-- A API aplica este mesmo SQL sozinha ao subir (runtime-schema.ts →
+-- lib/whatsapp-statement-schema.ts). Rodar à mão só se precisar; com backup.
 -- Não dá UPDATE/DELETE em orders. Não muda status, PIX já pago, estoque nem carteira.
 -- Idempotente: só cria a tabela se ela ainda não existir; o preenchimento usa INSERT IGNORE.
 -- Depende da migration 2026-12-19-comprovantes-extratos.sql.
