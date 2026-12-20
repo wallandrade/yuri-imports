@@ -90,6 +90,11 @@ export function proofStatementMatchedMessage(orderNumber: number | null): string
   return `Comprovante do pedido #${orderNumber ?? "?"} confirmado no extrato ✅`;
 }
 
+/** Aviso no grupo: o comprovante chegou, mas o pedido já estava pago. Não diz que ESTE comprovante pagou o pedido — ele fica registrado pra conferência do Wallace. */
+export function proofAlreadyPaidMessage(orderNumber: number): string {
+  return `Pedido #${orderNumber} já estava pago ✅\nComprovante registrado pra conferência.`;
+}
+
 export function normalizeGroupId(value: string): string {
   // A Z-API entrega o ID do grupo ora como "120363...@g.us" (metadados),
   // ora como "120363...-group" (payload do webhook). Os dois viram só os

@@ -8,6 +8,7 @@ import { registerProofStatementCheck } from "./whatsapp-statement-store";
 import { sendZapiMessage } from "./zapi-client";
 import {
   PROOF_GROUP_SOURCE,
+  proofAlreadyPaidMessage,
   proofGroupChatId,
   proofGroupConfig,
   proofReceivedMessage,
@@ -277,6 +278,27 @@ export async function handleProofGroupInbound(
       result: "group_reply",
       orderNumber,
       stage: "received",
+      sent: sent.ok,
+      destination,
+      ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
+    });
+  }
+
+  // Pedido já pago (só com a flag ligada): o comprovante fica registrado
+  // pra conferência do Wallace e o grupo recebe o aviso, pra vendedora
+  // ter retorno. A mensagem NÃO diz que este comprovante pagou o pedido.
+  if (config.replyEnabled && reason === "order_not_awaiting_payment") {
+    const destination = proofGroupChatId(config);
+    const sent = await sendZapiMessage({
+      instance: "main",
+      phone: destination,
+      kind: "text",
+      message: proofAlreadyPaidMessage(orderNumber),
+    }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
+    proofLog({
+      result: "group_reply",
+      orderNumber,
+      stage: "already_paid",
       sent: sent.ok,
       destination,
       ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
