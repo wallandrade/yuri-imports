@@ -1,0 +1,123 @@
+/**
+ * Texto do card "PIX segurado" no admin.
+ *
+ * Duas origens usam a mesma tabela de pendências (order_payment_holds):
+ * - proteção de 2º pedido do mesmo cliente (PR 82): o card fica como era;
+ * - comprovante mandado no grupo interno do WhatsApp (source
+ *   "whatsapp_group"): não tem valor recebido nem outro pedido, salvo
+ *   quando é comprovante repetido. Aqui o card diz o que é de verdade.
+ *
+ * Só muda o texto. O botão continua fazendo a mesma coisa (marca pago).
+ */
+
+export const PROOF_GROUP_HOLD_SOURCE = "whatsapp_group";
+
+/** Status em que o grupo considera o pedido aguardando pagamento. */
+const AWAITING_PAYMENT_STATUSES = ["pending", "awaiting_payment"];
+
+export type HeldPixCardInput = {
+  orderId: string;
+  source?: string | null;
+  orderStatus?: string | null;
+  otherOrderNumber?: string | null;
+  otherOrderId?: string | null;
+  message?: string | null;
+};
+
+export type HeldPixGroupView = {
+  kind: "group_pending" | "group_duplicate" | "group_not_awaiting";
+  /** Linha de destaque logo abaixo do pedido. */
+  headline: string;
+  /** Pedido onde a mesma imagem já foi usada (só no repetido). */
+  duplicateOf: string | null;
+  /** Quem mandou no grupo, tirado da mensagem registrada. */
+  senderName: string | null;
+  /** Lembrete antes de apertar o botão. */
+  hint: string;
+  buttonLabel: string;
+  successToast: string;
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: "pendente",
+  awaiting_payment: "aguardando pagamento",
+  paid: "pago",
+  completed: "concluído",
+  cancelled: "cancelado",
+  canceled: "cancelado",
+  expired: "expirado",
+};
+
+export function orderStatusLabel(status: string | null | undefined): string {
+  const key = String(status ?? "").trim().toLowerCase();
+  if (!key) return "com status desconhecido";
+  return STATUS_LABELS[key] ?? key;
+}
+
+export function isProofGroupHold(item: Pick<HeldPixCardInput, "source">): boolean {
+  return String(item.source ?? "").trim() === PROOF_GROUP_HOLD_SOURCE;
+}
+
+/** "Remetente: Beatriz (5511...)" na mensagem do hold vira "Beatriz". */
+export function proofSenderName(message: string | null | undefined): string | null {
+  const match = /Remetente:\s*(.+?)\s*\(\d*\)/.exec(String(message ?? ""));
+  const name = match?.[1]?.trim();
+  if (!name || name === "?") return null;
+  return name;
+}
+
+function duplicateOrderLabel(item: HeldPixCardInput): string | null {
+  const number = String(item.otherOrderNumber ?? "").trim();
+  const id = String(item.otherOrderId ?? "").trim();
+  if (!number && !id) return null;
+  const store = id.startsWith("ka:") ? "Ka " : "";
+  return number ? `${store}#${number}` : store ? "da Ka" : "outro pedido";
+}
+
+/** Devolve null quando não é comprovante do grupo: aí o card antigo vale. */
+export function heldPixGroupView(item: HeldPixCardInput): HeldPixGroupView | null {
+  if (!isProofGroupHold(item)) return null;
+  const senderName = proofSenderName(item.message);
+
+  const duplicateOf = duplicateOrderLabel(item);
+  if (duplicateOf) {
+    const target = duplicateOf.startsWith("#") || duplicateOf.startsWith("Ka ")
+      ? `no pedido ${duplicateOf}`
+      : duplicateOf === "da Ka" ? "num pedido da Ka" : "em outro pedido";
+    return {
+      kind: "group_duplicate",
+      headline: `Comprovante repetido: a mesma imagem já foi usada ${target}.`,
+      duplicateOf,
+      senderName,
+      hint: "Só confirme se o extrato ou o banco mostrar um Pix separado para este pedido.",
+      buttonLabel: "Confirmar pagamento mesmo assim",
+      successToast: "Pagamento confirmado. O pedido ficou pago.",
+    };
+  }
+
+  const status = String(item.orderStatus ?? "").trim().toLowerCase();
+  if (status && !AWAITING_PAYMENT_STATUSES.includes(status)) {
+    const label = orderStatusLabel(status);
+    return {
+      kind: "group_not_awaiting",
+      headline: status === "paid" || status === "completed"
+        ? `Comprovante recebido no grupo, mas este pedido já está ${label}.`
+        : `Comprovante recebido no grupo, mas este pedido está ${label}.`,
+      duplicateOf: null,
+      senderName,
+      hint: "Confira no extrato ou no banco antes de marcar como pago.",
+      buttonLabel: "Marcar como pago mesmo assim",
+      successToast: "Pedido marcado como pago.",
+    };
+  }
+
+  return {
+    kind: "group_pending",
+    headline: "Comprovante recebido no grupo, aguardando conferência.",
+    duplicateOf: null,
+    senderName,
+    hint: "Confira o Pix no extrato ou no banco antes de confirmar.",
+    buttonLabel: "Confirmar pagamento",
+    successToast: "Pagamento confirmado. O pedido ficou pago.",
+  };
+}

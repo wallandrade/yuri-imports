@@ -498,6 +498,12 @@ export type PaymentHoldItem = {
   otherOrderNumber: string | null;
   otherSellerName: string | null;
   message: string | null;
+  /** Origem do hold: "pix" (2º pedido do mesmo cliente) ou "whatsapp_group" (comprovante do grupo). */
+  source: string | null;
+  /** Status atual do pedido (null na Ka: o pedido mora no banco da Ka). */
+  orderStatus: string | null;
+  /** Total do pedido, pra conferir com o extrato (null na Ka). */
+  orderTotal: string | null;
   createdAt: string | null;
 };
 
@@ -546,8 +552,8 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
   try {
     const rows = await queryRows(
       `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
-              h.other_seller_name, h.message, h.created_at,
-              o.order_number, o.client_name, o.seller_code
+              h.other_seller_name, h.message, h.source, h.created_at,
+              o.order_number, o.client_name, o.seller_code, o.status AS order_status, o.total AS order_total
        FROM order_payment_holds h
        JOIN orders o ON o.id = h.order_id
        WHERE h.status = 'held'
@@ -572,6 +578,9 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
         otherOrderNumber: text(row.other_order_number) || null,
         otherSellerName: text(row.other_seller_name) || null,
         message: text(row.message) || null,
+        source: text(row.source) || null,
+        orderStatus: text(row.order_status) || null,
+        orderTotal: row.order_total == null ? null : text(row.order_total),
         createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
       };
     });
@@ -594,7 +603,7 @@ async function listOpenKaProofHolds(): Promise<PaymentHoldItem[]> {
   try {
     const rows = await queryRows(
       `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
-              h.other_seller_name, h.message, h.created_at,
+              h.other_seller_name, h.message, h.source, h.created_at,
               x.order_number, x.client_name
        FROM order_payment_holds h
        JOIN whatsapp_proof_external_orders x ON x.order_ref = h.order_id
@@ -616,6 +625,9 @@ async function listOpenKaProofHolds(): Promise<PaymentHoldItem[]> {
       otherOrderNumber: text(row.other_order_number) || null,
       otherSellerName: text(row.other_seller_name) || null,
       message: text(row.message) || null,
+      source: text(row.source) || null,
+      orderStatus: null,
+      orderTotal: null,
       createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
     }));
   } catch (err) {
