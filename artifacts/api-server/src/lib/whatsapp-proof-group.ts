@@ -69,6 +69,21 @@ function switchOn(value: string | undefined): boolean {
   return normalized === "1" || normalized === "true";
 }
 
+/** JID do grupo pro envio de mensagens (no envio, a Z-API usa o formato @g.us). */
+export function proofGroupChatId(config: ProofGroupConfig): string {
+  return `${config.groupId}@g.us`;
+}
+
+/** Etapa 1 no grupo: o comprovante casou com o pedido na Yuri. Não confirma pagamento — quem aprova é o Wallace. */
+export function proofReceivedMessage(orderNumber: number): string {
+  return `Pedido #${orderNumber} confirmado somente na Yuri ✅\nComprovante registrado, aguardando extrato.`;
+}
+
+/** Etapa 2 no grupo: o Pix do comprovante apareceu no extrato que o Wallace mandou. Não confirma pagamento. */
+export function proofStatementMatchedMessage(orderNumber: number | null): string {
+  return `Comprovante do pedido #${orderNumber ?? "?"} confirmado no extrato ✅`;
+}
+
 export function normalizeGroupId(value: string): string {
   // A Z-API entrega o ID do grupo ora como "120363...@g.us" (metadados),
   // ora como "120363...-group" (payload do webhook). Os dois viram só os

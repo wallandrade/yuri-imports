@@ -8,7 +8,9 @@ import { registerProofStatementCheck } from "./whatsapp-statement-store";
 import { sendZapiMessage } from "./zapi-client";
 import {
   PROOF_GROUP_SOURCE,
+  proofGroupChatId,
   proofGroupConfig,
+  proofReceivedMessage,
   readProofInbound,
   type ProofGroupConfig,
 } from "./whatsapp-proof-group";
@@ -226,12 +228,14 @@ export async function handleProofGroupInbound(
   // v2: registra a conferência com os extratos que o Wallace manda no
   // grupo e já tenta casar o Pix com a base acumulada. Sem as tabelas da
   // migration de extratos, é no-op. Nunca confirma pagamento.
+  let statementStatus: "matched" | "awaiting_statement" | "unavailable" | null = null;
   if (hold === "inserted" && reason === "pending_approval") {
     const statement = await registerProofStatementCheck({
       orderId: order.id,
       orderNumber,
       proofSha256: sha256,
     }).catch(() => ({ status: "unavailable" as const }));
+    statementStatus = statement.status;
     proofLog({ result: "statement_check", orderNumber, statement: statement.status });
   }
 
@@ -257,16 +261,18 @@ export async function handleProofGroupInbound(
     return { handled: true, ok: false, reason: "hold_already_open", orderNumber, sha256 };
   }
 
-  // Resposta no grupo só com a flag ligada, e nunca como confirmação de
-  // pagamento: é só o aviso de recebido, aguardando a conferência do Wallace.
-  if (config.replyEnabled && reason === "pending_approval") {
+  // Etapa 1 no grupo (só com a flag ligada): o comprovante casou com o
+  // pedido na Yuri. Se o Pix já casou com o extrato na chegada, a etapa 2
+  // foi avisada pela loja de extratos na transição e aqui não repete.
+  // Nenhuma das mensagens confirma pagamento — quem aprova é o Wallace.
+  if (config.replyEnabled && reason === "pending_approval" && statementStatus !== "matched") {
     const sent = await sendZapiMessage({
       instance: "main",
-      phone: inbound.chatId,
+      phone: proofGroupChatId(config),
       kind: "text",
-      message: `📥 Comprovante do pedido #${orderNumber} recebido. Aguardando conferência.`,
+      message: proofReceivedMessage(orderNumber),
     }).catch(() => ({ ok: false }));
-    proofLog({ result: "group_reply", orderNumber, sent: sent.ok });
+    proofLog({ result: "group_reply", orderNumber, stage: "received", sent: sent.ok });
   }
 
   return { handled: true, ok: true, reason, orderNumber, sha256 };

@@ -6,7 +6,10 @@ import {
   isProofGroupCandidate,
   normalizeGroupId,
   parseProofOrderNumber,
+  proofGroupChatId,
   proofGroupConfig,
+  proofReceivedMessage,
+  proofStatementMatchedMessage,
   readProofInbound,
 } from "./whatsapp-proof-group";
 
@@ -155,6 +158,27 @@ test("normalizeGroupId: tira @g.us e -group, preserva ID antigo numero-timestamp
   assert.equal(normalizeGroupId("120363433004314377-group"), "120363433004314377");
   assert.equal(normalizeGroupId("120363433004314377"), "120363433004314377");
   assert.equal(normalizeGroupId("553592420559-1589479756"), "553592420559-1589479756");
+});
+
+test("respostas no grupo: JID de envio e textos das etapas 1 e 2", () => {
+  const config = proofGroupConfig({
+    INTERNAL_PROOF_GROUP_ID: GROUP_ID,
+    PROOF_ALLOWED_SENDERS: SENDER,
+  } as NodeJS.ProcessEnv);
+  assert.ok(config);
+  assert.equal(proofGroupChatId(config), "120363012345678901@g.us");
+  assert.equal(
+    proofReceivedMessage(3614),
+    "Pedido #3614 confirmado somente na Yuri ✅\nComprovante registrado, aguardando extrato.",
+  );
+  assert.equal(
+    proofStatementMatchedMessage(3614),
+    "Comprovante do pedido #3614 confirmado no extrato ✅",
+  );
+  assert.equal(
+    proofStatementMatchedMessage(null),
+    "Comprovante do pedido #? confirmado no extrato ✅",
+  );
 });
 
 test("diagnose: payload válido é ok e candidato", () => {
