@@ -69,9 +69,15 @@ function switchOn(value: string | undefined): boolean {
   return normalized === "1" || normalized === "true";
 }
 
-/** JID do grupo pro envio de mensagens (no envio, a Z-API usa o formato @g.us). */
+/**
+ * Endereço do grupo pro ENVIO de mensagens pela Z-API: é o mesmo formato
+ * que o webhook dela usa pra identificar o grupo — ID novo (só dígitos)
+ * ganha o sufixo "-group"; ID antigo (numero-timestamp) já vem completo.
+ * O formato "@g.us" a API aceita (sent:true) mas a mensagem não cai no
+ * grupo — comprovado em produção em 20/12/2026 (pedido #3634).
+ */
 export function proofGroupChatId(config: ProofGroupConfig): string {
-  return `${config.groupId}@g.us`;
+  return config.groupId.includes("-") ? config.groupId : `${config.groupId}-group`;
 }
 
 /** Etapa 1 no grupo: o comprovante casou com o pedido na Yuri. Não confirma pagamento — quem aprova é o Wallace. */

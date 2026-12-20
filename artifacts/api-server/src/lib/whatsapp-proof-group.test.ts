@@ -160,13 +160,20 @@ test("normalizeGroupId: tira @g.us e -group, preserva ID antigo numero-timestamp
   assert.equal(normalizeGroupId("553592420559-1589479756"), "553592420559-1589479756");
 });
 
-test("respostas no grupo: JID de envio e textos das etapas 1 e 2", () => {
+test("respostas no grupo: endereço de envio (formato do webhook) e textos das etapas 1 e 2", () => {
   const config = proofGroupConfig({
     INTERNAL_PROOF_GROUP_ID: GROUP_ID,
     PROOF_ALLOWED_SENDERS: SENDER,
   } as NodeJS.ProcessEnv);
   assert.ok(config);
-  assert.equal(proofGroupChatId(config), "120363012345678901@g.us");
+  // ID novo (só dígitos) ganha o sufixo -group; ID antigo passa intacto.
+  assert.equal(proofGroupChatId(config), "120363012345678901-group");
+  const legacy = proofGroupConfig({
+    INTERNAL_PROOF_GROUP_ID: "553592420559-1589479756",
+    PROOF_ALLOWED_SENDERS: SENDER,
+  } as NodeJS.ProcessEnv);
+  assert.ok(legacy);
+  assert.equal(proofGroupChatId(legacy), "553592420559-1589479756");
   assert.equal(
     proofReceivedMessage(3614),
     "Pedido #3614 confirmado somente na Yuri ✅\nComprovante registrado, aguardando extrato.",
