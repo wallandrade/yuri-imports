@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { pool } from "@workspace/db";
 import { isMissingSchemaError } from "./admin-user-access";
+import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { recordOrderActivity } from "./order-activity";
 import { isR2Configured, putR2ObjectPrivate } from "./r2";
 import { phoneDigits, phonesMatch } from "./whatsapp-group-moderation";
@@ -9,17 +10,20 @@ import {
   proofGroupChatId,
   proofGroupConfig,
   proofStatementMatchedMessage,
+  proofStatementReviewMessage,
   type ProofGroupConfig,
 } from "./whatsapp-proof-group";
 import { sendZapiMessage } from "./zapi-client";
 import {
+  decideStatementMatch,
   detectStatementBank,
-  matchStatementLine,
   parseStatementCsv,
   readStatementInbound,
   statementMatchWindow,
+  type StatementCompetitor,
   type StatementCreditLine,
   type StatementLineCandidate,
+  type StatementReviewReason,
 } from "./whatsapp-statement";
 
 /**
@@ -31,14 +35,18 @@ import {
  *   whatsapp_bank_statement_lines, deduplicadas e ACUMULATIVAS (nada é
  *   apagado; extrato repetido ou sobreposto não duplica linha).
  * - Casamento: cada comprovante pendente ganha uma linha em
- *   whatsapp_proof_statement_checks. Casa quando o Pix aparece na base
- *   (ID da transação, ou valor exato + janela de data). O resultado é
- *   anotado no hold do pedido e na atividade — NUNCA marca pago sozinho.
+ *   whatsapp_proof_statement_checks. Casa ("matched") só com UMA linha
+ *   livre de valor exato na janela, pagador com o nome do cliente do
+ *   pedido e nenhum outro comprovante em aberto disputando. A linha fica
+ *   reservada em whatsapp_statement_line_claims (uma linha = um pedido).
+ *   Qualquer dúvida vira "needs_review" (conferência manual, sem ✅).
+ *   O resultado é anotado no hold e na atividade — NUNCA marca pago.
  * - Varredura: `sweepAwaitingStatementChecks` re-conferiu os pendentes
  *   "aguardando extrato" contra a base acumulada. Roda na chegada de
  *   extrato novo e de hora em hora (whatsapp-statement-job.ts).
  *
- * Tabelas da migration scripts/migrations/2026-12-19-comprovantes-extratos.sql.
+ * Tabelas das migrations scripts/migrations/2026-12-19-comprovantes-extratos.sql
+ * e 2026-12-20-extrato-linha-unica.sql (sem a tabela de claims, nada casa).
  * Sem as tabelas, tudo aqui vira no-op com um aviso no log: o fluxo da v1
  * (comprovante segurado aguardando o Wallace) segue intacto.
  */
@@ -51,7 +59,7 @@ let statementTablesWarned = false;
 function warnStatementTablesMissing(): void {
   if (statementTablesWarned) return;
   statementTablesWarned = true;
-  console.warn("[WhatsApp extratos] tabelas de extrato ausentes (migration 2026-12-19); a conferência com extrato ficou de fora");
+  console.warn("[WhatsApp extratos] tabelas de extrato ausentes (migrations 2026-12-19 / 2026-12-20); a conferência com extrato ficou de fora");
 }
 
 function statementLog(event: Record<string, unknown>): void {
@@ -291,11 +299,12 @@ type OrderForStatement = {
   id: string;
   totalCents: number;
   createdAt: string | null;
+  customerName: string | null;
 };
 
 async function loadOrderForStatement(orderId: string): Promise<OrderForStatement | null> {
   const [rows] = await pool.query(
-    `SELECT id, total, created_at FROM orders WHERE id = ? LIMIT 1`,
+    `SELECT id, total, created_at, client_name FROM orders WHERE id = ? LIMIT 1`,
     [orderId],
   );
   const row = asRows(rows)[0];
@@ -305,32 +314,30 @@ async function loadOrderForStatement(orderId: string): Promise<OrderForStatement
     id: String(row.id || ""),
     totalCents: Number.isFinite(total) ? Math.round(total * 100) : 0,
     createdAt: toIso(row.created_at),
+    customerName: row.client_name == null ? null : String(row.client_name),
   };
 }
 
-async function loadCandidateLines(input: { amountCents: number; transactionId?: string | null }): Promise<StatementLineCandidate[]> {
-  const clauses: string[] = [];
-  const params: unknown[] = [];
-  if (input.transactionId) {
-    clauses.push("l.transaction_id = ?");
-    params.push(input.transactionId);
-  }
-  if (input.amountCents > 0) {
-    clauses.push("l.amount_cents = ?");
-    params.push(input.amountCents);
-  }
-  if (clauses.length === 0) return [];
+/**
+ * Linhas de crédito com o valor do pedido, com a marca de "já usada" por
+ * outro comprovante (whatsapp_statement_line_claims, migration 2026-12-20).
+ * Sem a tabela de claims, a consulta falha como schema ausente e o
+ * casamento fica desligado — nunca casa sem a trava de linha única.
+ */
+async function loadCandidateLines(amountCents: number): Promise<StatementLineCandidate[]> {
+  if (!(amountCents > 0)) return [];
   const [rows] = await pool.query(
     `SELECT l.id AS line_id, l.statement_id AS statement_id, l.posted_at AS posted_at,
             l.posted_date AS posted_date, l.amount_cents AS amount_cents,
             l.transaction_id AS transaction_id, l.payer_name AS payer_name,
-            s.bank AS bank
+            s.bank AS bank, c.statement_line_id AS claimed_line
      FROM whatsapp_bank_statement_lines l
      JOIN whatsapp_bank_statements s ON s.id = l.statement_id
-     WHERE ${clauses.join(" OR ")}
+     LEFT JOIN whatsapp_statement_line_claims c ON c.statement_line_id = l.id
+     WHERE l.amount_cents = ?
      ORDER BY l.posted_date ASC
      LIMIT 200`,
-    params,
+    [amountCents],
   );
   return asRows(rows).map((row) => {
     const postedAt = toIso(row.posted_at) || String(row.posted_date || "");
@@ -342,8 +349,41 @@ async function loadCandidateLines(input: { amountCents: number; transactionId?: 
       amountCents: Number(row.amount_cents || 0),
       transactionId: row.transaction_id == null ? null : String(row.transaction_id),
       payerName: row.payer_name == null ? null : String(row.payer_name),
+      claimed: row.claimed_line != null,
     };
   });
+}
+
+/**
+ * Outros comprovantes ainda em aberto (aguardando extrato ou em
+ * conferência manual) de pedidos com o mesmo valor: podem disputar a
+ * mesma linha do extrato.
+ */
+async function loadCompetitors(check: ProofCheckRow, amountCents: number): Promise<StatementCompetitor[]> {
+  const [rows] = await pool.query(
+    `SELECT c.created_at AS check_created_at, o.created_at AS order_created_at, o.client_name AS client_name
+     FROM whatsapp_proof_statement_checks c
+     JOIN orders o ON o.id = c.order_id
+     WHERE c.status IN ('awaiting_statement', 'needs_review')
+       AND c.id <> ?
+       AND c.order_id <> ?
+       AND ROUND(o.total * 100) = ?
+     LIMIT 200`,
+    [check.id, check.orderId, amountCents],
+  );
+  const competitors: StatementCompetitor[] = [];
+  for (const row of asRows(rows)) {
+    const orderCreatedAt = toIso(row.order_created_at);
+    const checkCreatedAt = toIso(row.check_created_at) || orderCreatedAt;
+    if (!orderCreatedAt && !checkCreatedAt) continue;
+    const window = statementMatchWindow(orderCreatedAt || checkCreatedAt!, checkCreatedAt || orderCreatedAt!);
+    competitors.push({
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
+      customerName: row.client_name == null ? null : String(row.client_name),
+    });
+  }
+  return competitors;
 }
 
 async function appendHoldStatementNote(orderId: string, note: string): Promise<void> {
@@ -364,31 +404,157 @@ function formatBrl(amountCents: number): string {
   return `R$ ${(amountCents / 100).toFixed(2).replace(".", ",")}`;
 }
 
-/**
- * Tenta casar um check pendente com a base de extratos. Se casar, atualiza
- * o check, anota no hold e na atividade do pedido. Nunca marca pago.
- * Retorna true se casou nesta tentativa.
- */
-async function attemptStatementMatch(check: ProofCheckRow): Promise<boolean> {
-  const order = await loadOrderForStatement(check.orderId);
-  if (!order || !order.createdAt) return false;
-  const lines = await loadCandidateLines({ amountCents: order.totalCents });
-  if (lines.length === 0) return false;
-  const window = statementMatchWindow(order.createdAt, check.createdAt || order.createdAt);
-  const match = matchStatementLine(
-    { amountCents: order.totalCents, windowStart: window.windowStart, windowEnd: window.windowEnd },
-    lines,
-  );
-  if (!match) return false;
+function isDuplicateKeyError(err: unknown): boolean {
+  const record = err as { code?: string; message?: string };
+  return record?.code === "ER_DUP_ENTRY" || /duplicate entry/i.test(String(record?.message || ""));
+}
 
-  const postedDate = match.line.postedAt.slice(0, 10);
-  const detail = `Pix de ${formatBrl(order.totalCents)} localizado no extrato${match.line.bank ? ` (${match.line.bank})` : ""} em ${postedDate} — pronto pra aprovação do Wallace.`;
-  await pool.query(
+/**
+ * Reserva a linha do extrato pra este comprovante e marca o check como
+ * "matched", numa transação: o check precisa ainda estar aguardando
+ * (FOR UPDATE) e a linha não pode ter claim (PRIMARY KEY em
+ * statement_line_id). Dois comprovantes nunca levam a mesma linha, nem
+ * com chegada simultânea. Devolve false se perdeu a disputa.
+ */
+async function claimLineAndMarkMatched(check: ProofCheckRow, line: StatementLineCandidate, detail: string): Promise<boolean> {
+  if (!line.id) return false;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      `SELECT status FROM whatsapp_proof_statement_checks WHERE id = ? FOR UPDATE`,
+      [check.id],
+    );
+    const current = asRows(rows)[0];
+    if (!current || String(current.status || "") !== "awaiting_statement") {
+      await conn.rollback();
+      return false;
+    }
+    try {
+      await conn.query(
+        `INSERT INTO whatsapp_statement_line_claims (statement_line_id, check_id, order_id)
+         VALUES (?, ?, ?)`,
+        [line.id, check.id, check.orderId],
+      );
+    } catch (err) {
+      await conn.rollback();
+      if (isDuplicateKeyError(err)) return false;
+      throw err;
+    }
+    await conn.query(
+      `UPDATE whatsapp_proof_statement_checks
+       SET status = 'matched', statement_id = ?, statement_line_id = ?, bank = ?, detail = ?
+       WHERE id = ? AND status = 'awaiting_statement'`,
+      [line.statementId ?? null, line.id, line.bank ?? null, detail.slice(0, 512), check.id],
+    );
+    await conn.commit();
+    return true;
+  } catch (err) {
+    await conn.rollback().catch(() => undefined);
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+/** Passa o check pra conferência manual (uma vez só, sem reservar linha). */
+async function markNeedsReview(check: ProofCheckRow, detail: string): Promise<boolean> {
+  const [result] = await pool.query(
     `UPDATE whatsapp_proof_statement_checks
-     SET status = 'matched', statement_id = ?, statement_line_id = ?, bank = ?, detail = ?
-     WHERE id = ?`,
-    [match.line.statementId ?? null, match.line.id ?? null, match.line.bank ?? null, detail, check.id],
+     SET status = 'needs_review', detail = ?
+     WHERE id = ? AND status = 'awaiting_statement'`,
+    [detail.slice(0, 512), check.id],
   );
+  return mysqlAffectedRows(result) > 0;
+}
+
+const REVIEW_REASON_TEXT: Record<StatementReviewReason, string> = {
+  multiple_lines: "há mais de um Pix desse valor no período",
+  payer_missing: "o extrato não traz o nome do pagador",
+  payer_mismatch: "o pagador no extrato não tem o nome do cliente do pedido",
+  competing_order: "outro pedido do mesmo valor e mesmo nome também aguarda esse Pix",
+};
+
+async function sendGroupNotice(message: string, event: Record<string, unknown>): Promise<void> {
+  const config = proofGroupConfig();
+  if (!config?.replyEnabled) return;
+  const destination = proofGroupChatId(config);
+  const sent = await sendZapiMessage({
+    instance: "main",
+    phone: destination,
+    kind: "text",
+    message,
+  }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
+  statementLog({
+    ...event,
+    sent: sent.ok,
+    destination,
+    ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
+  });
+}
+
+type AttemptResult = "matched" | "needs_review" | "none";
+
+/**
+ * Tenta decidir um check pendente contra a base de extratos. Casa só com
+ * linha única e livre (ver decideStatementMatch); dúvida vira conferência
+ * manual. Anota no hold e na atividade do pedido. Nunca marca pago.
+ */
+async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResult> {
+  const order = await loadOrderForStatement(check.orderId);
+  if (!order || !order.createdAt) return "none";
+  const lines = await loadCandidateLines(order.totalCents);
+  if (lines.length === 0) return "none";
+  const window = statementMatchWindow(order.createdAt, check.createdAt || order.createdAt);
+  const competitors = await loadCompetitors(check, order.totalCents);
+  const decision = decideStatementMatch(
+    {
+      amountCents: order.totalCents,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
+      customerName: order.customerName,
+    },
+    lines,
+    competitors,
+  );
+  if (decision.kind === "none") return "none";
+
+  if (decision.kind === "needs_review") {
+    const detail = `Pix de ${formatBrl(order.totalCents)} no extrato, mas precisa de conferência manual: ${REVIEW_REASON_TEXT[decision.reason]}.`;
+    if (!(await markNeedsReview(check, detail))) return "none";
+    await appendHoldStatementNote(check.orderId, `Extrato: ${detail}`);
+    await recordOrderActivity({
+      orderId: check.orderId,
+      type: "status",
+      label: "Comprovante: extrato pede conferência manual",
+      actorType: "webhook",
+      actorName: "Extrato (grupo)",
+      detail,
+    }).catch(() => undefined);
+    statementLog({
+      result: "proof_statement_needs_review",
+      orderId: check.orderId,
+      orderNumber: check.orderNumber,
+      reason: decision.reason,
+      lineCount: decision.lineCount,
+    });
+    // Aviso no grupo uma vez só, na transição pra "needs_review". Sem ✅.
+    await sendGroupNotice(proofStatementReviewMessage(check.orderNumber), {
+      result: "group_reply_statement_review",
+      orderNumber: check.orderNumber,
+    });
+    return "needs_review";
+  }
+
+  const line = decision.line;
+  const postedDate = line.postedAt.slice(0, 10);
+  const detail = `Pix de ${formatBrl(order.totalCents)} localizado no extrato${line.bank ? ` (${line.bank})` : ""} em ${postedDate}, pagador com o nome do cliente — pronto pra aprovação do Wallace.`;
+  if (!(await claimLineAndMarkMatched(check, line, detail))) {
+    // Perdeu a disputa pela linha (outro comprovante levou antes) ou o
+    // check já mudou: segue como está, a próxima varredura reavalia.
+    statementLog({ result: "proof_statement_claim_lost", orderId: check.orderId, orderNumber: check.orderNumber, lineId: line.id });
+    return "none";
+  }
   await appendHoldStatementNote(check.orderId, `Extrato: ${detail}`);
   await recordOrderActivity({
     orderId: check.orderId,
@@ -402,33 +568,18 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<boolean> {
     result: "proof_statement_matched",
     orderId: check.orderId,
     orderNumber: check.orderNumber,
-    bank: match.line.bank,
-    kind: match.kind,
-    lineId: match.line.id,
+    bank: line.bank,
+    lineId: line.id,
   });
-  // Etapa 2 no grupo (só com a flag de respostas ligada): esta função só
-  // roda pra check pendente, então o aviso sai uma única vez, na transição
-  // pra "matched" — vale pra chegada do comprovante, pra chegada de extrato
-  // novo e pra varredura horária. Falha no envio não desfaz o casamento.
-  // A mensagem confirma a conferência com o extrato, nunca o pagamento.
-  const config = proofGroupConfig();
-  if (config?.replyEnabled) {
-    const destination = proofGroupChatId(config);
-    const sent = await sendZapiMessage({
-      instance: "main",
-      phone: destination,
-      kind: "text",
-      message: proofStatementMatchedMessage(check.orderNumber),
-    }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
-    statementLog({
-      result: "group_reply_statement_matched",
-      orderNumber: check.orderNumber,
-      sent: sent.ok,
-      destination,
-      ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
-    });
-  }
-  return true;
+  // Etapa 2 no grupo (só com a flag de respostas ligada): sai uma única
+  // vez, na transição pra "matched" — e só pra linha única, livre e com o
+  // nome do cliente. Falha no envio não desfaz o casamento. A mensagem
+  // confirma a conferência com o extrato, nunca o pagamento.
+  await sendGroupNotice(proofStatementMatchedMessage(check.orderNumber), {
+    result: "group_reply_statement_matched",
+    orderNumber: check.orderNumber,
+  });
+  return "matched";
 }
 
 /**
@@ -441,7 +592,7 @@ export async function registerProofStatementCheck(input: {
   orderId: string;
   orderNumber: number | null;
   proofSha256: string;
-}): Promise<{ status: "matched" | "awaiting_statement" | "unavailable" }> {
+}): Promise<{ status: "matched" | "needs_review" | "awaiting_statement" | "unavailable" }> {
   try {
     const checkId = crypto.randomBytes(16).toString("hex");
     await pool.query(
@@ -468,8 +619,10 @@ export async function registerProofStatementCheck(input: {
       createdAt: toIso(row.created_at),
     };
     if (check.status === "matched") return { status: "matched" };
-    const matched = await attemptStatementMatch(check);
-    if (!matched) {
+    if (check.status === "needs_review") return { status: "needs_review" };
+    const outcome = await attemptStatementMatch(check);
+    if (outcome === "needs_review") return { status: "needs_review" };
+    if (outcome !== "matched") {
       await appendHoldStatementNote(
         input.orderId,
         "Extrato: aguardando — o Pix ainda não apareceu nos extratos recebidos no grupo.",
@@ -516,7 +669,7 @@ export async function sweepAwaitingStatementChecks(limit = 50): Promise<{ checke
     }));
     let matched = 0;
     for (const check of checks) {
-      if (await attemptStatementMatch(check)) matched += 1;
+      if ((await attemptStatementMatch(check)) === "matched") matched += 1;
     }
     return { checked: checks.length, matched };
   } catch (err) {

@@ -8,9 +8,9 @@ import { registerProofStatementCheck } from "./whatsapp-statement-store";
 import { sendZapiMessage } from "./zapi-client";
 import {
   PROOF_GROUP_SOURCE,
-  proofAlreadyPaidMessage,
   proofGroupChatId,
   proofGroupConfig,
+  proofNotAwaitingPaymentMessage,
   proofReceivedMessage,
   readProofInbound,
   type ProofGroupConfig,
@@ -229,7 +229,7 @@ export async function handleProofGroupInbound(
   // v2: registra a conferência com os extratos que o Wallace manda no
   // grupo e já tenta casar o Pix com a base acumulada. Sem as tabelas da
   // migration de extratos, é no-op. Nunca confirma pagamento.
-  let statementStatus: "matched" | "awaiting_statement" | "unavailable" | null = null;
+  let statementStatus: "matched" | "needs_review" | "awaiting_statement" | "unavailable" | null = null;
   if (hold === "inserted" && reason === "pending_approval") {
     const statement = await registerProofStatementCheck({
       orderId: order.id,
@@ -263,10 +263,15 @@ export async function handleProofGroupInbound(
   }
 
   // Etapa 1 no grupo (só com a flag ligada): o comprovante casou com o
-  // pedido na Yuri. Se o Pix já casou com o extrato na chegada, a etapa 2
-  // foi avisada pela loja de extratos na transição e aqui não repete.
-  // Nenhuma das mensagens confirma pagamento — quem aprova é o Wallace.
-  if (config.replyEnabled && reason === "pending_approval" && statementStatus !== "matched") {
+  // pedido na Yuri. Se o extrato já decidiu na chegada (casou, ou ficou
+  // pra conferência manual), a loja de extratos avisou na transição e
+  // aqui não repete. Nenhuma das mensagens confirma pagamento.
+  if (
+    config.replyEnabled &&
+    reason === "pending_approval" &&
+    statementStatus !== "matched" &&
+    statementStatus !== "needs_review"
+  ) {
     const destination = proofGroupChatId(config);
     const sent = await sendZapiMessage({
       instance: "main",
@@ -284,21 +289,24 @@ export async function handleProofGroupInbound(
     });
   }
 
-  // Pedido já pago (só com a flag ligada): o comprovante fica registrado
-  // pra conferência do Wallace e o grupo recebe o aviso, pra vendedora
-  // ter retorno. A mensagem NÃO diz que este comprovante pagou o pedido.
+  // Pedido fora de "aguardando pagamento" (só com a flag ligada): o
+  // comprovante fica registrado pra conferência do Wallace e o grupo
+  // recebe um aviso conforme o status — "já estava pago ✅" só pra pedido
+  // pago de fato (paid/completed); cancelado e outros status ganham aviso
+  // próprio. Nenhum diz que este comprovante pagou o pedido.
   if (config.replyEnabled && reason === "order_not_awaiting_payment") {
     const destination = proofGroupChatId(config);
     const sent = await sendZapiMessage({
       instance: "main",
       phone: destination,
       kind: "text",
-      message: proofAlreadyPaidMessage(orderNumber),
+      message: proofNotAwaitingPaymentMessage(orderNumber, order.status),
     }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
     proofLog({
       result: "group_reply",
       orderNumber,
-      stage: "already_paid",
+      stage: "not_awaiting_payment",
+      orderStatus: order.status,
       sent: sent.ok,
       destination,
       ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),

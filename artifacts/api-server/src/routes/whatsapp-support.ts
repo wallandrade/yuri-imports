@@ -3,7 +3,7 @@ import { requirePrimaryAdmin } from "./admin-auth";
 import { supportAiEnabled, setSupportAiEnabled } from "../lib/whatsapp-support-ai";
 import { startWhatsappHistoryImport, supportExampleTotal, whatsappHistoryImportStatus } from "../lib/whatsapp-history-import";
 import { handleGroupModeration, isGroupModerationCandidate } from "../lib/whatsapp-group-moderation";
-import { diagnoseProofInbound, isProofGroupCandidate } from "../lib/whatsapp-proof-group";
+import { diagnoseProofInbound, isProofGroupCandidate, proofDiagnosisLogLine } from "../lib/whatsapp-proof-group";
 import { handleProofGroupInbound } from "../lib/whatsapp-proof-group-handler";
 import { isStatementCandidate } from "../lib/whatsapp-statement";
 import { handleStatementInbound } from "../lib/whatsapp-statement-store";
@@ -22,9 +22,9 @@ router.post("/whatsapp/support/inbound", async (req, res) => {
       res.status(401).json({ error: "UNAUTHORIZED" });
       return;
     }
-    const proofDiag = diagnoseProofInbound(req.body);
-    if (proofDiag.isGroupLike) {
-      console.log("[WhatsApp comprovantes][diag]", JSON.stringify(proofDiag));
+    const proofDiagLine = proofDiagnosisLogLine(diagnoseProofInbound(req.body));
+    if (proofDiagLine) {
+      console.log("[WhatsApp comprovantes][diag]", proofDiagLine);
     }
     if (isProofGroupCandidate(req.body)) {
       const proof = await handleProofGroupInbound(req.body);
@@ -67,9 +67,9 @@ router.post("/whatsapp/groups/inbound", async (req, res) => {
       res.status(401).json({ error: "UNAUTHORIZED" });
       return;
     }
-    const proofDiag = diagnoseProofInbound(req.body);
-    if (proofDiag.isGroupLike) {
-      console.log("[WhatsApp comprovantes][diag]", JSON.stringify(proofDiag));
+    const proofDiagLine = proofDiagnosisLogLine(diagnoseProofInbound(req.body));
+    if (proofDiagLine) {
+      console.log("[WhatsApp comprovantes][diag]", proofDiagLine);
     }
     if (isProofGroupCandidate(req.body)) {
       const proof = await handleProofGroupInbound(req.body);
