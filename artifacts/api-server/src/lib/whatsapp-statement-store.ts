@@ -413,13 +413,20 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<boolean> {
   // A mensagem confirma a conferência com o extrato, nunca o pagamento.
   const config = proofGroupConfig();
   if (config?.replyEnabled) {
+    const destination = proofGroupChatId(config);
     const sent = await sendZapiMessage({
       instance: "main",
-      phone: proofGroupChatId(config),
+      phone: destination,
       kind: "text",
       message: proofStatementMatchedMessage(check.orderNumber),
-    }).catch(() => ({ ok: false }));
-    statementLog({ result: "group_reply_statement_matched", orderNumber: check.orderNumber, sent: sent.ok });
+    }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
+    statementLog({
+      result: "group_reply_statement_matched",
+      orderNumber: check.orderNumber,
+      sent: sent.ok,
+      destination,
+      ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
+    });
   }
   return true;
 }

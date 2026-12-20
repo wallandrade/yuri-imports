@@ -266,13 +266,21 @@ export async function handleProofGroupInbound(
   // foi avisada pela loja de extratos na transição e aqui não repete.
   // Nenhuma das mensagens confirma pagamento — quem aprova é o Wallace.
   if (config.replyEnabled && reason === "pending_approval" && statementStatus !== "matched") {
+    const destination = proofGroupChatId(config);
     const sent = await sendZapiMessage({
       instance: "main",
-      phone: proofGroupChatId(config),
+      phone: destination,
       kind: "text",
       message: proofReceivedMessage(orderNumber),
-    }).catch(() => ({ ok: false }));
-    proofLog({ result: "group_reply", orderNumber, stage: "received", sent: sent.ok });
+    }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : "send_threw" }));
+    proofLog({
+      result: "group_reply",
+      orderNumber,
+      stage: "received",
+      sent: sent.ok,
+      destination,
+      ...(sent.ok ? {} : { error: sent.error ?? "unknown" }),
+    });
   }
 
   return { handled: true, ok: true, reason, orderNumber, sha256 };
