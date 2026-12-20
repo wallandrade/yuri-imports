@@ -6,11 +6,15 @@ import {
   isProofGroupCandidate,
   normalizeGroupId,
   parseProofOrderNumber,
+  maskPhoneForLog,
   proofAlreadyPaidMessage,
+  proofDiagnosisLogLine,
   proofGroupChatId,
   proofGroupConfig,
+  proofNotAwaitingPaymentMessage,
   proofReceivedMessage,
   proofStatementMatchedMessage,
+  proofStatementReviewMessage,
   readProofInbound,
 } from "./whatsapp-proof-group";
 
@@ -249,4 +253,56 @@ test("diagnose: conversa 1:1 de suporte não parece grupo (sem log) e payload ma
   assert.equal(diagnoseProofInbound(null, config).isGroupLike, false);
   assert.equal(diagnoseProofInbound("lixo", config).reason, "not_group");
   assert.equal(diagnoseProofInbound(undefined, null).reason, "config_missing");
+});
+
+test("pedido fora de aguardando: 'já estava pago ✅' só pra pago de fato; cancelado e outros têm aviso próprio", () => {
+  const paid = "Pedido #3367 já estava pago ✅\nComprovante registrado pra conferência.";
+  assert.equal(proofNotAwaitingPaymentMessage(3367, "paid"), paid);
+  assert.equal(proofNotAwaitingPaymentMessage(3367, "completed"), paid);
+  assert.equal(proofNotAwaitingPaymentMessage(3367, " PAID "), paid);
+  for (const status of ["cancelled", "canceled", "cancelado"]) {
+    const message = proofNotAwaitingPaymentMessage(3367, status);
+    assert.equal(message, "Pedido #3367 está cancelado ⚠️\nComprovante registrado pra conferência do Wallace.");
+    assert.ok(!message.includes("pago"));
+  }
+  for (const status of ["reserved", "reenvio_enviado", "refund_product", "", "qualquer"]) {
+    const message = proofNotAwaitingPaymentMessage(3367, status);
+    assert.equal(message, "Pedido #3367 não está aguardando pagamento.\nComprovante registrado pra conferência do Wallace.");
+    assert.ok(!message.includes("✅"));
+  }
+});
+
+test("extrato com dúvida: aviso de conferência manual, sem ✅", () => {
+  const message = proofStatementReviewMessage(3614);
+  assert.equal(message, "Comprovante do pedido #3614: Pix de mesmo valor no extrato, mas precisa de conferência manual ⚠️");
+  assert.ok(!message.includes("✅"));
+  assert.ok(proofStatementReviewMessage(null).includes("#?"));
+});
+
+test("log diag: só o grupo de comprovantes configurado é logado, com remetente mascarado", () => {
+  const config = diagConfig();
+  const line = proofDiagnosisLogLine(diagnoseProofInbound(proofBody(), config), config);
+  assert.ok(line);
+  assert.ok(!line.includes(SENDER));
+  assert.equal(JSON.parse(line).senderRaw, "***7766");
+
+  // Remetente não autorizado no grupo certo: loga (pra diagnosticar), mascarado.
+  const stranger = proofDiagnosisLogLine(diagnoseProofInbound(proofBody({ participantPhone: "5535111223344" }), config), config);
+  assert.ok(stranger);
+  assert.ok(!stranger.includes("5535111223344"));
+
+  // Qualquer outro grupo que passa pelo webhook: nada no log.
+  const otherGroup = proofBody({ phone: "120363999999999999@g.us", participantPhone: "5511988887777" });
+  assert.equal(proofDiagnosisLogLine(diagnoseProofInbound(otherGroup, config), config), null);
+  assert.equal(proofDiagnosisLogLine(diagnoseProofInbound(proofBody({ phone: "120363999999999999-group", image: undefined, text: "oi" }), config), config), null);
+
+  // Conversa 1:1, payload malformado e ramo desligado: nada no log.
+  assert.equal(proofDiagnosisLogLine(diagnoseProofInbound({ type: "ReceivedCallback", phone: SENDER, text: "oi" }, config), config), null);
+  assert.equal(proofDiagnosisLogLine(diagnoseProofInbound(null, config), config), null);
+  assert.equal(proofDiagnosisLogLine(diagnoseProofInbound(proofBody(), null), null), null);
+});
+
+test("maskPhoneForLog: só os 4 últimos dígitos", () => {
+  assert.equal(maskPhoneForLog("5535999887766@s.whatsapp.net"), "***7766");
+  assert.equal(maskPhoneForLog(""), "");
 });

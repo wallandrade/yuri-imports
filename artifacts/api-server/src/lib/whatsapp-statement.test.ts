@@ -5,10 +5,11 @@ import { proofGroupConfig } from "./whatsapp-proof-group";
 import {
   detectStatementBank,
   isStatementCandidate,
-  matchStatementLine,
+  decideStatementMatch,
   parseBrAmount,
   parseBrDateTime,
   parseStatementCsv,
+  payerNameMatches,
   readStatementInbound,
   statementFileKind,
   statementLineDedupeKey,
@@ -162,33 +163,100 @@ test("dedupe: sem id da transação, a chave é valor+data+pagador e é estável
   assert.notEqual(a, other);
 });
 
-test("match: id da transação igual casa mesmo fora da janela de valor", () => {
-  const match = matchStatementLine(
-    { amountCents: 100, windowStart: "2026-12-18T00:00:00.000Z", windowEnd: "2026-12-25T00:00:00.000Z", transactionId: "E999" },
-    [{ postedAt: "2026-11-01", amountCents: 99900, transactionId: "e999" }],
-  );
-  assert.ok(match);
-  assert.equal(match.kind, "transaction_id");
+const WINDOW = { windowStart: "2026-12-17T00:00:00.000Z", windowEnd: "2026-12-26T00:00:00.000Z" };
+const ORDER = { amountCents: 55000, ...WINDOW, customerName: "Maria Aparecida da Silva" };
+
+test("pagador × cliente: primeiro nome igual e um sobrenome em comum", () => {
+  assert.equal(payerNameMatches("Maria Aparecida da Silva", "MARIA A SILVA"), true);
+  assert.equal(payerNameMatches("Maria Aparecida da Silva", "Maria Silva"), true);
+  assert.equal(payerNameMatches("Maria", "MARIA SOUZA"), true);
+  assert.equal(payerNameMatches("Maria Aparecida da Silva", "Maria Souza"), false);
+  assert.equal(payerNameMatches("Maria Aparecida da Silva", "Joana Silva"), false);
+  assert.equal(payerNameMatches("Maria Silva", "***.123.456-** MARIA SILVA"), true);
+  assert.equal(payerNameMatches("Maria Silva", null), false);
+  assert.equal(payerNameMatches(null, "Maria Silva"), false);
 });
 
-test("match: valor exato dentro da janela casa; fora da janela ou valor errado, não", () => {
-  const lines = [
-    { postedAt: "2026-12-10", amountCents: 55000 },
-    { postedAt: "2026-12-18", amountCents: 55000 },
-    { postedAt: "2026-12-19", amountCents: 55000 },
-  ];
-  const window = { windowStart: "2026-12-17T00:00:00.000Z", windowEnd: "2026-12-26T00:00:00.000Z" };
-  const match = matchStatementLine({ amountCents: 55000, ...window }, lines);
-  assert.ok(match);
-  assert.equal(match.kind, "amount_window");
-  assert.equal(match.line.postedAt, "2026-12-18");
+test("extrato: linha única, livre e com o nome do cliente casa", () => {
+  const decision = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" },
+  ]);
+  assert.equal(decision.kind, "matched");
+  assert.equal(decision.kind === "matched" && decision.line.id, "l1");
+});
 
-  assert.equal(matchStatementLine({ amountCents: 55001, ...window }, lines), null);
-  assert.equal(matchStatementLine({ amountCents: 0, ...window }, lines), null);
-  assert.equal(matchStatementLine(
-    { amountCents: 55000, windowStart: "2027-01-01T00:00:00.000Z", windowEnd: "2027-01-10T00:00:00.000Z" },
-    lines,
-  ), null);
+test("extrato: linha já usada por outro comprovante nunca casa de novo", () => {
+  const decision = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA", claimed: true },
+  ]);
+  assert.deepEqual(decision, { kind: "none" });
+});
+
+test("extrato: só a linha livre conta quando a outra já foi usada", () => {
+  const decision = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA", claimed: true },
+    { id: "l2", postedAt: "2026-12-19T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" },
+  ]);
+  assert.equal(decision.kind === "matched" && decision.line.id, "l2");
+});
+
+test("extrato: valor errado, valor zero ou fora da janela não casa", () => {
+  const line = { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" };
+  assert.deepEqual(decideStatementMatch({ ...ORDER, amountCents: 55001 }, [line]), { kind: "none" });
+  assert.deepEqual(decideStatementMatch({ ...ORDER, amountCents: 0 }, [line]), { kind: "none" });
+  assert.deepEqual(decideStatementMatch(
+    { ...ORDER, windowStart: "2027-01-01T00:00:00.000Z", windowEnd: "2027-01-10T00:00:00.000Z" },
+    [line],
+  ), { kind: "none" });
+});
+
+test("extrato: pagador diferente do cliente (comprovante falso com valor de outro cliente) vai pra conferência manual", () => {
+  const decision = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "JOAO PEREIRA" },
+  ]);
+  assert.deepEqual(decision, { kind: "needs_review", reason: "payer_mismatch", lineCount: 1 });
+});
+
+test("extrato: sem nome do pagador não dá ✅, vai pra conferência manual", () => {
+  const decision = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: null },
+  ]);
+  assert.deepEqual(decision, { kind: "needs_review", reason: "payer_missing", lineCount: 1 });
+});
+
+test("extrato: várias linhas do mesmo valor sem como desempatar vão pra conferência manual", () => {
+  const twoUnnamed = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "JOAO PEREIRA" },
+    { id: "l2", postedAt: "2026-12-19T10:00:00", amountCents: 55000, payerName: null },
+  ]);
+  assert.deepEqual(twoUnnamed, { kind: "needs_review", reason: "multiple_lines", lineCount: 2 });
+
+  const twoNamed = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" },
+    { id: "l2", postedAt: "2026-12-19T10:00:00", amountCents: 55000, payerName: "Maria A. Silva" },
+  ]);
+  assert.equal(twoNamed.kind, "needs_review");
+
+  // Uma linha com o nome do cliente entre outras de mesmo valor desempata.
+  const oneNamed = decideStatementMatch(ORDER, [
+    { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "JOAO PEREIRA" },
+    { id: "l2", postedAt: "2026-12-19T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" },
+  ]);
+  assert.equal(oneNamed.kind === "matched" && oneNamed.line.id, "l2");
+});
+
+test("extrato: outro comprovante em aberto, mesmo valor e cliente de mesmo nome, disputa a linha → conferência manual", () => {
+  const lines = [{ id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" }];
+  const sameName = decideStatementMatch(ORDER, lines, [{ ...WINDOW, customerName: "Maria Silva" }]);
+  assert.deepEqual(sameName, { kind: "needs_review", reason: "competing_order", lineCount: 1 });
+
+  // Concorrente de outro nome, ou com janela que não cobre a linha, não atrapalha.
+  assert.equal(decideStatementMatch(ORDER, lines, [{ ...WINDOW, customerName: "Joana Souza" }]).kind, "matched");
+  assert.equal(decideStatementMatch(ORDER, lines, [{
+    windowStart: "2027-01-01T00:00:00.000Z",
+    windowEnd: "2027-01-10T00:00:00.000Z",
+    customerName: "Maria Silva",
+  }]).kind, "matched");
 });
 
 test("janela padrão: começa 1 dia antes do pedido e cobre pelo menos +7 dias", () => {

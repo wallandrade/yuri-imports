@@ -90,9 +90,35 @@ export function proofStatementMatchedMessage(orderNumber: number | null): string
   return `Comprovante do pedido #${orderNumber ?? "?"} confirmado no extrato ✅`;
 }
 
+/** Etapa 2 com dúvida: há Pix de mesmo valor no extrato, mas não dá pra garantir que é deste pedido. Sem ✅. */
+export function proofStatementReviewMessage(orderNumber: number | null): string {
+  return `Comprovante do pedido #${orderNumber ?? "?"}: Pix de mesmo valor no extrato, mas precisa de conferência manual ⚠️`;
+}
+
 /** Aviso no grupo: o comprovante chegou, mas o pedido já estava pago. Não diz que ESTE comprovante pagou o pedido — ele fica registrado pra conferência do Wallace. */
 export function proofAlreadyPaidMessage(orderNumber: number): string {
   return `Pedido #${orderNumber} já estava pago ✅\nComprovante registrado pra conferência.`;
+}
+
+/** Status em que o pedido está de fato pago (o "já estava pago ✅" só sai pra estes). */
+export const PROOF_PAID_ORDER_STATUSES = ["paid", "completed"] as const;
+const PROOF_CANCELLED_ORDER_STATUSES = ["cancelled", "canceled", "cancelado"] as const;
+
+/**
+ * Aviso no grupo pra comprovante de pedido que não está aguardando
+ * pagamento. Só pedido pago (paid/completed) ganha "já estava pago ✅";
+ * cancelado ganha aviso de cancelado; qualquer outro status, um aviso
+ * neutro. Nenhum deles confirma pagamento.
+ */
+export function proofNotAwaitingPaymentMessage(orderNumber: number, status: string): string {
+  const normalized = String(status || "").trim().toLowerCase();
+  if ((PROOF_PAID_ORDER_STATUSES as readonly string[]).includes(normalized)) {
+    return proofAlreadyPaidMessage(orderNumber);
+  }
+  if ((PROOF_CANCELLED_ORDER_STATUSES as readonly string[]).includes(normalized)) {
+    return `Pedido #${orderNumber} está cancelado ⚠️\nComprovante registrado pra conferência do Wallace.`;
+  }
+  return `Pedido #${orderNumber} não está aguardando pagamento.\nComprovante registrado pra conferência do Wallace.`;
 }
 
 export function normalizeGroupId(value: string): string {
@@ -374,3 +400,25 @@ export function diagnoseProofInbound(
   }
 }
 
+
+/** Telefone mascarado pro log: só os 4 últimos dígitos. */
+export function maskPhoneForLog(value: string): string {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (!digits) return "";
+  return `***${digits.slice(-4)}`;
+}
+
+/**
+ * Linha do log "[WhatsApp comprovantes][diag]", ou null quando não deve
+ * logar. Só loga mensagem do grupo de comprovantes configurado — conversa
+ * de qualquer outro grupo que passa pelo webhook não vai pro log — e o
+ * remetente sai mascarado (4 últimos dígitos).
+ */
+export function proofDiagnosisLogLine(
+  diagnosis: ProofInboundDiagnosis,
+  config: ProofGroupConfig | null = proofGroupConfig(),
+): string | null {
+  if (!config || !diagnosis.isGroupLike) return null;
+  if (!diagnosis.groupIdNormalizado || diagnosis.groupIdNormalizado !== config.groupId) return null;
+  return JSON.stringify({ ...diagnosis, senderRaw: maskPhoneForLog(diagnosis.senderRaw) });
+}

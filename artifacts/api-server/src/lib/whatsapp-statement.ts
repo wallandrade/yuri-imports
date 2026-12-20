@@ -446,46 +446,98 @@ export type StatementLineCandidate = {
   amountCents: number;
   transactionId?: string | null;
   payerName?: string | null;
+  /** A linha já foi usada por outro comprovante (whatsapp_statement_line_claims). */
+  claimed?: boolean;
 };
 
-export type StatementMatch = {
-  line: StatementLineCandidate;
-  kind: "transaction_id" | "amount_window";
+/** Outro comprovante ainda em aberto que poderia disputar a mesma linha do extrato. */
+export type StatementCompetitor = {
+  windowStart: string;
+  windowEnd: string;
+  customerName: string | null;
 };
 
-function normalizeTxId(value: string | null | undefined): string {
-  return String(value || "").trim().toLowerCase().replace(/[\s-]/g, "");
+export type StatementReviewReason =
+  | "multiple_lines"
+  | "payer_missing"
+  | "payer_mismatch"
+  | "competing_order";
+
+export type StatementDecision =
+  | { kind: "none" }
+  | { kind: "matched"; line: StatementLineCandidate }
+  | { kind: "needs_review"; reason: StatementReviewReason; lineCount: number };
+
+const NAME_PARTICLES = new Set(["de", "da", "do", "das", "dos", "e"]);
+
+function nameTokens(value: string | null | undefined): string[] {
+  return normalizePayerKey(value)
+    .split(" ")
+    .filter((token) => /^[a-z]{2,}$/.test(token) && !NAME_PARTICLES.has(token));
 }
 
 /**
- * Casa um comprovante com uma linha de extrato:
- * 1. ID da transação igual (quando o comprovante trouxer um) — match forte.
- * 2. Valor exato (centavos) dentro da janela [início, fim] — fica com a
- *    linha mais próxima do início da janela (criação do pedido).
- * Fora isso, não casa: o comprovante segue pendente de extrato.
- * NUNCA confirma pagamento — só diz que o Pix apareceu no extrato.
+ * O pagador da linha do extrato bate com o cliente do pedido: mesmo
+ * primeiro nome e, quando os dois têm sobrenome, ao menos um sobrenome em
+ * comum. Abreviações ("J SILVA") e nomes de empresa não batem — caem na
+ * conferência manual, nunca no ✅.
  */
-export function matchStatementLine(
-  input: { amountCents: number; windowStart: string; windowEnd: string; transactionId?: string | null },
+export function payerNameMatches(customerName: string | null | undefined, payerName: string | null | undefined): boolean {
+  const customer = nameTokens(customerName);
+  const payer = nameTokens(payerName);
+  if (customer.length === 0 || payer.length === 0) return false;
+  if (customer[0] !== payer[0]) return false;
+  if (customer.length === 1 || payer.length === 1) return true;
+  const rest = new Set(customer.slice(1));
+  return payer.slice(1).some((token) => rest.has(token));
+}
+
+function insideWindow(at: number, windowStart: string, windowEnd: string): boolean {
+  const start = Date.parse(windowStart);
+  const end = Date.parse(windowEnd);
+  return Number.isFinite(at) && Number.isFinite(start) && Number.isFinite(end) && at >= start && at <= end;
+}
+
+/**
+ * Decide o casamento comprovante × extrato. O comprovante não traz dado
+ * nenhum (não há OCR), então o casamento vale pelo pedido: valor exato na
+ * janela + pagador com o nome do cliente do pedido.
+ *
+ * - Linha já usada por outro comprovante nunca entra (cada linha casa com
+ *   um pedido só; a trava de verdade é a tabela de claims, no banco).
+ * - "matched" só quando sobra UMA linha livre com o nome do cliente e
+ *   nenhum outro comprovante em aberto, do mesmo valor e com cliente de
+ *   mesmo nome, disputa essa linha.
+ * - Qualquer dúvida (várias linhas, pagador ausente ou diferente, outro
+ *   pedido disputando) vira "needs_review": conferência manual, sem ✅.
+ * - Nenhuma linha livre de mesmo valor na janela: "none" (segue aguardando).
+ * NUNCA confirma pagamento — no máximo diz que o Pix apareceu no extrato.
+ */
+export function decideStatementMatch(
+  input: { amountCents: number; windowStart: string; windowEnd: string; customerName: string | null },
   lines: StatementLineCandidate[],
-): StatementMatch | null {
-  const wantedTx = normalizeTxId(input.transactionId);
-  if (wantedTx) {
-    const byTx = lines.find((line) => normalizeTxId(line.transactionId) === wantedTx);
-    if (byTx) return { line: byTx, kind: "transaction_id" };
+  competitors: StatementCompetitor[] = [],
+): StatementDecision {
+  if (!(input.amountCents > 0)) return { kind: "none" };
+  const free = lines
+    .filter((line) => !line.claimed && line.amountCents === input.amountCents)
+    .filter((line) => insideWindow(Date.parse(line.postedAt), input.windowStart, input.windowEnd));
+  if (free.length === 0) return { kind: "none" };
+
+  const named = free.filter((line) => payerNameMatches(input.customerName, line.payerName));
+  if (named.length > 1) return { kind: "needs_review", reason: "multiple_lines", lineCount: free.length };
+  if (named.length === 0) {
+    if (free.length > 1) return { kind: "needs_review", reason: "multiple_lines", lineCount: free.length };
+    const hasPayer = free.some((line) => nameTokens(line.payerName).length > 0);
+    return { kind: "needs_review", reason: hasPayer ? "payer_mismatch" : "payer_missing", lineCount: free.length };
   }
-  if (!(input.amountCents > 0)) return null;
-  const start = Date.parse(input.windowStart);
-  const end = Date.parse(input.windowEnd);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
-  const inWindow = lines
-    .filter((line) => line.amountCents === input.amountCents)
-    .map((line) => ({ line, at: Date.parse(line.postedAt) }))
-    .filter((item) => Number.isFinite(item.at) && item.at >= start && item.at <= end)
-    .sort((a, b) => a.at - b.at);
-  const best = inWindow[0];
-  if (!best) return null;
-  return { line: best.line, kind: "amount_window" };
+
+  const line = named[0]!;
+  const at = Date.parse(line.postedAt);
+  const disputed = competitors.some((other) =>
+    insideWindow(at, other.windowStart, other.windowEnd) && payerNameMatches(other.customerName, line.payerName));
+  if (disputed) return { kind: "needs_review", reason: "competing_order", lineCount: free.length };
+  return { kind: "matched", line };
 }
 
 /** Janela padrão do casamento: 1 dia antes da criação do pedido até o maior entre +7 dias do pedido e +1 dia da chegada do comprovante. */
