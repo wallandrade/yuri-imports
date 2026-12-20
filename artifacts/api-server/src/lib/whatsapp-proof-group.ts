@@ -70,7 +70,11 @@ function switchOn(value: string | undefined): boolean {
 }
 
 export function normalizeGroupId(value: string): string {
-  return String(value || "").trim().replace(/@g\.us$/i, "");
+  // A Z-API entrega o ID do grupo ora como "120363...@g.us" (metadados),
+  // ora como "120363...-group" (payload do webhook). Os dois viram só os
+  // dígitos. IDs antigos "numero-timestamp" não terminam em "-group" e
+  // passam intactos.
+  return String(value || "").trim().replace(/@g\.us$/i, "").replace(/-group$/i, "");
 }
 
 function phoneList(raw: string | undefined): string[] {

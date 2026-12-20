@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   diagnoseProofInbound,
   isProofGroupCandidate,
+  normalizeGroupId,
   parseProofOrderNumber,
   proofGroupConfig,
   readProofInbound,
@@ -131,6 +132,29 @@ test("inbound tolerante: grupo vem do chatId com @g.us quando o phone não é o 
 test("inbound tolerante: isGroup como string 'true' e como número 1", () => {
   assert.equal(isProofGroupCandidate(proofBody({ isGroup: "true" }), diagConfig()), true);
   assert.equal(isProofGroupCandidate(proofBody({ isGroup: 1 }), diagConfig()), true);
+});
+
+test("inbound tolerante: grupo com sufixo -group (formato real da Z-API) casa com config @g.us", () => {
+  const body = proofBody({ phone: "120363012345678901-group" });
+  const inbound = readProofInbound(body);
+  assert.ok(inbound);
+  assert.equal(inbound.groupId, "120363012345678901");
+  assert.equal(isProofGroupCandidate(body, diagConfig()), true);
+});
+
+test("inbound tolerante: config na forma -group também casa com payload @g.us", () => {
+  const config = proofGroupConfig({
+    INTERNAL_PROOF_GROUP_ID: "120363012345678901-group",
+    PROOF_ALLOWED_SENDERS: SENDER,
+  } as NodeJS.ProcessEnv);
+  assert.equal(isProofGroupCandidate(proofBody(), config), true);
+});
+
+test("normalizeGroupId: tira @g.us e -group, preserva ID antigo numero-timestamp", () => {
+  assert.equal(normalizeGroupId("120363433004314377@g.us"), "120363433004314377");
+  assert.equal(normalizeGroupId("120363433004314377-group"), "120363433004314377");
+  assert.equal(normalizeGroupId("120363433004314377"), "120363433004314377");
+  assert.equal(normalizeGroupId("553592420559-1589479756"), "553592420559-1589479756");
 });
 
 test("diagnose: payload válido é ok e candidato", () => {
