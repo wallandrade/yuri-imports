@@ -6,9 +6,12 @@ import { isR2Configured, putR2ObjectPrivate } from "./r2";
 import { phoneDigits, phonesMatch } from "./whatsapp-group-moderation";
 import {
   PROOF_GROUP_SOURCE,
+  proofGroupChatId,
   proofGroupConfig,
+  proofStatementMatchedMessage,
   type ProofGroupConfig,
 } from "./whatsapp-proof-group";
+import { sendZapiMessage } from "./zapi-client";
 import {
   detectStatementBank,
   matchStatementLine,
@@ -403,6 +406,21 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<boolean> {
     kind: match.kind,
     lineId: match.line.id,
   });
+  // Etapa 2 no grupo (só com a flag de respostas ligada): esta função só
+  // roda pra check pendente, então o aviso sai uma única vez, na transição
+  // pra "matched" — vale pra chegada do comprovante, pra chegada de extrato
+  // novo e pra varredura horária. Falha no envio não desfaz o casamento.
+  // A mensagem confirma a conferência com o extrato, nunca o pagamento.
+  const config = proofGroupConfig();
+  if (config?.replyEnabled) {
+    const sent = await sendZapiMessage({
+      instance: "main",
+      phone: proofGroupChatId(config),
+      kind: "text",
+      message: proofStatementMatchedMessage(check.orderNumber),
+    }).catch(() => ({ ok: false }));
+    statementLog({ result: "group_reply_statement_matched", orderNumber: check.orderNumber, sent: sent.ok });
+  }
   return true;
 }
 
