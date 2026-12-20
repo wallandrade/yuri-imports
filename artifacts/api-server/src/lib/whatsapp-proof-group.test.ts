@@ -6,6 +6,7 @@ import {
   isProofGroupCandidate,
   normalizeGroupId,
   parseProofOrderNumber,
+  proofAlreadyPaidMessage,
   proofGroupChatId,
   proofGroupConfig,
   proofReceivedMessage,
@@ -185,6 +186,10 @@ test("respostas no grupo: endereço de envio (formato do webhook) e textos das e
   assert.equal(
     proofStatementMatchedMessage(null),
     "Comprovante do pedido #? confirmado no extrato ✅",
+  );
+  assert.equal(
+    proofAlreadyPaidMessage(3367),
+    "Pedido #3367 já estava pago ✅\nComprovante registrado pra conferência.",
   );
 });
 
