@@ -75,3 +75,52 @@ export async function ensureStatementLineClaimsTable(deps: {
     return { status: "failed", error: message };
   }
 }
+
+/**
+ * Retrato dos pedidos da Ka que chegaram no grupo de comprovantes (Ka ×
+ * Yuri). A referência "ka:<id>" é o order_id usado nas tabelas de hash,
+ * pendência e conferência com extrato. Mesma SQL de
+ * scripts/migrations/2026-12-20-comprovantes-ka.sql. Só CREATE TABLE IF NOT
+ * EXISTS: não toca em orders nem em nada da Ka.
+ */
+export const EXTERNAL_PROOF_ORDERS_TABLE_NAME = "whatsapp_proof_external_orders";
+
+export const CREATE_EXTERNAL_PROOF_ORDERS_SQL = `
+  CREATE TABLE IF NOT EXISTS whatsapp_proof_external_orders (
+    order_ref VARCHAR(255) NOT NULL,
+    store VARCHAR(16) NOT NULL,
+    external_order_id VARCHAR(255) NOT NULL,
+    order_number BIGINT NULL,
+    status VARCHAR(50) NULL,
+    total DECIMAL(10,2) NULL,
+    client_name VARCHAR(255) NULL,
+    order_created_at TIMESTAMP NULL DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (order_ref),
+    KEY idx_external_proof_order_number (store, order_number)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+`;
+
+export type ExternalProofOrdersSchemaResult =
+  | { status: "ready"; created: boolean }
+  | { status: "failed"; error: string };
+
+/** Cria a tabela dos pedidos da Ka no grupo. Nunca lança: sem ela, comprovante da Ka fica só no log. */
+export async function ensureExternalProofOrdersTable(deps: {
+  query: SchemaQuery;
+  tableExists: (tableName: string) => Promise<boolean>;
+  log?: (message: string) => void;
+}): Promise<ExternalProofOrdersSchemaResult> {
+  const log = deps.log ?? ((message: string) => console.log(message));
+  try {
+    if (await deps.tableExists(EXTERNAL_PROOF_ORDERS_TABLE_NAME)) return { status: "ready", created: false };
+    await deps.query(CREATE_EXTERNAL_PROOF_ORDERS_SQL);
+    log("[RuntimeSchema] Created table whatsapp_proof_external_orders");
+    return { status: "ready", created: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message.slice(0, 200) : "unknown";
+    log(`[RuntimeSchema] whatsapp_proof_external_orders falhou (comprovante da Ka fica só no log): ${message}`);
+    return { status: "failed", error: message };
+  }
+}

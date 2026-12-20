@@ -1,5 +1,5 @@
 import { pool } from "@workspace/db";
-import { ensureStatementLineClaimsTable } from "./lib/whatsapp-statement-schema";
+import { ensureExternalProofOrdersTable, ensureStatementLineClaimsTable } from "./lib/whatsapp-statement-schema";
 
 function getDatabaseName(): string {
   const databaseUrl = process.env.DATABASE_URL || "";
@@ -1982,6 +1982,11 @@ export async function ensureRuntimeSchema(): Promise<void> {
     await ensureSupplierPriceTables(databaseName);
     // Nunca lança: falha só deixa o casamento com extrato desligado.
     await ensureStatementLineClaimsTable({
+      query: (sqlText, params) => pool.query(sqlText, params),
+      tableExists: (tableName) => tableExists(tableName, databaseName),
+    });
+    // Nunca lança: sem a tabela, comprovante de pedido da Ka fica só no log.
+    await ensureExternalProofOrdersTable({
       query: (sqlText, params) => pool.query(sqlText, params),
       tableExists: (tableName) => tableExists(tableName, databaseName),
     });

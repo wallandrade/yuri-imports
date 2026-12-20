@@ -8,6 +8,8 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 type HeldPixItem = {
   orderId: string;
+  /** "ka" = comprovante de pedido da Ka no grupo interno: aqui só se fecha o aviso. */
+  store?: "yuri" | "ka";
   orderNumber?: string | number | null;
   clientName?: string | null;
   sellerName?: string | null;
@@ -84,6 +86,32 @@ export function AdminHeldPixCard({
     }
   };
 
+  const dismissKa = async (item: HeldPixItem) => {
+    setBusy(item.orderId);
+    try {
+      const res = await fetch(`${BASE}/api/admin/orders/payment-holds/ka/dismiss`, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ orderRef: item.orderId }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = await res.json().catch(() => ({})) as { message?: string };
+      if (!res.ok) {
+        toast.error(data.message || "Não foi possível fechar o aviso.");
+        return;
+      }
+      toast.success("Aviso da Ka fechado. Nada foi marcado como pago.");
+      await load();
+    } catch {
+      toast.error("Não foi possível fechar o aviso.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (!loading && items.length === 0) return null;
 
   return (
@@ -95,7 +123,28 @@ export function AdminHeldPixCard({
         </p>
       ) : (
         <div className="mt-2 space-y-2">
-          {items.map((item) => (
+          {items.map((item) => item.store === "ka" ? (
+            <article key={item.orderId} className="rounded-lg border border-amber-200 bg-white p-3 space-y-1">
+              <p className="text-sm font-semibold">
+                Pedido Ka #{label(item.orderNumber, "?")} · {item.clientName || "Cliente"}
+              </p>
+              <p className="text-sm text-amber-900 whitespace-pre-line">{item.message || "Comprovante no grupo interno."}</p>
+              <p className="text-xs text-muted-foreground">
+                Pedido da Ka: o pagamento se confirma no painel da Ka. Aqui você só fecha o aviso.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                disabled={busy === item.orderId}
+                onClick={() => { void dismissKa(item); }}
+              >
+                {busy === item.orderId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                Fechar aviso
+              </Button>
+            </article>
+          ) : (
             <article key={item.orderId} className="rounded-lg border border-amber-200 bg-white p-3 space-y-1">
               <p className="text-sm font-semibold">
                 Pedido #{label(item.orderNumber, item.orderId)} · {item.clientName || "Cliente"}

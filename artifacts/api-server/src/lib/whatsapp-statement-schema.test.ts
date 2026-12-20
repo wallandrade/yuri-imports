@@ -73,3 +73,31 @@ test("reserva de linha: erro no banco não derruba a subida, só registra no log
   });
   assert.equal(broken.status, "failed");
 });
+
+test("tabela dos pedidos da Ka: cria só se faltar e nunca lança", async () => {
+  const { ensureExternalProofOrdersTable, CREATE_EXTERNAL_PROOF_ORDERS_SQL } = await import("./whatsapp-statement-schema");
+  const ran: string[] = [];
+  const created = await ensureExternalProofOrdersTable({
+    query: async (sqlText) => { ran.push(sqlText); return [{ affectedRows: 0 }]; },
+    tableExists: async () => false,
+    log: () => undefined,
+  });
+  assert.deepEqual(created, { status: "ready", created: true });
+  assert.deepEqual(ran, [CREATE_EXTERNAL_PROOF_ORDERS_SQL]);
+  assert.match(CREATE_EXTERNAL_PROOF_ORDERS_SQL, /CREATE TABLE IF NOT EXISTS whatsapp_proof_external_orders/);
+  assert.doesNotMatch(CREATE_EXTERNAL_PROOF_ORDERS_SQL, /\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b|\bDROP\b|\bALTER\b/i);
+
+  const existing = await ensureExternalProofOrdersTable({
+    query: async () => { throw new Error("não devia rodar"); },
+    tableExists: async () => true,
+    log: () => undefined,
+  });
+  assert.deepEqual(existing, { status: "ready", created: false });
+
+  const failed = await ensureExternalProofOrdersTable({
+    query: async () => { throw new Error("sem permissão"); },
+    tableExists: async () => false,
+    log: () => undefined,
+  });
+  assert.deepEqual(failed, { status: "failed", error: "sem permissão" });
+});

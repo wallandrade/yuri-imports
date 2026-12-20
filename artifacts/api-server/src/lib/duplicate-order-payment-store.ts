@@ -486,6 +486,8 @@ export async function recheckDuplicateLocked(
 
 export type PaymentHoldItem = {
   orderId: string;
+  /** "ka" = comprovante de pedido da Ka no grupo (orderId "ka:<id>"); só dá pra dispensar o aviso aqui. */
+  store: "yuri" | "ka";
   orderNumber: string | null;
   clientName: string | null;
   sellerCode: string | null;
@@ -555,10 +557,11 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
       [],
     );
     const names = await sellerNameMap(rows.map((row) => text(row.seller_code)));
-    return rows.map((row) => {
+    const items: PaymentHoldItem[] = rows.map((row) => {
       const sellerCode = normalizeSellerCode(row.seller_code);
       return {
         orderId: text(row.order_id),
+        store: "yuri" as const,
         orderNumber: row.order_number == null ? null : text(row.order_number),
         clientName: text(row.client_name) || null,
         sellerCode: sellerCode || null,
@@ -572,8 +575,73 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
         createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
       };
     });
+    const kaItems = await listOpenKaProofHolds();
+    return [...items, ...kaItems]
+      .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+      .slice(0, 50);
   } catch (err) {
     if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
+}
+
+/**
+ * Pendências de comprovante de pedido da Ka (grupo interno). O pedido mora
+ * no banco da Ka: aqui só aparece o aviso, com o retrato salvo. Sem a
+ * tabela de retrato, nenhuma.
+ */
+async function listOpenKaProofHolds(): Promise<PaymentHoldItem[]> {
+  try {
+    const rows = await queryRows(
+      `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
+              h.other_seller_name, h.message, h.created_at,
+              x.order_number, x.client_name
+       FROM order_payment_holds h
+       JOIN whatsapp_proof_external_orders x ON x.order_ref = h.order_id
+       WHERE h.status = 'held' AND h.order_id LIKE 'ka:%'
+       ORDER BY h.created_at DESC
+       LIMIT 50`,
+      [],
+    );
+    return rows.map((row) => ({
+      orderId: text(row.order_id),
+      store: "ka" as const,
+      orderNumber: row.order_number == null ? null : text(row.order_number),
+      clientName: text(row.client_name) || null,
+      sellerCode: null,
+      sellerName: null,
+      amount: row.amount == null ? null : text(row.amount),
+      transactionId: text(row.transaction_id) || null,
+      otherOrderId: text(row.other_order_id) || null,
+      otherOrderNumber: text(row.other_order_number) || null,
+      otherSellerName: text(row.other_seller_name) || null,
+      message: text(row.message) || null,
+      createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
+    }));
+  } catch (err) {
+    if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
+}
+
+/**
+ * Fecha o aviso de comprovante de um pedido da Ka. Só mexe em pendência
+ * "ka:<id>": não marca nada como pago (o pagamento da Ka é no painel da Ka).
+ * Devolve quantas pendências fechou.
+ */
+export async function dismissKaProofHold(orderRef: string, dismissedBy: string): Promise<number> {
+  const ref = String(orderRef || "").trim();
+  if (!/^ka:[^\s]{1,250}$/.test(ref)) return 0;
+  try {
+    const [result] = await pool.query(
+      `UPDATE order_payment_holds
+       SET status = 'released', released_at = CURRENT_TIMESTAMP, released_by = ?
+       WHERE order_id = ? AND status = 'held' AND order_id LIKE 'ka:%'`,
+      [String(dismissedBy || "admin").slice(0, 255), ref],
+    );
+    return Number((result as { affectedRows?: number })?.affectedRows || 0);
+  } catch (err) {
+    if (isMissingSchemaError(err)) return 0;
     throw err;
   }
 }
