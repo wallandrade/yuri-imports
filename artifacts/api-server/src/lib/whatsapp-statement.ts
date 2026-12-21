@@ -1,5 +1,6 @@
 import { phonesMatch } from "./whatsapp-group-moderation";
 import {
+  maskPhoneForLog,
   normalizeGroupId,
   proofGroupConfig,
   type ProofGroupConfig,
@@ -26,8 +27,13 @@ export type StatementFileKind = "csv" | "pdf";
 export type StatementInbound = {
   groupId: string;
   chatId: string;
+  /** Remetente cru do payload (participantPhone/participant): telefone ou LID ("...@lid"). */
   senderPhone: string;
   senderName: string;
+  /** Mensagem mandada pelo próprio número conectado na Z-API (o número da loja/Wallace). */
+  fromMe: boolean;
+  /** Número da instância conectada na Z-API, como veio no payload. */
+  connectedPhone: string;
   messageId: string;
   fileUrl: string;
   fileName: string;
@@ -97,6 +103,8 @@ export function readStatementInbound(body: unknown): StatementInbound | null {
     chatId: String(row.phone || "").trim(),
     senderPhone: participant.trim(),
     senderName: String(row.senderName || row.notifyName || "").trim(),
+    fromMe: readFromMeFlag(row.fromMe),
+    connectedPhone: typeof row.connectedPhone === "string" ? row.connectedPhone.trim() : "",
     messageId: String(row.messageId || "").trim(),
     fileUrl: url,
     fileName,
@@ -105,18 +113,161 @@ export function readStatementInbound(body: unknown): StatementInbound | null {
   };
 }
 
+function readFromMeFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === "true";
+}
+
+/**
+ * Remetente efetivo do extrato, ou null se não for o Wallace.
+ *
+ * 1. participantPhone/participant casa com PROOF_STATEMENT_SENDERS → vale.
+ * 2. Mensagem fromMe: a Z-API às vezes entrega participantPhone como o LID
+ *    da própria conta ("...@lid"), que não casa com telefone. Mensagem fromMe
+ *    só nasce do número conectado na instância, então nesse caso vale o
+ *    connectedPhone — desde que ELE esteja em PROOF_STATEMENT_SENDERS.
+ * A allowlist continua mandando: fromMe de um número conectado fora da
+ * lista não vira extrato, e mensagem de terceiro nunca é fromMe.
+ */
+export function resolveStatementSender(config: ProofGroupConfig, inbound: StatementInbound): string | null {
+  if (config.statementSenders.some((phone) => phonesMatch(phone, inbound.senderPhone))) {
+    return inbound.senderPhone;
+  }
+  if (inbound.fromMe && inbound.connectedPhone
+    && config.statementSenders.some((phone) => phonesMatch(phone, inbound.connectedPhone))) {
+    return inbound.connectedPhone;
+  }
+  return null;
+}
+
 /**
  * Candidato a extrato = ramo ligado + ingestão de extrato ligada
  * (PROOF_STATEMENT_SENDERS preenchido) + grupo certo + remetente é o
- * Wallace + documento PDF/CSV. Extrato de qualquer outro remetente
- * (inclusive das vendedoras) é ignorado: extrato só vale o dele.
+ * Wallace (ver resolveStatementSender) + documento PDF/CSV. Extrato de
+ * qualquer outro remetente (inclusive das vendedoras) é ignorado: extrato
+ * só vale o dele.
  */
 export function isStatementCandidate(body: unknown, config: ProofGroupConfig | null = proofGroupConfig()): boolean {
-  if (!config || config.statementSenders.length === 0) return false;
-  const inbound = readStatementInbound(body);
-  if (!inbound) return false;
-  if (inbound.groupId !== config.groupId) return false;
-  return config.statementSenders.some((phone) => phonesMatch(phone, inbound.senderPhone));
+  return diagnoseStatementInbound(body, config).candidate;
+}
+
+export type StatementDiagnoseReason =
+  | "ok"
+  | "config_missing"
+  | "statement_senders_not_configured"
+  | "not_group"
+  | "no_document"
+  | "unsupported_file"
+  | "group_mismatch"
+  | "sender_not_allowed";
+
+export type StatementInboundDiagnosis = {
+  candidate: boolean;
+  reason: StatementDiagnoseReason;
+  /** Tem bloco "document" com URL (pra decidir se vale logar). */
+  hasDocument: boolean;
+  groupIdNormalizado: string;
+  /** participantPhone/participant cru (mascarado na linha de log). */
+  senderRaw: string;
+  senderIsLid: boolean;
+  fromMe: boolean;
+  connectedPhone: string;
+  fileName: string;
+  mimeType: string;
+};
+
+/**
+ * Mesmas regras do candidato a extrato, dizendo o motivo da recusa — pro
+ * log "[WhatsApp extratos][diag]" (o ramo de extrato não pode falhar em
+ * silêncio). Não lança exceção com payload malformado.
+ */
+export function diagnoseStatementInbound(
+  body: unknown,
+  config: ProofGroupConfig | null = proofGroupConfig(),
+): StatementInboundDiagnosis {
+  const diagnosis: StatementInboundDiagnosis = {
+    candidate: false,
+    reason: config ? "not_group" : "config_missing",
+    hasDocument: false,
+    groupIdNormalizado: "",
+    senderRaw: "",
+    senderIsLid: false,
+    fromMe: false,
+    connectedPhone: "",
+    fileName: "",
+    mimeType: "",
+  };
+  try {
+    if (!body || typeof body !== "object") return diagnosis;
+    const row = body as Record<string, unknown>;
+    const participant = typeof row.participantPhone === "string"
+      ? row.participantPhone
+      : typeof row.participant === "string"
+        ? row.participant
+        : "";
+    diagnosis.senderRaw = participant.trim();
+    diagnosis.senderIsLid = /@lid$/i.test(diagnosis.senderRaw);
+    diagnosis.fromMe = readFromMeFlag(row.fromMe);
+    diagnosis.connectedPhone = typeof row.connectedPhone === "string" ? row.connectedPhone.trim() : "";
+    diagnosis.groupIdNormalizado = normalizeGroupId(String(row.phone || ""));
+    const document = row.document && typeof row.document === "object"
+      ? row.document as { documentUrl?: unknown; fileName?: unknown; mimeType?: unknown }
+      : null;
+    diagnosis.hasDocument = !!document && typeof document.documentUrl === "string" && document.documentUrl.trim() !== "";
+    diagnosis.fileName = document && typeof document.fileName === "string" ? document.fileName.trim() : "";
+    diagnosis.mimeType = document && typeof document.mimeType === "string" ? document.mimeType.trim() : "";
+    if (!config) return diagnosis;
+    if (config.statementSenders.length === 0) {
+      diagnosis.reason = "statement_senders_not_configured";
+      return diagnosis;
+    }
+    const group = row.isGroup === true || row.isGroup === "true";
+    const type = String(row.type || "");
+    if (!group || row.isNewsletter === true || row.broadcast === true || (type && !/received/i.test(type))) {
+      diagnosis.reason = "not_group";
+      return diagnosis;
+    }
+    if (!diagnosis.hasDocument) {
+      diagnosis.reason = "no_document";
+      return diagnosis;
+    }
+    const inbound = readStatementInbound(body);
+    if (!inbound) {
+      diagnosis.reason = "unsupported_file";
+      return diagnosis;
+    }
+    if (inbound.groupId !== config.groupId) {
+      diagnosis.reason = "group_mismatch";
+      return diagnosis;
+    }
+    if (!resolveStatementSender(config, inbound)) {
+      diagnosis.reason = "sender_not_allowed";
+      return diagnosis;
+    }
+    diagnosis.reason = "ok";
+    diagnosis.candidate = true;
+    return diagnosis;
+  } catch {
+    return { ...diagnosis, candidate: false };
+  }
+}
+
+/**
+ * Linha do log "[WhatsApp extratos][diag]", ou null quando não deve logar.
+ * Só loga documento que chegou no grupo de comprovantes configurado e NÃO
+ * virou candidato a extrato (o caso aceito já loga o resultado da ingestão).
+ * Telefones saem mascarados (4 últimos dígitos), como no diag de comprovantes.
+ */
+export function statementDiagnosisLogLine(
+  diagnosis: StatementInboundDiagnosis,
+  config: ProofGroupConfig | null = proofGroupConfig(),
+): string | null {
+  if (!config || diagnosis.candidate || !diagnosis.hasDocument) return null;
+  if (!diagnosis.groupIdNormalizado || diagnosis.groupIdNormalizado !== config.groupId) return null;
+  return JSON.stringify({
+    ...diagnosis,
+    senderRaw: maskPhoneForLog(diagnosis.senderRaw),
+    connectedPhone: maskPhoneForLog(diagnosis.connectedPhone),
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import { startWhatsappHistoryImport, supportExampleTotal, whatsappHistoryImportS
 import { handleGroupModeration, isGroupModerationCandidate } from "../lib/whatsapp-group-moderation";
 import { diagnoseProofInbound, isProofGroupCandidate, proofDiagnosisLogLine } from "../lib/whatsapp-proof-group";
 import { handleProofGroupInbound } from "../lib/whatsapp-proof-group-handler";
-import { isStatementCandidate } from "../lib/whatsapp-statement";
+import { diagnoseStatementInbound, statementDiagnosisLogLine } from "../lib/whatsapp-statement";
 import { handleStatementInbound } from "../lib/whatsapp-statement-store";
 import { handleSupportInbound, supportInboundLog, supportToken, supportTokensMatch } from "../lib/whatsapp-support";
 import { listWhatsappOutboundQueue } from "../lib/whatsapp-outbound-queue";
@@ -32,7 +32,12 @@ router.post("/whatsapp/support/inbound", async (req, res) => {
       res.status(200).json(proof);
       return;
     }
-    if (isStatementCandidate(req.body)) {
+    const statementDiag = diagnoseStatementInbound(req.body);
+    const statementDiagLine = statementDiagnosisLogLine(statementDiag);
+    if (statementDiagLine) {
+      console.log("[WhatsApp extratos][diag]", statementDiagLine);
+    }
+    if (statementDiag.candidate) {
       const statement = await handleStatementInbound(req.body);
       console.log("[WhatsApp extratos] resultado", statement);
       res.status(200).json(statement);
@@ -77,7 +82,12 @@ router.post("/whatsapp/groups/inbound", async (req, res) => {
       res.status(200).json(proof);
       return;
     }
-    if (isStatementCandidate(req.body)) {
+    const statementDiag = diagnoseStatementInbound(req.body);
+    const statementDiagLine = statementDiagnosisLogLine(statementDiag);
+    if (statementDiagLine) {
+      console.log("[WhatsApp extratos][diag]", statementDiagLine);
+    }
+    if (statementDiag.candidate) {
       const statement = await handleStatementInbound(req.body);
       console.log("[WhatsApp extratos] resultado", statement);
       res.status(200).json(statement);

@@ -5,7 +5,7 @@ import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { loadExternalProofOrder } from "./ka-proof-orders";
 import { recordOrderActivity } from "./order-activity";
 import { isR2Configured, putR2ObjectPrivate } from "./r2";
-import { phoneDigits, phonesMatch } from "./whatsapp-group-moderation";
+import { phoneDigits } from "./whatsapp-group-moderation";
 import {
   PROOF_GROUP_SOURCE,
   proofGroupChatId,
@@ -22,6 +22,7 @@ import {
   detectStatementBank,
   parseStatementCsv,
   readStatementInbound,
+  resolveStatementSender,
   statementMatchWindow,
   type StatementCompetitor,
   type StatementCreditLine,
@@ -173,8 +174,11 @@ export async function handleStatementInbound(
     return { handled: false, skipped: true, reason: "not_statement_group" };
   }
   // readStatementInbound não confere remetente; a trava é aqui: extrato
-  // só vale do número do Wallace (PROOF_STATEMENT_SENDERS).
-  if (!config.statementSenders.some((phone) => phonesMatch(phone, inbound.senderPhone))) {
+  // só vale do número do Wallace (PROOF_STATEMENT_SENDERS). Com LID numa
+  // mensagem fromMe, o remetente efetivo é o número conectado (se estiver
+  // na lista) — ver resolveStatementSender.
+  const sender = resolveStatementSender(config, inbound);
+  if (!sender) {
     statementLog({ result: "statement_sender_not_allowed", sender: phoneDigits(inbound.senderPhone) });
     return { handled: false, skipped: true, reason: "statement_sender_not_allowed" };
   }
@@ -185,7 +189,7 @@ export async function handleStatementInbound(
   } catch (err) {
     statementLog({
       result: "statement_download_failed",
-      sender: phoneDigits(inbound.senderPhone),
+      sender: phoneDigits(sender),
       messageId: inbound.messageId,
       error: err instanceof Error ? err.message : "unknown",
     });
@@ -232,7 +236,7 @@ export async function handleStatementInbound(
       [
         statementId,
         PROOF_GROUP_SOURCE,
-        phoneDigits(inbound.senderPhone),
+        phoneDigits(sender),
         inbound.senderName || null,
         inbound.fileName || null,
         inbound.mimeType || null,
@@ -265,7 +269,7 @@ export async function handleStatementInbound(
       linesFound: parsed?.lines.length ?? 0,
       linesInserted,
       linesSkipped: parsed?.skipped ?? 0,
-      sender: phoneDigits(inbound.senderPhone),
+      sender: phoneDigits(sender),
       messageId: inbound.messageId,
     });
 

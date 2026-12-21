@@ -4,6 +4,7 @@ import test from "node:test";
 import { proofGroupConfig } from "./whatsapp-proof-group";
 import {
   detectStatementBank,
+  diagnoseStatementInbound,
   isStatementCandidate,
   decideStatementMatch,
   parseBrAmount,
@@ -11,6 +12,8 @@ import {
   parseStatementCsv,
   payerNameMatches,
   readStatementInbound,
+  resolveStatementSender,
+  statementDiagnosisLogLine,
   statementFileKind,
   statementLineDedupeKey,
   statementMatchWindow,
@@ -99,6 +102,123 @@ test("candidato: sem PROOF_STATEMENT_SENDERS, grupo errado ou imagem não entram
     document: undefined,
     image: { imageUrl: "https://zapi.example/x.jpg", caption: "", mimeType: "image/jpeg" },
   }), configWith()), false);
+});
+
+// --- Remetente como LID em mensagem fromMe (20/12/2026 21:32) -------------
+// A Z-API às vezes entrega participantPhone como o LID da própria conta
+// numa mensagem fromMe. Aí o remetente efetivo é o connectedPhone, que
+// precisa estar em PROOF_STATEMENT_SENDERS.
+const WALLACE_LID = "16991578505395@lid";
+const WALLACE_SHORT = "553599776655"; // mesmo número sem o 9, como a Z-API às vezes manda
+
+function csvFromMe(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return statementBody({
+    fromMe: true,
+    connectedPhone: WALLACE_SHORT,
+    participantPhone: WALLACE_LID,
+    document: {
+      documentUrl: "https://zapi.example/media/Extrato.csv",
+      fileName: "Extrato-14-12-2026-a-20-12-2026-CSV.csv",
+      mimeType: "text/csv",
+    },
+    ...overrides,
+  });
+}
+
+test("remetente LID: CSV fromMe com participantPhone LID e connectedPhone do Wallace é extrato", () => {
+  const config = configWith({ PROOF_STATEMENT_SENDERS: `${WALLACE},${WALLACE_SHORT}` });
+  assert.ok(config);
+  assert.equal(isStatementCandidate(csvFromMe(), config), true);
+  const inbound = readStatementInbound(csvFromMe());
+  assert.ok(inbound);
+  assert.equal(inbound.fromMe, true);
+  assert.equal(resolveStatementSender(config, inbound), WALLACE_SHORT);
+  // Também com fromMe como string, do jeito que alguns payloads chegam.
+  assert.equal(isStatementCandidate(csvFromMe({ fromMe: "true" }), config), true);
+  // E com só o número de 13 dígitos na lista (phonesMatch casa por sufixo).
+  assert.equal(isStatementCandidate(csvFromMe({ connectedPhone: WALLACE }), configWith()), true);
+});
+
+test("remetente telefone: CSV fromMe com participantPhone do Wallace segue extrato (caso das 15:38)", () => {
+  const config = configWith({ PROOF_STATEMENT_SENDERS: `${WALLACE},${WALLACE_SHORT}` });
+  assert.ok(config);
+  const body = csvFromMe({ participantPhone: WALLACE_SHORT });
+  assert.equal(isStatementCandidate(body, config), true);
+  const inbound = readStatementInbound(body);
+  assert.ok(inbound);
+  assert.equal(resolveStatementSender(config, inbound), WALLACE_SHORT);
+  // Sem connectedPhone no payload também (formato antigo dos testes).
+  assert.equal(isStatementCandidate(statementBody(), configWith()), true);
+});
+
+test("remetente: documento da vendedora no grupo não é extrato, mesmo com connectedPhone do Wallace no payload", () => {
+  const config = configWith();
+  // connectedPhone vem em toda mensagem (é a instância), então sem fromMe ele não pode valer.
+  const seller = csvFromMe({ fromMe: false, participantPhone: SELLER, connectedPhone: WALLACE });
+  assert.equal(isStatementCandidate(seller, config), false);
+  assert.equal(diagnoseStatementInbound(seller, config).reason, "sender_not_allowed");
+  // LID de terceiro sem fromMe também não entra.
+  assert.equal(isStatementCandidate(csvFromMe({ fromMe: false, connectedPhone: WALLACE }), config), false);
+});
+
+test("remetente: fromMe com número conectado fora de PROOF_STATEMENT_SENDERS não é extrato (allowlist manda)", () => {
+  const config = configWith();
+  assert.equal(isStatementCandidate(csvFromMe({ connectedPhone: SELLER }), config), false);
+  assert.equal(isStatementCandidate(csvFromMe({ connectedPhone: "" }), config), false);
+});
+
+test("resposta automática do sistema no grupo (fromMe, só texto) não vira extrato", () => {
+  const config = configWith();
+  const reply = csvFromMe({ document: undefined, text: { message: "Pedido #3376 confirmado ✅" } });
+  assert.equal(isStatementCandidate(reply, config), false);
+  const diag = diagnoseStatementInbound(reply, config);
+  assert.equal(diag.reason, "no_document");
+  // Sem documento não loga (o grupo tem muita mensagem de texto).
+  assert.equal(statementDiagnosisLogLine(diag, config), null);
+});
+
+test("diag de extrato: documento no grupo que não vira extrato loga motivo, com telefones mascarados", () => {
+  const config = configWith();
+  // LID sem connectedPhone: exatamente a falha silenciosa de antes.
+  const diag = diagnoseStatementInbound(csvFromMe({ connectedPhone: "" }), config);
+  assert.equal(diag.candidate, false);
+  assert.equal(diag.reason, "sender_not_allowed");
+  assert.equal(diag.senderIsLid, true);
+  assert.equal(diag.fromMe, true);
+  const line = statementDiagnosisLogLine(diag, config);
+  assert.ok(line);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.reason, "sender_not_allowed");
+  assert.equal(parsed.senderRaw, "***5395");
+  assert.equal(parsed.fromMe, true);
+  assert.ok(!line.includes("16991578505395"));
+
+  // Documento de outro tipo (ex.: .docx) no grupo: loga unsupported_file.
+  const docx = diagnoseStatementInbound(csvFromMe({
+    document: { documentUrl: "https://zapi.example/media/x.docx", fileName: "x.docx", mimeType: "application/msword" },
+  }), config);
+  assert.equal(docx.reason, "unsupported_file");
+  assert.ok(statementDiagnosisLogLine(docx, config));
+
+  // Extrato aceito não gera linha de diag (já loga o resultado da ingestão).
+  const ok = diagnoseStatementInbound(csvFromMe({ connectedPhone: WALLACE }), config);
+  assert.equal(ok.candidate, true);
+  assert.equal(ok.reason, "ok");
+  assert.equal(statementDiagnosisLogLine(ok, config), null);
+
+  // Documento de outro grupo não vai pro log.
+  const other = diagnoseStatementInbound(csvFromMe({ phone: "120363999999999999@g.us", connectedPhone: "" }), config);
+  assert.equal(other.reason, "group_mismatch");
+  assert.equal(statementDiagnosisLogLine(other, config), null);
+
+  // Sem PROOF_STATEMENT_SENDERS: motivo explícito.
+  const noSenders = proofGroupConfig({
+    INTERNAL_PROOF_GROUP_ID: GROUP_ID,
+    PROOF_ALLOWED_SENDERS: WALLACE,
+  } as NodeJS.ProcessEnv);
+  assert.equal(diagnoseStatementInbound(csvFromMe(), noSenders).reason, "statement_senders_not_configured");
+  // Payload malformado não lança.
+  assert.equal(diagnoseStatementInbound(null, config).candidate, false);
 });
 
 test("valor BR: milhar com ponto, decimal com vírgula, R$, sinal e parênteses", () => {
