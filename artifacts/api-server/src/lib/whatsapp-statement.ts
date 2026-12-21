@@ -50,6 +50,8 @@ export type StatementCreditLine = {
   payerName: string | null;
   description: string | null;
   transactionId: string | null;
+  /** Saldo depois do lançamento, quando o CSV traz (desempata Pix iguais no mesmo dia). */
+  balanceCents?: number | null;
   dedupeKey: string;
 };
 
@@ -395,19 +397,34 @@ export function parseBrDateTime(dateRaw: string | null | undefined, timeRaw?: st
   return { postedAt, postedDate };
 }
 
-function extractPayerFromDescription(description: string | null): string | null {
+/**
+ * Limpa o nome do pagador: corta no próximo " - " (Nubank: "NOME - CPF -
+ * BANCO ..."), tira CPF mascarado e pontuação no fim. Sem letras, null.
+ */
+function cleanPayerName(raw: string): string | null {
+  let name = String(raw || "").split(/\s+[-–]\s+/)[0] || "";
+  name = name.replace(/[•*]{2,}.*$/, "");
+  name = name.replace(/\s{2,}/g, " ").trim().replace(/[.;,:-]+$/, "").trim();
+  if (!/\p{L}{2,}/u.test(name)) return null;
+  return name.slice(0, 255);
+}
+
+const PAYER_PATTERNS: RegExp[] = [
+  // Banco Inter: "Cp :18236120-NOME DO PAGADOR" (ISPB do banco de origem + nome).
+  /\bcp\s*:\s*\d*\s*[-–]\s*(.+)/i,
+  /transfer[êe]ncia recebida pelo pix\s*[-–:]\s*(.+)/i,
+  /pix recebido\s+(?:de\s+)?[-–:]?\s*(.+)/i,
+  /recebimento pix\s*[-–:]?\s*(.+)/i,
+  /pix\s+de\s+([a-zà-ÿ][a-zà-ÿ .']{2,})/i,
+];
+
+export function extractPayerFromDescription(description: string | null | undefined): string | null {
   if (!description) return null;
-  const patterns = [
-    /transfer[êe]ncia recebida pelo pix\s*[-–:]\s*(.+)/i,
-    /pix recebido\s+(?:de\s+)?[-–:]?\s*(.+)/i,
-    /recebimento pix\s*[-–:]?\s*(.+)/i,
-    /pix\s+de\s+([a-zà-ÿ][a-zà-ÿ .']{2,})/i,
-  ];
-  for (const pattern of patterns) {
+  for (const pattern of PAYER_PATTERNS) {
     const match = description.match(pattern);
     if (match) {
-      const name = match[1]!.replace(/\s{2,}/g, " ").trim().replace(/[.;]+$/, "");
-      if (name.length >= 2) return name.slice(0, 255);
+      const name = cleanPayerName(match[1]!);
+      if (name) return name;
     }
   }
   return null;
@@ -428,22 +445,46 @@ type ColumnMap = {
   amount: number;
   type: number;
   description: number;
+  /** Coluna "Histórico" quando a descrição é outra coluna (Inter: Histórico = "Pix recebido", Descrição = "Cp :...-NOME"). */
+  history: number;
   payer: number;
   transaction: number;
+  balance: number;
 };
 
 function mapColumns(headerCells: string[]): ColumnMap | null {
   const labels = headerCells.map(normalizeLabel);
-  const find = (test: (label: string) => boolean): number => labels.findIndex(test);
-  const map: ColumnMap = {
-    date: find((l) => /^(data|date|dt|dia)\b/.test(l) || l.includes("data")),
-    time: find((l) => l.includes("hora") || l === "time"),
-    amount: find((l) => l.includes("valor") || l.includes("amount") || l.includes("credito")),
-    type: find((l) => /^(tipo|type|natureza|dc|d\/c|operacao|tipo de lancamento)/.test(l)),
-    description: find((l) => l.includes("descri") || l.includes("historico") || l.includes("memo") || l.includes("detalhe") || l.includes("lancamento")),
-    payer: find((l) => l.includes("pagador") || l.includes("remetente") || l.includes("favorecido") || l === "nome"),
-    transaction: find((l) => l.includes("transa") || l.includes("autentica") || l.includes("identificador") || /^(id|e2e|endtoend)/.test(l)),
+  const taken = new Set<number>();
+  const find = (...tests: Array<(label: string) => boolean>): number => {
+    for (const test of tests) {
+      const index = labels.findIndex((label, i) => !taken.has(i) && test(label));
+      if (index >= 0) {
+        taken.add(index);
+        return index;
+      }
+    }
+    return -1;
   };
+  // A data vem primeiro e fica reservada: "Data Lançamento" (Inter) não pode
+  // virar a coluna de descrição só por ter "lançamento" no nome.
+  const date = find((l) => /^(data|date|dt|dia)\b/.test(l), (l) => l.includes("data"));
+  const time = find((l) => l.includes("hora") || l === "time");
+  const amount = find((l) => l.includes("valor") || l.includes("amount") || l.includes("credito"));
+  const balance = find((l) => /^saldo\b/.test(l) || l === "balance");
+  const type = find((l) => /^(tipo|type|natureza|dc|d\/c|operacao|tipo de lancamento)/.test(l));
+  const payer = find(
+    (l) => l.includes("pagador") || l.includes("remetente") || l.includes("favorecido") || l.includes("contraparte"),
+    (l) => l === "nome",
+  );
+  const transaction = find((l) => l.includes("transa") || l.includes("autentica") || l.includes("identificador") || /^(id|e2e|endtoend)/.test(l));
+  const description = find(
+    (l) => l.includes("descri"),
+    (l) => l.includes("historico"),
+    (l) => l.includes("memo") || l.includes("detalhe"),
+    (l) => l.includes("lancamento"),
+  );
+  const history = find((l) => l.includes("historico"));
+  const map: ColumnMap = { date, time, amount, type, description, history, payer, transaction, balance };
   if (map.date < 0 || map.amount < 0) return null;
   return map;
 }
@@ -475,7 +516,7 @@ export function detectStatementBank(fileName: string | null | undefined): string
 
 /**
  * Chave de dedupe da linha: ID da transação quando houver; senão
- * valor + data + pagador normalizado. Mesma chave = mesma linha,
+ * valor + data + pagador normalizado (+ saldo, quando o CSV traz). Mesma chave = mesma linha,
  * mesmo que o Wallace mande o mesmo extrato (ou período) duas vezes.
  */
 export function statementLineDedupeKey(line: {
@@ -484,11 +525,18 @@ export function statementLineDedupeKey(line: {
   postedDate: string;
   payerName?: string | null;
   description?: string | null;
+  balanceCents?: number | null;
 }): string {
   const tx = String(line.transactionId || "").trim().toLowerCase();
   if (tx) return `tx:${tx}`;
   const payer = normalizePayerKey(line.payerName) || normalizePayerKey(line.description).slice(0, 40);
-  return `amt:${line.amountCents}|${line.postedDate}|${payer}`;
+  // Saldo depois do lançamento é fixo pra cada transação: separa dois Pix
+  // iguais (mesmo valor, dia e pagador) e continua estável se o extrato
+  // do mesmo período chegar de novo.
+  const balance = typeof line.balanceCents === "number" && Number.isFinite(line.balanceCents)
+    ? `|bal:${line.balanceCents}`
+    : "";
+  return `amt:${line.amountCents}|${line.postedDate}|${payer}${balance}`;
 }
 
 /**
@@ -550,11 +598,17 @@ export function parseStatementCsv(rawText: string, fileName?: string | null): Pa
       skipped += 1;
       continue;
     }
-    const description = columns.description >= 0 ? String(cells[columns.description] || "").trim() || null : null;
+    const descriptionCell = columns.description >= 0 ? String(cells[columns.description] || "").trim() || null : null;
+    const historyCell = columns.history >= 0 ? String(cells[columns.history] || "").trim() || null : null;
+    // Histórico + descrição juntos ("Pix recebido - Cp :...-NOME") quando vêm em colunas separadas.
+    const description = [historyCell, descriptionCell].filter(Boolean).join(" - ") || null;
     const payerCell = columns.payer >= 0 ? String(cells[columns.payer] || "").trim() || null : null;
-    const payerName = payerCell || extractPayerFromDescription(description);
+    const payerName = (payerCell ? cleanPayerName(payerCell) : null)
+      || extractPayerFromDescription(descriptionCell)
+      || extractPayerFromDescription(description);
     const txCell = columns.transaction >= 0 ? String(cells[columns.transaction] || "").trim() || null : null;
     const transactionId = txCell || extractTransactionId(description);
+    const balance = columns.balance >= 0 ? parseBrAmount(cells[columns.balance]) : null;
     const amountCents = Math.round(amount * 100);
     const line: StatementCreditLine = {
       postedAt: when.postedAt,
@@ -564,6 +618,7 @@ export function parseStatementCsv(rawText: string, fileName?: string | null): Pa
       payerName: payerName ? payerName.slice(0, 255) : null,
       description: description ? description.slice(0, 512) : null,
       transactionId,
+      balanceCents: balance == null ? null : Math.round(balance * 100),
       dedupeKey: "",
     };
     line.dedupeKey = statementLineDedupeKey(line);
@@ -594,6 +649,8 @@ export type StatementLineCandidate = {
   statementId?: string | null;
   bank?: string | null;
   postedAt: string;
+  /** Data do lançamento no extrato (YYYY-MM-DD, dia do banco). Sem ela, sai do postedAt. */
+  postedDate?: string | null;
   amountCents: number;
   transactionId?: string | null;
   payerName?: string | null;
@@ -649,23 +706,91 @@ function insideWindow(at: number, windowStart: string, windowEnd: string): boole
   return Number.isFinite(at) && Number.isFinite(start) && Number.isFinite(end) && at >= start && at <= end;
 }
 
+const STORE_TIME_ZONE = "America/Sao_Paulo";
+const DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: STORE_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/**
+ * Dia (YYYY-MM-DD, horário de Brasília) de um instante ou data.
+ * "2026-12-18" e "2026-12-18T10:00:00" (sem fuso) já são o dia do banco.
+ */
+export function storeDayOf(value: string | null | undefined): string | null {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?$/.test(text)) return text.slice(0, 10);
+  const at = Date.parse(text);
+  if (!Number.isFinite(at)) return null;
+  return DAY_FORMAT.format(new Date(at));
+}
+
+function dayNumber(day: string): number {
+  const [y, m, d] = day.split("-").map(Number);
+  return Math.round(Date.UTC(y!, (m || 1) - 1, d || 1) / 86_400_000);
+}
+
+/** Dia do lançamento da linha do extrato. */
+export function statementLineDay(line: Pick<StatementLineCandidate, "postedAt" | "postedDate">): string | null {
+  return storeDayOf(line.postedDate) ?? storeDayOf(line.postedAt);
+}
+
+/**
+ * Entre várias linhas com o nome do cliente, a do dia mais perto do
+ * comprovante. O Pix sai antes (ou no mesmo dia) do comprovante, então
+ * linha de dia DEPOIS do comprovante perde o empate pra linha de antes.
+ * Empate de verdade (mesmo dia, ou mesma distância dos dois lados), ou
+ * sem data do comprovante: null — vai pra conferência manual.
+ */
+function pickClosestToProof(lines: StatementLineCandidate[], proofAt: string | null | undefined): StatementLineCandidate | null {
+  const proofDay = storeDayOf(proofAt);
+  if (!proofDay) return null;
+  const proof = dayNumber(proofDay);
+  const scored = lines
+    .map((line) => {
+      const day = statementLineDay(line);
+      if (!day) return null;
+      const diff = proof - dayNumber(day);
+      // Antes/no dia: distância em dias. Depois: meio dia de penalidade.
+      const score = diff >= 0 ? diff : -diff + 0.5;
+      return { line, score };
+    })
+    .filter((item): item is { line: StatementLineCandidate; score: number } => item != null)
+    .sort((a, b) => a.score - b.score);
+  if (scored.length !== lines.length || scored.length === 0) return null;
+  if (scored.length > 1 && scored[0]!.score === scored[1]!.score) return null;
+  return scored[0]!.line;
+}
+
 /**
  * Decide o casamento comprovante × extrato. O comprovante não traz dado
  * nenhum (não há OCR), então o casamento vale pelo pedido: valor exato na
- * janela + pagador com o nome do cliente do pedido.
+ * janela + pagador com o nome do cliente do pedido + data.
  *
  * - Linha já usada por outro comprovante nunca entra (cada linha casa com
  *   um pedido só; a trava de verdade é a tabela de claims, no banco).
- * - "matched" só quando sobra UMA linha livre com o nome do cliente e
- *   nenhum outro comprovante em aberto, do mesmo valor e com cliente de
- *   mesmo nome, disputa essa linha.
- * - Qualquer dúvida (várias linhas, pagador ausente ou diferente, outro
- *   pedido disputando) vira "needs_review": conferência manual, sem ✅.
+ * - Várias linhas do mesmo valor são normais: o que decide é o NOME do
+ *   pagador. Só linhas com o nome do cliente contam.
+ * - Uma linha com o nome: casa. Mais de uma com o nome: casa a do dia mais
+ *   perto do comprovante; empate no dia vira conferência manual.
+ * - Outro comprovante em aberto, do mesmo valor e com cliente de mesmo
+ *   nome, que também cobre a linha escolhida: conferência manual.
+ * - Nenhuma linha com o nome: conferência manual (pagador diferente ou
+ *   extrato sem nome) — nunca dá ✅ pra Pix de outro nome.
  * - Nenhuma linha livre de mesmo valor na janela: "none" (segue aguardando).
  * NUNCA confirma pagamento — no máximo diz que o Pix apareceu no extrato.
  */
 export function decideStatementMatch(
-  input: { amountCents: number; windowStart: string; windowEnd: string; customerName: string | null },
+  input: {
+    amountCents: number;
+    windowStart: string;
+    windowEnd: string;
+    customerName: string | null;
+    /** Quando o comprovante chegou no grupo (desempate por data). */
+    proofAt?: string | null;
+  },
   lines: StatementLineCandidate[],
   competitors: StatementCompetitor[] = [],
 ): StatementDecision {
@@ -676,14 +801,14 @@ export function decideStatementMatch(
   if (free.length === 0) return { kind: "none" };
 
   const named = free.filter((line) => payerNameMatches(input.customerName, line.payerName));
-  if (named.length > 1) return { kind: "needs_review", reason: "multiple_lines", lineCount: free.length };
   if (named.length === 0) {
-    if (free.length > 1) return { kind: "needs_review", reason: "multiple_lines", lineCount: free.length };
     const hasPayer = free.some((line) => nameTokens(line.payerName).length > 0);
     return { kind: "needs_review", reason: hasPayer ? "payer_mismatch" : "payer_missing", lineCount: free.length };
   }
 
-  const line = named[0]!;
+  const line = named.length === 1 ? named[0]! : pickClosestToProof(named, input.proofAt);
+  if (!line) return { kind: "needs_review", reason: "multiple_lines", lineCount: named.length };
+
   const at = Date.parse(line.postedAt);
   const disputed = competitors.some((other) =>
     insideWindow(at, other.windowStart, other.windowEnd) && payerNameMatches(other.customerName, line.payerName));

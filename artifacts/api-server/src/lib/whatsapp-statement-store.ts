@@ -23,7 +23,10 @@ import {
   parseStatementCsv,
   readStatementInbound,
   resolveStatementSender,
+  statementLineDay,
   statementMatchWindow,
+  storeDayOf,
+  type ParsedStatementCsv,
   type StatementCompetitor,
   type StatementCreditLine,
   type StatementLineCandidate,
@@ -72,6 +75,14 @@ function statementLog(event: Record<string, unknown>): void {
 
 function asRows(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value as Array<Record<string, unknown>> : [];
+}
+
+/** Coluna DATE do MySQL → "YYYY-MM-DD" (o driver pode devolver Date à meia-noite local ou string). */
+function dateOnly(value: unknown): string | null {
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? storeDayOf(value.toISOString()) : null;
+  const text = String(value ?? "").trim();
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1]! : storeDayOf(text);
 }
 
 function toIso(value: unknown): string | null {
@@ -158,6 +169,58 @@ async function insertStatementLines(statementId: string, lines: StatementCreditL
 }
 
 /**
+ * Mesmo arquivo de extrato chegou de novo: troca as linhas que o leitor
+ * antigo gerou pelas do leitor atual. Só mexe em linhas DESTE extrato que
+ * nenhum comprovante usou (sem claim) e que o leitor atual não gera mais
+ * (ex.: linha sem nome do pagador e com a data no lugar da descrição).
+ * Linha já usada por comprovante nunca é apagada. Leitura sem nenhuma
+ * linha não apaga nada.
+ */
+async function refreshStatementLines(
+  statementId: string,
+  parsed: ParsedStatementCsv,
+): Promise<{ inserted: number; removed: number }> {
+  if (parsed.lines.length === 0) return { inserted: 0, removed: 0 };
+  const keep = new Set(parsed.lines.map((line) => line.dedupeKey.slice(0, 255)));
+  const [rows] = await pool.query(
+    `SELECT l.id AS id, l.dedupe_key AS dedupe_key
+     FROM whatsapp_bank_statement_lines l
+     LEFT JOIN whatsapp_statement_line_claims c ON c.statement_line_id = l.id
+     WHERE l.statement_id = ? AND c.statement_line_id IS NULL`,
+    [statementId],
+  );
+  const stale = asRows(rows)
+    .filter((row) => !keep.has(String(row.dedupe_key || "")))
+    .map((row) => String(row.id || ""))
+    .filter(Boolean);
+  let removed = 0;
+  for (let i = 0; i < stale.length; i += 100) {
+    const chunk = stale.slice(i, i + 100);
+    const [result] = await pool.query(
+      `DELETE FROM whatsapp_bank_statement_lines
+       WHERE statement_id = ? AND id IN (?)
+         AND NOT EXISTS (
+           SELECT 1 FROM whatsapp_statement_line_claims c
+           WHERE c.statement_line_id = whatsapp_bank_statement_lines.id
+         )`,
+      [statementId, chunk],
+    );
+    removed += mysqlAffectedRows(result);
+  }
+  const inserted = await insertStatementLines(statementId, parsed.lines);
+  await pool.query(
+    `UPDATE whatsapp_bank_statements
+     SET parsed = 1,
+         line_count = (SELECT COUNT(*) FROM whatsapp_bank_statement_lines WHERE statement_id = ?),
+         period_start = COALESCE(?, period_start),
+         period_end = COALESCE(?, period_end)
+     WHERE id = ?`,
+    [statementId, parsed.periodStart, parsed.periodEnd, statementId],
+  );
+  return { inserted, removed };
+}
+
+/**
  * Trata um extrato que chegou no grupo interno. Guarda o arquivo e as
  * linhas, e já re-conferiu os comprovantes que aguardavam extrato.
  */
@@ -200,11 +263,22 @@ export async function handleStatementInbound(
   try {
     const existingId = await findStatementBySha(sha256);
     if (existingId) {
-      statementLog({ result: "statement_file_duplicate", sha256, statementId: existingId });
-      // Mesmo arquivo de novo: nada a inserir, mas a varredura é barata e
-      // pode destravar pendentes se algo mudou.
+      // Mesmo arquivo de novo: relê o CSV com o leitor atual. Se o leitor
+      // melhorou (ex.: passou a achar o nome do pagador), as linhas desse
+      // extrato são atualizadas; senão, nada muda. A varredura é barata e
+      // pode destravar pendentes.
+      const reparsed = inbound.kind === "csv"
+        ? parseStatementCsv(decodeStatementText(file), inbound.fileName)
+        : null;
+      const refreshed = reparsed ? await refreshStatementLines(existingId, reparsed) : null;
+      statementLog({
+        result: "statement_file_duplicate",
+        sha256,
+        statementId: existingId,
+        ...(refreshed ? { linesInserted: refreshed.inserted, linesRemoved: refreshed.removed } : {}),
+      });
       await sweepAwaitingStatementChecks(50).catch(() => undefined);
-      return { handled: true, ok: true, reason: "statement_file_duplicate", linesInserted: 0 };
+      return { handled: true, ok: true, reason: "statement_file_duplicate", linesInserted: refreshed?.inserted ?? 0 };
     }
 
     const parsed = inbound.kind === "csv"
@@ -358,12 +432,15 @@ async function loadCandidateLines(amountCents: number): Promise<StatementLineCan
     [amountCents],
   );
   return asRows(rows).map((row) => {
-    const postedAt = toIso(row.posted_at) || String(row.posted_date || "");
+    const postedDate = dateOnly(row.posted_date);
+    // Sem hora no extrato (ex.: Inter), a linha vale do começo do dia do banco (Brasília).
+    const postedAt = toIso(row.posted_at) || (postedDate ? `${postedDate}T00:00:00-03:00` : "");
     return {
       id: String(row.line_id || "") || null,
       statementId: String(row.statement_id || "") || null,
       bank: row.bank == null ? null : String(row.bank),
       postedAt,
+      postedDate,
       amountCents: Number(row.amount_cents || 0),
       transactionId: row.transaction_id == null ? null : String(row.transaction_id),
       payerName: row.payer_name == null ? null : String(row.payer_name),
@@ -446,6 +523,11 @@ async function appendHoldStatementNote(orderId: string, note: string): Promise<v
   }
 }
 
+function formatBrDay(day: string | null): string {
+  const match = String(day || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : "data não informada";
+}
+
 function formatBrl(amountCents: number): string {
   return `R$ ${(amountCents / 100).toFixed(2).replace(".", ",")}`;
 }
@@ -515,9 +597,9 @@ async function markNeedsReview(check: ProofCheckRow, detail: string): Promise<bo
 }
 
 const REVIEW_REASON_TEXT: Record<StatementReviewReason, string> = {
-  multiple_lines: "há mais de um Pix desse valor no período",
+  multiple_lines: "há mais de um Pix desse valor com o nome do cliente no mesmo dia",
   payer_missing: "o extrato não traz o nome do pagador",
-  payer_mismatch: "o pagador no extrato não tem o nome do cliente do pedido",
+  payer_mismatch: "nenhum Pix desse valor no extrato tem o nome do cliente do pedido",
   competing_order: "outro pedido do mesmo valor e mesmo nome também aguarda esse Pix",
 };
 
@@ -559,6 +641,7 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
       windowStart: window.windowStart,
       windowEnd: window.windowEnd,
       customerName: order.customerName,
+      proofAt: check.createdAt,
     },
     lines,
     competitors,
@@ -593,7 +676,7 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
   }
 
   const line = decision.line;
-  const postedDate = line.postedAt.slice(0, 10);
+  const postedDate = formatBrDay(statementLineDay(line));
   const detail = `Pix de ${formatBrl(order.totalCents)} localizado no extrato${line.bank ? ` (${line.bank})` : ""} em ${postedDate}, pagador com o nome do cliente — pronto pra aprovação do Wallace.`;
   if (!(await claimLineAndMarkMatched(check, line, detail))) {
     // Perdeu a disputa pela linha (outro comprovante levou antes) ou o
