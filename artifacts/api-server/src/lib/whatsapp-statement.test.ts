@@ -396,47 +396,54 @@ test("banco pelo nome do arquivo: reconhece os bancos do Wallace e ignora o rest
 });
 
 // --- Extrato do Inter e casamento por nome + data (21/12/2026) -------------
-// O CSV do Inter ("Extrato-14-12-2026-a-20-12-2026-CSV.csv") tem a coluna
-// "Data Lançamento", e o leitor antigo pegava ela como descrição (por ter
-// "lançamento" no nome): a linha ficava sem pagador e dois Pix do mesmo
-// valor no mesmo dia viravam uma linha só. O nome vem em "Descrição":
-// "Cp :<ISPB>-NOME".
+// Layout do CSV real do Inter ("Extrato-14-12-2026-a-20-12-2026-CSV.csv",
+// nomes trocados): 5 linhas antes do cabeçalho, "Data Lançamento;Histórico;
+// Descrição;Valor;Saldo", e o nome do pagador sozinho na Descrição (às
+// vezes com CPF/CNPJ antes ou depois). O leitor antigo pegava "Data
+// Lançamento" como descrição (por ter "lançamento" no nome): a linha ficava
+// sem pagador e dois Pix do mesmo valor no mesmo dia viravam uma linha só.
 const INTER_CSV = [
-  "Extrato Conta Corrente ",
+  " Extrato Conta Corrente ",
   "Conta ;12345678",
   "Período ;14/12/2026 a 20/12/2026",
-  "Saldo ;10.000,00",
+  "Saldo ;10.318,00",
   "",
   "Data Lançamento;Histórico;Descrição;Valor;Saldo",
-  "20/12/2026;Pix recebido;\"Cp :00360305-MARIA APARECIDA DA SILVA\";659,00;9.659,00",
-  "20/12/2026;Pix recebido;\"Cp :18236120-JOÃO PEREIRA SOUZA\";659,00;10.318,00",
-  "20/12/2026;Pix enviado ;\"Cp :18236120-FORNECEDOR LTDA\";-200,00;10.118,00",
-  "19/12/2026;Pix recebido;\"Cp :00000000-Ana Paula Gonçalves\";1.250,90;9.000,00",
-  "18/12/2026;Pagamento efetuado;\"Boleto\";-50,00;7.749,10",
+  "20/12/2026;Pix recebido;João Pereira Souza;659,00;10.318,00",
+  "20/12/2026;Pix recebido;Maria Aparecida da Silva;659,00;9.659,00",
+  "20/12/2026;Pix enviado ;Fornecedor Exemplo Ltda;-200,00;9.000,00",
+  "19/12/2026;Pix recebido;12.345.678 Ana Paula Gonçalves;1.250,90;9.200,00",
+  "19/12/2026;Pix recebido;Carlos Eduardo Lima 12345678901;740,00;7.949,10",
+  "18/12/2026;Pix enviado devolvido;Fornecedor Exemplo Ltda;24,99;7.209,10",
+  "18/12/2026;Compra no débito;Mercado Exemplo;-50,00;7.184,11",
 ].join("\n");
 
-test("csv do Inter: data não vira descrição, nome sai do Cp e Pix iguais no mesmo dia não somem", () => {
+test("csv do Inter: data não vira descrição, nome sai da Descrição e Pix iguais no mesmo dia não somem", () => {
   const parsed = parseStatementCsv(INTER_CSV, "Extrato-14-12-2026-a-20-12-2026-CSV.csv");
-  assert.equal(parsed.lines.length, 3);
-  const [maria, joao, ana] = parsed.lines;
-  assert.equal(maria!.payerName, "MARIA APARECIDA DA SILVA");
+  assert.equal(parsed.lines.length, 5);
+  const [joao, maria, ana, carlos, devolvido] = parsed.lines;
+  assert.equal(maria!.payerName, "Maria Aparecida da Silva");
   assert.equal(maria!.postedDate, "2026-12-20");
   assert.equal(maria!.amountCents, 65900);
   assert.ok(maria!.description?.includes("Pix recebido"));
   assert.ok(!maria!.description?.startsWith("20/12/2026"));
-  assert.equal(joao!.payerName, "JOÃO PEREIRA SOUZA");
+  assert.equal(joao!.payerName, "João Pereira Souza");
   assert.notEqual(maria!.dedupeKey, joao!.dedupeKey);
+  // CPF/CNPJ antes ou depois do nome sai.
   assert.equal(ana!.payerName, "Ana Paula Gonçalves");
   assert.equal(ana!.amountCents, 125090);
-  assert.equal(parsed.periodStart, "2026-12-19");
+  assert.equal(carlos!.payerName, "Carlos Eduardo Lima");
+  // Devolução de Pix que a loja mandou é crédito, mas não tem pagador de pedido.
+  assert.equal(devolvido!.payerName, null);
+  assert.equal(devolvido!.amountCents, 2499);
+  assert.equal(parsed.periodStart, "2026-12-18");
   assert.equal(parsed.periodEnd, "2026-12-20");
   assert.equal(parsed.skipped, 2);
-  // O pagador do Inter bate com o cliente, com acento ou sem.
-  assert.equal(payerNameMatches("João Pereira", joao!.payerName), true);
+  assert.equal(payerNameMatches("Joao Pereira", joao!.payerName), true);
   assert.equal(payerNameMatches("Ana Paula Goncalves", ana!.payerName), true);
 });
 
-test("csv do Inter só com Descrição (sem Histórico): nome sai de \"PIX RECEBIDO - Cp :...\"", () => {
+test("csv do Inter antigo só com Descrição: nome sai de \"PIX RECEBIDO - Cp :...\"", () => {
   const csv = [
     "Data Lançamento;Descrição;Valor;Saldo",
     "20/12/2026;PIX RECEBIDO - Cp :00360305-MARIA SILVA;659,00;1.659,00",

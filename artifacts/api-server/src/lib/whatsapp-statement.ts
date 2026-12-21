@@ -399,18 +399,22 @@ export function parseBrDateTime(dateRaw: string | null | undefined, timeRaw?: st
 
 /**
  * Limpa o nome do pagador: corta no próximo " - " (Nubank: "NOME - CPF -
- * BANCO ..."), tira CPF mascarado e pontuação no fim. Sem letras, null.
+ * BANCO ..."), tira CPF/CNPJ antes ou depois do nome (Inter: "51.349.873
+ * NOME", "NOME 05064172630"), CPF mascarado e pontuação no fim. Sem
+ * letras, null.
  */
 function cleanPayerName(raw: string): string | null {
   let name = String(raw || "").split(/\s+[-–]\s+/)[0] || "";
   name = name.replace(/[•*]{2,}.*$/, "");
+  name = name.replace(/^[\d.\/\-\s]+(?=\p{L})/u, "");
+  name = name.replace(/\s+[\d.\/\-]{6,}\s*$/, "");
   name = name.replace(/\s{2,}/g, " ").trim().replace(/[.;,:-]+$/, "").trim();
   if (!/\p{L}{2,}/u.test(name)) return null;
   return name.slice(0, 255);
 }
 
 const PAYER_PATTERNS: RegExp[] = [
-  // Banco Inter: "Cp :18236120-NOME DO PAGADOR" (ISPB do banco de origem + nome).
+  // Exportação antiga do Inter: "Cp :18236120-NOME DO PAGADOR" (ISPB + nome).
   /\bcp\s*:\s*\d*\s*[-–]\s*(.+)/i,
   /transfer[êe]ncia recebida pelo pix\s*[-–:]\s*(.+)/i,
   /pix recebido\s+(?:de\s+)?[-–:]?\s*(.+)/i,
@@ -445,7 +449,7 @@ type ColumnMap = {
   amount: number;
   type: number;
   description: number;
-  /** Coluna "Histórico" quando a descrição é outra coluna (Inter: Histórico = "Pix recebido", Descrição = "Cp :...-NOME"). */
+  /** Coluna "Histórico" quando a descrição é outra coluna (Inter: Histórico = "Pix recebido", Descrição = nome do pagador). */
   history: number;
   payer: number;
   transaction: number;
@@ -600,11 +604,14 @@ export function parseStatementCsv(rawText: string, fileName?: string | null): Pa
     }
     const descriptionCell = columns.description >= 0 ? String(cells[columns.description] || "").trim() || null : null;
     const historyCell = columns.history >= 0 ? String(cells[columns.history] || "").trim() || null : null;
-    // Histórico + descrição juntos ("Pix recebido - Cp :...-NOME") quando vêm em colunas separadas.
+    // Histórico + descrição juntos ("Pix recebido - NOME") quando vêm em colunas separadas.
     const description = [historyCell, descriptionCell].filter(Boolean).join(" - ") || null;
     const payerCell = columns.payer >= 0 ? String(cells[columns.payer] || "").trim() || null : null;
+    // Inter: Histórico "Pix recebido" e a Descrição é só o nome do pagador.
+    const receivedByHistory = !!historyCell && /\b(pix|transfer[êe]ncia|ted|doc)\b.*\brecebid[oa]\b/i.test(historyCell);
     const payerName = (payerCell ? cleanPayerName(payerCell) : null)
       || extractPayerFromDescription(descriptionCell)
+      || (receivedByHistory && descriptionCell ? cleanPayerName(descriptionCell) : null)
       || extractPayerFromDescription(description);
     const txCell = columns.transaction >= 0 ? String(cells[columns.transaction] || "").trim() || null : null;
     const transactionId = txCell || extractTransactionId(description);
