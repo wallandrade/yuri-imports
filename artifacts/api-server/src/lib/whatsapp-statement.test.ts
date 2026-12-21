@@ -10,6 +10,8 @@ import {
   parseBrAmount,
   parseBrDateTime,
   parseStatementCsv,
+  extractPayerFromDescription,
+  storeDayOf,
   payerNameMatches,
   readStatementInbound,
   resolveStatementSender,
@@ -349,13 +351,15 @@ test("extrato: várias linhas do mesmo valor sem como desempatar vão pra confer
     { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "JOAO PEREIRA" },
     { id: "l2", postedAt: "2026-12-19T10:00:00", amountCents: 55000, payerName: null },
   ]);
-  assert.deepEqual(twoUnnamed, { kind: "needs_review", reason: "multiple_lines", lineCount: 2 });
+  // Nenhuma com o nome do cliente: o motivo é o pagador, não a quantidade de linhas.
+  assert.deepEqual(twoUnnamed, { kind: "needs_review", reason: "payer_mismatch", lineCount: 2 });
 
+  // Duas com o nome e sem a data do comprovante pra desempatar: conferência manual.
   const twoNamed = decideStatementMatch(ORDER, [
     { id: "l1", postedAt: "2026-12-18T10:00:00", amountCents: 55000, payerName: "MARIA SILVA" },
     { id: "l2", postedAt: "2026-12-19T10:00:00", amountCents: 55000, payerName: "Maria A. Silva" },
   ]);
-  assert.equal(twoNamed.kind, "needs_review");
+  assert.deepEqual(twoNamed, { kind: "needs_review", reason: "multiple_lines", lineCount: 2 });
 
   // Uma linha com o nome do cliente entre outras de mesmo valor desempata.
   const oneNamed = decideStatementMatch(ORDER, [
@@ -389,4 +393,162 @@ test("banco pelo nome do arquivo: reconhece os bancos do Wallace e ignora o rest
   assert.equal(detectStatementBank("extrato-nubank-dezembro.pdf"), "Nubank");
   assert.equal(detectStatementBank("Extrato Stone 2026.csv"), "Stone");
   assert.equal(detectStatementBank("arquivo-qualquer.csv"), null);
+});
+
+// --- Extrato do Inter e casamento por nome + data (21/12/2026) -------------
+// Layout do CSV real do Inter ("Extrato-14-12-2026-a-20-12-2026-CSV.csv",
+// nomes trocados): 5 linhas antes do cabeçalho, "Data Lançamento;Histórico;
+// Descrição;Valor;Saldo", e o nome do pagador sozinho na Descrição (às
+// vezes com CPF/CNPJ antes ou depois). O leitor antigo pegava "Data
+// Lançamento" como descrição (por ter "lançamento" no nome): a linha ficava
+// sem pagador e dois Pix do mesmo valor no mesmo dia viravam uma linha só.
+const INTER_CSV = [
+  " Extrato Conta Corrente ",
+  "Conta ;12345678",
+  "Período ;14/12/2026 a 20/12/2026",
+  "Saldo ;10.318,00",
+  "",
+  "Data Lançamento;Histórico;Descrição;Valor;Saldo",
+  "20/12/2026;Pix recebido;João Pereira Souza;659,00;10.318,00",
+  "20/12/2026;Pix recebido;Maria Aparecida da Silva;659,00;9.659,00",
+  "20/12/2026;Pix enviado ;Fornecedor Exemplo Ltda;-200,00;9.000,00",
+  "19/12/2026;Pix recebido;12.345.678 Ana Paula Gonçalves;1.250,90;9.200,00",
+  "19/12/2026;Pix recebido;Carlos Eduardo Lima 12345678901;740,00;7.949,10",
+  "18/12/2026;Pix enviado devolvido;Fornecedor Exemplo Ltda;24,99;7.209,10",
+  "18/12/2026;Compra no débito;Mercado Exemplo;-50,00;7.184,11",
+].join("\n");
+
+test("csv do Inter: data não vira descrição, nome sai da Descrição e Pix iguais no mesmo dia não somem", () => {
+  const parsed = parseStatementCsv(INTER_CSV, "Extrato-14-12-2026-a-20-12-2026-CSV.csv");
+  assert.equal(parsed.lines.length, 5);
+  const [joao, maria, ana, carlos, devolvido] = parsed.lines;
+  assert.equal(maria!.payerName, "Maria Aparecida da Silva");
+  assert.equal(maria!.postedDate, "2026-12-20");
+  assert.equal(maria!.amountCents, 65900);
+  assert.ok(maria!.description?.includes("Pix recebido"));
+  assert.ok(!maria!.description?.startsWith("20/12/2026"));
+  assert.equal(joao!.payerName, "João Pereira Souza");
+  assert.notEqual(maria!.dedupeKey, joao!.dedupeKey);
+  // CPF/CNPJ antes ou depois do nome sai.
+  assert.equal(ana!.payerName, "Ana Paula Gonçalves");
+  assert.equal(ana!.amountCents, 125090);
+  assert.equal(carlos!.payerName, "Carlos Eduardo Lima");
+  // Devolução de Pix que a loja mandou é crédito, mas não tem pagador de pedido.
+  assert.equal(devolvido!.payerName, null);
+  assert.equal(devolvido!.amountCents, 2499);
+  assert.equal(parsed.periodStart, "2026-12-18");
+  assert.equal(parsed.periodEnd, "2026-12-20");
+  assert.equal(parsed.skipped, 2);
+  assert.equal(payerNameMatches("Joao Pereira", joao!.payerName), true);
+  assert.equal(payerNameMatches("Ana Paula Goncalves", ana!.payerName), true);
+});
+
+test("csv do Inter antigo só com Descrição: nome sai de \"PIX RECEBIDO - Cp :...\"", () => {
+  const csv = [
+    "Data Lançamento;Descrição;Valor;Saldo",
+    "20/12/2026;PIX RECEBIDO - Cp :00360305-MARIA SILVA;659,00;1.659,00",
+  ].join("\n");
+  const parsed = parseStatementCsv(csv);
+  assert.equal(parsed.lines.length, 1);
+  assert.equal(parsed.lines[0]!.payerName, "MARIA SILVA");
+});
+
+test("dedupe: o saldo separa dois Pix iguais do mesmo pagador no mesmo dia e é estável", () => {
+  const base = { amountCents: 65900, postedDate: "2026-12-20", payerName: "Maria Silva" };
+  const a = statementLineDedupeKey({ ...base, balanceCents: 965900 });
+  const b = statementLineDedupeKey({ ...base, balanceCents: 1031800 });
+  assert.notEqual(a, b);
+  assert.equal(a, statementLineDedupeKey({ ...base, payerName: "MARIA  SILVA", balanceCents: 965900 }));
+  // Mesmo arquivo lido de novo dá as mesmas chaves.
+  const first = parseStatementCsv(INTER_CSV).lines.map((line) => line.dedupeKey);
+  const again = parseStatementCsv(INTER_CSV).lines.map((line) => line.dedupeKey);
+  assert.deepEqual(first, again);
+});
+
+test("pagador na descrição: Nubank corta no CPF/banco e nome sem letras não vale", () => {
+  assert.equal(
+    extractPayerFromDescription("Transferência recebida pelo Pix - MARIA SILVA - •••.123.456-•• - NU PAGAMENTOS - IP (0260) Agência: 1 Conta: 1234-5"),
+    "MARIA SILVA",
+  );
+  assert.equal(extractPayerFromDescription("Cp :00360305-JOSÉ DA SILVA"), "JOSÉ DA SILVA");
+  assert.equal(extractPayerFromDescription("Cp :00360305-"), null);
+  assert.equal(extractPayerFromDescription("20/12/2026"), null);
+  assert.equal(extractPayerFromDescription("Pix recebido"), null);
+});
+
+test("dia do comprovante no horário de Brasília", () => {
+  assert.equal(storeDayOf("2026-12-21T01:48:00.000Z"), "2026-12-20"); // 22:48 de 20/12
+  assert.equal(storeDayOf("2026-12-20T15:00:00.000Z"), "2026-12-20");
+  assert.equal(storeDayOf("2026-12-20"), "2026-12-20");
+  assert.equal(storeDayOf("2026-12-20T10:00:00"), "2026-12-20");
+  assert.equal(storeDayOf(""), null);
+});
+
+const ORDER_659 = {
+  amountCents: 65900,
+  windowStart: "2026-12-14T00:00:00.000Z",
+  windowEnd: "2026-12-28T00:00:00.000Z",
+  customerName: "Maria Aparecida da Silva",
+  proofAt: "2026-12-20T18:30:00.000Z", // 15:30 de 20/12
+};
+
+test("vários Pix do mesmo valor: o nome do cliente decide, mesmo com muitos de outros pagadores", () => {
+  const others = Array.from({ length: 6 }, (_, i) => ({
+    id: `o${i}`, postedAt: "2026-12-20", amountCents: 65900, payerName: `CLIENTE ${i} SOUZA`,
+  }));
+  const decision = decideStatementMatch(ORDER_659, [
+    ...others,
+    { id: "maria", postedAt: "2026-12-20", amountCents: 65900, payerName: "MARIA A SILVA" },
+  ]);
+  assert.equal(decision.kind === "matched" && decision.line.id, "maria");
+});
+
+test("duas linhas com o nome do cliente: casa a do dia do comprovante, não a de dias antes", () => {
+  const decision = decideStatementMatch(ORDER_659, [
+    { id: "antiga", postedAt: "2026-12-16", amountCents: 65900, payerName: "MARIA SILVA" },
+    { id: "hoje", postedAt: "2026-12-20", amountCents: 65900, payerName: "MARIA SILVA" },
+  ]);
+  assert.equal(decision.kind === "matched" && decision.line.id, "hoje");
+  // Com postedDate vindo do banco e postedAt em ISO UTC também.
+  const iso = decideStatementMatch(ORDER_659, [
+    { id: "antiga", postedAt: "2026-12-16T03:00:00.000Z", postedDate: "2026-12-16", amountCents: 65900, payerName: "MARIA SILVA" },
+    { id: "hoje", postedAt: "2026-12-20T03:00:00.000Z", postedDate: "2026-12-20", amountCents: 65900, payerName: "MARIA SILVA" },
+  ]);
+  assert.equal(iso.kind === "matched" && iso.line.id, "hoje");
+});
+
+test("duas linhas com o nome no mesmo dia, ou a mesma distância antes e depois: conferência manual", () => {
+  const sameDay = decideStatementMatch(ORDER_659, [
+    { id: "a", postedAt: "2026-12-20", amountCents: 65900, payerName: "MARIA SILVA" },
+    { id: "b", postedAt: "2026-12-20", amountCents: 65900, payerName: "MARIA SILVA" },
+  ]);
+  assert.deepEqual(sameDay, { kind: "needs_review", reason: "multiple_lines", lineCount: 2 });
+  // Dia antes ganha do dia depois (o Pix sai antes do comprovante).
+  const beforeAfter = decideStatementMatch(ORDER_659, [
+    { id: "depois", postedAt: "2026-12-21", amountCents: 65900, payerName: "MARIA SILVA" },
+    { id: "antes", postedAt: "2026-12-19", amountCents: 65900, payerName: "MARIA SILVA" },
+  ]);
+  assert.equal(beforeAfter.kind === "matched" && beforeAfter.line.id, "antes");
+});
+
+test("nome diferente nunca casa, mesmo sendo o único Pix do valor no dia do comprovante", () => {
+  const decision = decideStatementMatch(ORDER_659, [
+    { id: "x", postedAt: "2026-12-20", amountCents: 65900, payerName: "JOANA SILVA" },
+    { id: "y", postedAt: "2026-12-20", amountCents: 65900, payerName: null },
+  ]);
+  assert.deepEqual(decision, { kind: "needs_review", reason: "payer_mismatch", lineCount: 2 });
+  const noPayer = decideStatementMatch(ORDER_659, [
+    { id: "y", postedAt: "2026-12-20", amountCents: 65900, payerName: null },
+    { id: "z", postedAt: "2026-12-20", amountCents: 65900, payerName: "  " },
+  ]);
+  assert.deepEqual(noPayer, { kind: "needs_review", reason: "payer_missing", lineCount: 2 });
+});
+
+test("linha escolhida pela data ainda respeita outro pedido em aberto de cliente com o mesmo nome", () => {
+  const lines = [
+    { id: "antiga", postedAt: "2026-12-16", amountCents: 65900, payerName: "MARIA SILVA" },
+    { id: "hoje", postedAt: "2026-12-20", amountCents: 65900, payerName: "MARIA SILVA" },
+  ];
+  const competitor = { windowStart: ORDER_659.windowStart, windowEnd: ORDER_659.windowEnd, customerName: "Maria Silva" };
+  assert.equal(decideStatementMatch(ORDER_659, lines, [competitor]).kind, "needs_review");
 });
