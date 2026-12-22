@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { formatCurrency } from "@/lib/utils";
-import { heldPixGroupView } from "@/lib/held-pix-card";
+import { heldPixGroupView, kaProofStatementLine } from "@/lib/held-pix-card";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -24,6 +24,8 @@ type HeldPixItem = {
   source?: string | null;
   orderStatus?: string | null;
   orderTotal?: string | null;
+  /** Conferência com extrato do comprovante do grupo: "matched", "needs_review" ou null. */
+  statementStatus?: string | null;
 };
 
 function label(value: string | number | null | undefined, fallback: string): string {
@@ -133,6 +135,9 @@ export function AdminHeldPixCard({
               <p className="text-sm font-semibold">
                 Pedido Ka #{label(item.orderNumber, "?")} · {item.clientName || "Cliente"}
               </p>
+              {kaProofStatementLine(item.statementStatus) ? (
+                <p className="text-sm font-medium text-amber-900">{kaProofStatementLine(item.statementStatus)}</p>
+              ) : null}
               <p className="text-sm text-amber-900 whitespace-pre-line">{item.message || "Comprovante no grupo interno."}</p>
               <p className="text-xs text-muted-foreground">
                 Pedido da Ka: o pagamento se confirma no painel da Ka. Aqui você só fecha o aviso.

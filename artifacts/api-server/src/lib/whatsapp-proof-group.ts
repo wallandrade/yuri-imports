@@ -134,6 +134,11 @@ export function proofStatementReviewMessage(orderNumber: number | null, store: P
   return `Comprovante do pedido ${proofOrderLabel(orderNumber, store)}: Pix de mesmo valor no extrato, mas precisa de conferência manual ⚠️`;
 }
 
+/** Etapa 2 sem Pix: o extrato que cobre o dia do comprovante não tem Pix desse valor. Sem ✅. */
+export function proofStatementNotFoundMessage(orderNumber: number | null, store: ProofStore = "yuri"): string {
+  return `Comprovante do pedido ${proofOrderLabel(orderNumber, store)}: o Pix não apareceu no extrato, precisa de conferência manual ⚠️`;
+}
+
 /** Aviso no grupo: o comprovante chegou, mas o pedido já estava pago. Não diz que ESTE comprovante pagou o pedido — ele fica registrado pra conferência do Wallace. */
 export function proofAlreadyPaidMessage(orderNumber: number, store: ProofStore = "yuri"): string {
   return `Pedido ${proofOrderLabel(orderNumber, store)} já estava pago ✅\nComprovante registrado pra conferência.`;

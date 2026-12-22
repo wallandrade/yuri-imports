@@ -22,6 +22,8 @@ export type HeldPixCardInput = {
   otherOrderNumber?: string | null;
   otherOrderId?: string | null;
   message?: string | null;
+  /** Conferência com extrato: "matched", "needs_review" ou null (sem conferência). */
+  statementStatus?: string | null;
 };
 
 export type HeldPixGroupView = {
@@ -111,6 +113,30 @@ export function heldPixGroupView(item: HeldPixCardInput): HeldPixGroupView | nul
     };
   }
 
+  const statement = String(item.statementStatus ?? "").trim();
+  if (statement === "matched") {
+    return {
+      kind: "group_pending",
+      headline: "O extrato confirmou o Pix deste pedido.",
+      duplicateOf: null,
+      senderName,
+      hint: "O Pix com o valor do pedido e o nome do cliente apareceu no extrato. Confirme para marcar como pago.",
+      buttonLabel: "Confirmar pagamento",
+      successToast: "Pagamento confirmado. O pedido ficou pago.",
+    };
+  }
+  if (statement === "needs_review") {
+    return {
+      kind: "group_pending",
+      headline: "O extrato foi lido, mas não confirmou este Pix.",
+      duplicateOf: null,
+      senderName,
+      hint: "Confira o Pix no banco antes de confirmar.",
+      buttonLabel: "Confirmar pagamento",
+      successToast: "Pagamento confirmado. O pedido ficou pago.",
+    };
+  }
+
   return {
     kind: "group_pending",
     headline: "Comprovante recebido no grupo, aguardando conferência.",
@@ -120,4 +146,15 @@ export function heldPixGroupView(item: HeldPixCardInput): HeldPixGroupView | nul
     buttonLabel: "Confirmar pagamento",
     successToast: "Pagamento confirmado. O pedido ficou pago.",
   };
+}
+
+/**
+ * Linha de destaque no aviso de pedido da Ka, conforme o extrato. Null
+ * quando não há conferência registrada (aviso antigo): fica só a mensagem.
+ */
+export function kaProofStatementLine(statementStatus: string | null | undefined): string | null {
+  const status = String(statementStatus ?? "").trim();
+  if (status === "matched") return "O extrato confirmou o Pix. Confirme o pagamento no painel da Ka.";
+  if (status === "needs_review") return "O extrato foi lido, mas não confirmou este Pix. Confira no banco.";
+  return null;
 }

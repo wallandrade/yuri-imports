@@ -20,7 +20,7 @@
     "test:catalogo": "node --test --import tsx ./src/lib/store-catalog.test.ts ./src/lib/store-catalog-pdf.test.ts",
     "test:shopee-route": "node --test --import tsx ./src/lib/shopee-route-core.test.ts ./src/lib/shopee-route-support.test.ts ./src/lib/shopee-route-send.test.ts",
     "test:whatsapp-muse": "node --test --import tsx ./src/lib/whatsapp-muse-read.test.ts",
-    "test:whatsapp-proof": "node --test --import tsx ./src/lib/whatsapp-proof-group.test.ts ./src/lib/whatsapp-proof-group-ka.test.ts ./src/lib/whatsapp-proof-group-target.test.ts ./src/lib/whatsapp-statement.test.ts ./src/lib/whatsapp-statement-schema.test.ts",
+    "test:whatsapp-proof": "node --test --import tsx ./src/lib/whatsapp-proof-group.test.ts ./src/lib/whatsapp-proof-group-ka.test.ts ./src/lib/whatsapp-proof-group-target.test.ts ./src/lib/whatsapp-statement.test.ts ./src/lib/whatsapp-statement-schema.test.ts ./src/lib/proof-hold-visibility.test.ts",
     "test:insurance": "node --test --import tsx ./src/lib/insurance-claims.test.ts ./src/lib/insurance-claim-customer-gate.test.ts"
   },
   "dependencies": {

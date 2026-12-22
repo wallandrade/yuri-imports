@@ -14,6 +14,7 @@ import {
   proofNotAwaitingPaymentMessage,
   proofReceivedMessage,
   proofStatementMatchedMessage,
+  proofStatementNotFoundMessage,
   proofStatementReviewMessage,
   readProofInbound,
 } from "./whatsapp-proof-group";
@@ -305,4 +306,11 @@ test("log diag: só o grupo de comprovantes configurado é logado, com remetente
 test("maskPhoneForLog: só os 4 últimos dígitos", () => {
   assert.equal(maskPhoneForLog("5535999887766@s.whatsapp.net"), "***7766");
   assert.equal(maskPhoneForLog(""), "");
+});
+
+test("aviso no grupo quando o Pix não apareceu no extrato, sem ✅", () => {
+  const yuri = proofStatementNotFoundMessage(3696);
+  assert.equal(yuri, "Comprovante do pedido #3696: o Pix não apareceu no extrato, precisa de conferência manual ⚠️");
+  assert.doesNotMatch(yuri, /✅/);
+  assert.match(proofStatementNotFoundMessage(3394, "ka"), /Ka #3394/);
 });
