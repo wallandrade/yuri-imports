@@ -158,3 +158,35 @@ export function kaProofStatementLine(statementStatus: string | null | undefined)
   if (status === "needs_review") return "O extrato foi lido, mas não confirmou este Pix. Confira no banco.";
   return null;
 }
+
+export type HoldMessageParts = {
+  /** Frase explicativa, sem a parte técnica. */
+  text: string;
+  /** "3a2af5f94078…" (já vem cortado do servidor). */
+  hash: string;
+  senderName: string;
+  senderPhone: string;
+  messageId: string;
+};
+
+/**
+ * Separa a parte técnica que o servidor cola no fim da mensagem do hold
+ * ("… Hash abc… Remetente: Nome (5511…). Mensagem: 3EB0….") pra mostrar
+ * em linhas com rótulo. Só visual: os textos são os mesmos. Devolve null
+ * quando a mensagem não tem esse formato, e aí ela aparece inteira.
+ */
+export function splitHoldMessage(message: string | null | undefined): HoldMessageParts | null {
+  const raw = String(message ?? "").trim();
+  if (!raw) return null;
+  const match = /^([\s\S]*?)\s*Hash\s+(\S+)\s+Remetente:\s*([\s\S]*?)\s*\((\d*)\)\.\s*Mensagem:\s*(\S+?)\.?$/.exec(raw);
+  if (!match) return null;
+  const [, text, hash, senderName, senderPhone, messageId] = match;
+  if (!text.trim()) return null;
+  return {
+    text: text.trim(),
+    hash,
+    senderName: senderName.trim(),
+    senderPhone,
+    messageId,
+  };
+}

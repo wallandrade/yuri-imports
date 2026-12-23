@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Info, Loader2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { formatCurrency } from "@/lib/utils";
-import { heldPixGroupView, kaProofStatementLine } from "@/lib/held-pix-card";
+import { cn, formatCurrency } from "@/lib/utils";
+import { heldPixGroupView, kaProofStatementLine, splitHoldMessage } from "@/lib/held-pix-card";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -122,38 +122,33 @@ export function AdminHeldPixCard({
   if (!loading && items.length === 0) return null;
 
   return (
-    <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
-      <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">PIX segurado</p>
+    <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 sm:p-4">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-amber-900">
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-100 text-amber-800">
+            <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+          </span>
+          PIX segurado
+        </p>
+        {!loading ? (
+          <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+            {items.length}
+          </span>
+        ) : null}
+      </div>
       {loading ? (
-        <p className="mt-2 text-sm text-amber-900 flex items-center gap-1.5">
+        <p className="mt-3 px-1 text-sm text-amber-900 flex items-center gap-1.5">
           <Loader2 className="w-4 h-4 animate-spin" /> Carregando
         </p>
       ) : (
-        <div className="mt-2 space-y-2">
+        <div className="mt-3 space-y-3">
           {items.map((item) => item.store === "ka" ? (
-            <article key={item.orderId} className="rounded-lg border border-amber-200 bg-white p-3 space-y-1">
-              <p className="text-sm font-semibold">
-                Pedido Ka #{label(item.orderNumber, "?")} · {item.clientName || "Cliente"}
-              </p>
-              {kaProofStatementLine(item.statementStatus) ? (
-                <p className="text-sm font-medium text-amber-900">{kaProofStatementLine(item.statementStatus)}</p>
-              ) : null}
-              <p className="text-sm text-amber-900 whitespace-pre-line">{item.message || "Comprovante no grupo interno."}</p>
-              <p className="text-xs text-muted-foreground">
-                Pedido da Ka: o pagamento se confirma no painel da Ka. Aqui você só fecha o aviso.
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-11"
-                disabled={busy === item.orderId}
-                onClick={() => { void dismissKa(item); }}
-              >
-                {busy === item.orderId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                Fechar aviso
-              </Button>
-            </article>
+            <KaHoldArticle
+              key={item.orderId}
+              item={item}
+              busy={busy === item.orderId}
+              onDismiss={() => { void dismissKa(item); }}
+            />
           ) : heldPixGroupView(item) ? (
             <ProofGroupHoldArticle
               key={item.orderId}
@@ -162,33 +157,197 @@ export function AdminHeldPixCard({
               onConfirm={(successMessage) => { void release(item, successMessage); }}
             />
           ) : (
-            <article key={item.orderId} className="rounded-lg border border-amber-200 bg-white p-3 space-y-1">
-              <p className="text-sm font-semibold">
-                Pedido #{label(item.orderNumber, item.orderId)} · {item.clientName || "Cliente"}
-              </p>
-              <p className="text-sm">
-                Valor recebido: {item.amount ? formatCurrency(Number(item.amount)) : "—"}
-                {item.transactionId ? ` · transação ${item.transactionId}` : ""}
-              </p>
-              <p className="text-sm text-amber-900">
+            <HoldShell
+              key={item.orderId}
+              tone="warn"
+              badge="2º pedido do cliente"
+              title={<HoldTitle prefix={`Pedido #${label(item.orderNumber, item.orderId)}`} name={item.clientName || "Cliente"} />}
+            >
+              <HoldDetails
+                rows={[
+                  { label: "Valor recebido", value: item.amount ? formatCurrency(Number(item.amount)) : "—" },
+                  ...(item.transactionId ? [{ label: "transação", value: item.transactionId, mono: true }] : []),
+                ]}
+              />
+              <p className="text-sm leading-relaxed text-slate-700">
                 Outro pedido #{label(item.otherOrderNumber, item.otherOrderId || "—")} da vendedora {item.otherSellerName || "—"}.
                 Este continua pendente até você liberar.
               </p>
-              <Button
-                type="button"
-                size="sm"
-                className="min-h-11"
-                disabled={busy === item.orderId}
-                onClick={() => { void release(item); }}
-              >
-                {busy === item.orderId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                Liberar como segundo pedido
-              </Button>
-            </article>
+              <HoldActions>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11 w-full sm:w-auto"
+                  disabled={busy === item.orderId}
+                  onClick={() => { void release(item); }}
+                >
+                  {busy === item.orderId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                  Liberar como segundo pedido
+                </Button>
+              </HoldActions>
+            </HoldShell>
           ))}
         </div>
       )}
-    </div>
+    </section>
+  );
+}
+
+type HoldTone = "danger" | "warn" | "success" | "info";
+
+const TONE_CLASSES: Record<HoldTone, { accent: string; badge: string; text: string }> = {
+  danger: { accent: "bg-red-500", badge: "bg-red-50 text-red-700 ring-red-200", text: "text-red-700" },
+  warn: { accent: "bg-amber-400", badge: "bg-amber-50 text-amber-800 ring-amber-200", text: "text-amber-900" },
+  success: { accent: "bg-emerald-500", badge: "bg-emerald-50 text-emerald-800 ring-emerald-200", text: "text-emerald-800" },
+  info: { accent: "bg-sky-400", badge: "bg-sky-50 text-sky-800 ring-sky-200", text: "text-sky-900" },
+};
+
+/** Moldura comum: faixa de cor, selo de status e título. Só visual. */
+function HoldShell({
+  tone,
+  badge,
+  title,
+  children,
+}: {
+  tone: HoldTone;
+  badge: string;
+  title: ReactNode;
+  children: ReactNode;
+}) {
+  const classes = TONE_CLASSES[tone];
+  return (
+    <article className="flex overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <span className={cn("w-1 shrink-0", classes.accent)} aria-hidden="true" />
+      <div className="min-w-0 flex-1 space-y-3 p-3 sm:p-4">
+        <div className="space-y-1.5">
+          <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset", classes.badge)}>
+            {badge}
+          </span>
+          {title}
+        </div>
+        {children}
+      </div>
+    </article>
+  );
+}
+
+function HoldTitle({ prefix, name }: { prefix: string; name: string }) {
+  return (
+    <p className="text-[15px] leading-snug text-slate-900">
+      <span className="font-semibold">{prefix}</span>
+      <span className="text-slate-400"> · </span>
+      <span className="font-medium text-slate-700 break-words">{name}</span>
+    </p>
+  );
+}
+
+function HoldHighlight({ tone, children }: { tone: HoldTone; children: ReactNode }) {
+  return <p className={cn("text-sm font-semibold leading-snug", TONE_CLASSES[tone].text)}>{children}</p>;
+}
+
+type DetailRow = { label: string; value: ReactNode; mono?: boolean };
+
+/** Dados técnicos em linhas com rótulo, pra bater o olho. */
+function HoldDetails({ rows }: { rows: DetailRow[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-xs">
+      {rows.map((row) => (
+        <div key={row.label} className="contents">
+          <dt className="font-medium uppercase tracking-wide text-[10px] text-slate-500">{row.label}</dt>
+          <dd className={cn("min-w-0 break-all text-slate-800", row.mono ? "font-mono text-[12px]" : "text-[13px] font-medium")}>
+            {row.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function HoldNote({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600">
+      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
+function HoldActions({ children }: { children: ReactNode }) {
+  return <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center">{children}</div>;
+}
+
+/** Corpo da mensagem do servidor: frase + dados técnicos, ou inteira se fugir do formato. */
+function HoldMessage({ message }: { message: string }) {
+  const parts = splitHoldMessage(message);
+  if (!parts) {
+    return <p className="text-sm leading-relaxed text-slate-700 whitespace-pre-line">{message}</p>;
+  }
+  return (
+    <>
+      <p className="text-sm leading-relaxed text-slate-700 whitespace-pre-line">{parts.text}</p>
+      <HoldDetails
+        rows={[
+          { label: "Hash", value: parts.hash, mono: true },
+          {
+            label: "Remetente",
+            value: (
+              <>
+                {parts.senderName}{" "}
+                <span className="font-mono text-[12px] font-normal text-slate-500">({parts.senderPhone})</span>
+              </>
+            ),
+          },
+          { label: "Mensagem", value: parts.messageId, mono: true },
+        ]}
+      />
+    </>
+  );
+}
+
+function kaTone(item: HeldPixItem): { tone: HoldTone; badge: string } {
+  const status = String(item.statementStatus ?? "").trim();
+  if (/^Comprovante duplicado/i.test(String(item.message ?? "").trim())) return { tone: "danger", badge: "Comprovante repetido" };
+  if (status === "matched") return { tone: "success", badge: "Extrato confirmou" };
+  if (status === "needs_review") return { tone: "warn", badge: "Extrato não confirmou" };
+  return { tone: "info", badge: "Comprovante da Ka" };
+}
+
+/** Pedido da Ka no grupo interno: aqui só se fecha o aviso. */
+function KaHoldArticle({
+  item,
+  busy,
+  onDismiss,
+}: {
+  item: HeldPixItem;
+  busy: boolean;
+  onDismiss: () => void;
+}) {
+  const { tone, badge } = kaTone(item);
+  const statementLine = kaProofStatementLine(item.statementStatus);
+  return (
+    <HoldShell
+      tone={tone}
+      badge={badge}
+      title={<HoldTitle prefix={`Pedido Ka #${label(item.orderNumber, "?")}`} name={item.clientName || "Cliente"} />}
+    >
+      {statementLine ? <HoldHighlight tone={tone}>{statementLine}</HoldHighlight> : null}
+      <HoldMessage message={item.message || "Comprovante no grupo interno."} />
+      <HoldNote>Pedido da Ka: o pagamento se confirma no painel da Ka. Aqui você só fecha o aviso.</HoldNote>
+      <HoldActions>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 w-full sm:w-auto border-slate-300 text-slate-800 hover:bg-slate-50 hover:border-slate-400"
+          disabled={busy}
+          onClick={onDismiss}
+        >
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+          Fechar aviso
+        </Button>
+      </HoldActions>
+    </HoldShell>
   );
 }
 
@@ -209,32 +368,49 @@ function ProofGroupHoldArticle({
   const view = heldPixGroupView(item);
   if (!view) return null;
   const warn = view.kind !== "group_pending";
+  const statement = String(item.statementStatus ?? "").trim();
+  const tone: HoldTone = warn ? "danger" : statement === "matched" ? "success" : "warn";
+  const badge = view.kind === "group_duplicate"
+    ? "Comprovante repetido"
+    : view.kind === "group_not_awaiting"
+      ? "Pedido não aguarda pagamento"
+      : statement === "matched"
+        ? "Extrato confirmou"
+        : statement === "needs_review"
+          ? "Extrato não confirmou"
+          : "Aguardando conferência";
   return (
-    <article
-      className={`rounded-lg border bg-white p-3 space-y-1 ${warn ? "border-red-300" : "border-amber-200"}`}
+    <HoldShell
+      tone={tone}
+      badge={badge}
+      title={<HoldTitle prefix={`Pedido #${label(item.orderNumber, item.orderId)}`} name={item.clientName || "Cliente"} />}
     >
-      <p className="text-sm font-semibold">
-        Pedido #{label(item.orderNumber, item.orderId)} · {item.clientName || "Cliente"}
-      </p>
-      <p className={`text-sm font-medium ${warn ? "text-red-700" : "text-amber-900"}`}>{view.headline}</p>
-      {item.orderTotal ? (
-        <p className="text-sm">Valor do pedido: {formatCurrency(Number(item.orderTotal))}</p>
+      <HoldHighlight tone={tone}>{view.headline}</HoldHighlight>
+      {item.orderTotal || view.senderName ? (
+        <HoldDetails
+          rows={[
+            ...(item.orderTotal ? [{ label: "Valor do pedido", value: formatCurrency(Number(item.orderTotal)) }] : []),
+            ...(view.senderName ? [{ label: "Enviado no grupo por", value: view.senderName }] : []),
+          ]}
+        />
       ) : null}
-      {view.senderName ? (
-        <p className="text-xs text-muted-foreground">Enviado no grupo por {view.senderName}.</p>
-      ) : null}
-      <p className="text-xs text-muted-foreground">{view.hint}</p>
-      <Button
-        type="button"
-        size="sm"
-        variant={warn ? "outline" : "default"}
-        className="min-h-11"
-        disabled={busy}
-        onClick={() => onConfirm(view.successToast)}
-      >
-        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-        {view.buttonLabel}
-      </Button>
-    </article>
+      <HoldNote>{view.hint}</HoldNote>
+      <HoldActions>
+        <Button
+          type="button"
+          size="sm"
+          variant={warn ? "outline" : "default"}
+          className={cn(
+            "min-h-11 w-full sm:w-auto",
+            warn ? "border-red-300 text-red-700 hover:bg-red-50 hover:border-red-400" : "",
+          )}
+          disabled={busy}
+          onClick={() => onConfirm(view.successToast)}
+        >
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+          {view.buttonLabel}
+        </Button>
+      </HoldActions>
+    </HoldShell>
   );
 }
