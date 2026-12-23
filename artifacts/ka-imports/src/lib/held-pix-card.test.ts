@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { heldPixGroupView, orderStatusLabel, proofSenderName } from "./held-pix-card";
+import { heldPixGroupView, kaProofStatementLine, orderStatusLabel, proofSenderName } from "./held-pix-card";
 
 const groupMessage =
   "Comprovante recebido no grupo interno (WhatsApp) pro pedido #3373. Aguardando conferência e aprovação do Wallace. Hash abc123def456… Remetente: Beatriz (5511917082244). Mensagem: 3EB0ABC.";
@@ -86,4 +86,28 @@ test("rótulo de status", () => {
   assert.equal(orderStatusLabel("awaiting_payment"), "aguardando pagamento");
   assert.equal(orderStatusLabel(""), "com status desconhecido");
   assert.equal(orderStatusLabel("weird"), "weird");
+});
+
+test("depois do extrato: casou diz que o extrato confirmou", () => {
+  const view = heldPixGroupView({ orderId: "o1", source: "whatsapp_group", orderStatus: "awaiting_payment", statementStatus: "matched" });
+  assert.equal(view?.kind, "group_pending");
+  assert.equal(view?.headline, "O extrato confirmou o Pix deste pedido.");
+  assert.equal(view?.buttonLabel, "Confirmar pagamento");
+});
+
+test("depois do extrato: conferência manual diz que não confirmou", () => {
+  const view = heldPixGroupView({ orderId: "o1", source: "whatsapp_group", orderStatus: "pending", statementStatus: "needs_review" });
+  assert.equal(view?.headline, "O extrato foi lido, mas não confirmou este Pix.");
+});
+
+test("repetido continua repetido mesmo com extrato", () => {
+  const view = heldPixGroupView({ orderId: "o1", source: "whatsapp_group", otherOrderNumber: "3360", statementStatus: "matched" });
+  assert.equal(view?.kind, "group_duplicate");
+});
+
+test("linha do aviso da Ka conforme o extrato", () => {
+  assert.match(kaProofStatementLine("matched") ?? "", /painel da Ka/);
+  assert.match(kaProofStatementLine("needs_review") ?? "", /não confirmou/);
+  assert.equal(kaProofStatementLine(null), null);
+  assert.equal(kaProofStatementLine("awaiting_statement"), null);
 });

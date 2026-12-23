@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { isMissingSchemaError } from "./admin-user-access";
 import { recordOrderActivity } from "./order-activity";
 import { paidAmountForConfirmedPix } from "./order-edit-surplus-policy";
+import { isProofHoldVisible } from "./proof-hold-visibility";
 import {
   decideDuplicatePayment,
   isLockContentionError,
@@ -504,8 +505,41 @@ export type PaymentHoldItem = {
   orderStatus: string | null;
   /** Total do pedido, pra conferir com o extrato (null na Ka). */
   orderTotal: string | null;
+  /**
+   * Conferência com extrato do comprovante do grupo: "matched" (o extrato
+   * confirmou o Pix), "needs_review" (o extrato foi lido e não confirmou)
+   * ou null (sem conferência registrada). "awaiting_statement" não chega
+   * aqui: esse aviso fica guardado até o extrato.
+   */
+  statementStatus: string | null;
   createdAt: string | null;
 };
+
+/** Status da conferência de extrato mais nova deste aviso (criada junto ou depois dele). */
+const HOLD_STATEMENT_STATUS_SQL = `(SELECT c.status FROM whatsapp_proof_statement_checks c
+   WHERE c.order_id = h.order_id AND c.created_at >= h.created_at
+   ORDER BY c.created_at DESC LIMIT 1)`;
+
+/**
+ * Roda a consulta com o status da conferência de extrato; sem a tabela de
+ * conferências (migration de extratos), roda sem ele e tudo aparece como antes.
+ */
+async function queryHoldRows(buildSql: (statementStatusSql: string) => string): Promise<Array<Record<string, unknown>>> {
+  try {
+    return await queryRows(buildSql(HOLD_STATEMENT_STATUS_SQL), []);
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+    return queryRows(buildSql("NULL"), []);
+  }
+}
+
+function visibleHoldRow(row: Record<string, unknown>): boolean {
+  return isProofHoldVisible({
+    source: text(row.source) || null,
+    otherOrderId: text(row.other_order_id) || null,
+    statementStatus: text(row.statement_status) || null,
+  });
+}
 
 async function savePaymentHold(input: {
   orderId: string;
@@ -550,18 +584,18 @@ async function savePaymentHold(input: {
 
 export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
   try {
-    const rows = await queryRows(
+    const rows = (await queryHoldRows((statementStatusSql) =>
       `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
               h.other_seller_name, h.message, h.source, h.created_at,
+              ${statementStatusSql} AS statement_status,
               o.order_number, o.client_name, o.seller_code, o.status AS order_status, o.total AS order_total
        FROM order_payment_holds h
        JOIN orders o ON o.id = h.order_id
        WHERE h.status = 'held'
          AND o.status NOT IN ('paid', 'completed')
        ORDER BY h.created_at DESC
-       LIMIT 50`,
-      [],
-    );
+       LIMIT 200`,
+    )).filter(visibleHoldRow).slice(0, 50);
     const names = await sellerNameMap(rows.map((row) => text(row.seller_code)));
     const items: PaymentHoldItem[] = rows.map((row) => {
       const sellerCode = normalizeSellerCode(row.seller_code);
@@ -581,6 +615,7 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
         source: text(row.source) || null,
         orderStatus: text(row.order_status) || null,
         orderTotal: row.order_total == null ? null : text(row.order_total),
+        statementStatus: text(row.statement_status) || null,
         createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
       };
     });
@@ -601,17 +636,17 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
  */
 async function listOpenKaProofHolds(): Promise<PaymentHoldItem[]> {
   try {
-    const rows = await queryRows(
+    const rows = (await queryHoldRows((statementStatusSql) =>
       `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
               h.other_seller_name, h.message, h.source, h.created_at,
+              ${statementStatusSql} AS statement_status,
               x.order_number, x.client_name
        FROM order_payment_holds h
        JOIN whatsapp_proof_external_orders x ON x.order_ref = h.order_id
        WHERE h.status = 'held' AND h.order_id LIKE 'ka:%'
        ORDER BY h.created_at DESC
-       LIMIT 50`,
-      [],
-    );
+       LIMIT 200`,
+    )).filter(visibleHoldRow).slice(0, 50);
     return rows.map((row) => ({
       orderId: text(row.order_id),
       store: "ka" as const,
@@ -628,6 +663,7 @@ async function listOpenKaProofHolds(): Promise<PaymentHoldItem[]> {
       source: text(row.source) || null,
       orderStatus: null,
       orderTotal: null,
+      statementStatus: text(row.statement_status) || null,
       createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
     }));
   } catch (err) {

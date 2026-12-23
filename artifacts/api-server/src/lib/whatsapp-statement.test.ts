@@ -12,6 +12,7 @@ import {
   parseStatementCsv,
   extractPayerFromDescription,
   storeDayOf,
+  statementCoversDay,
   payerNameMatches,
   readStatementInbound,
   resolveStatementSender,
@@ -551,4 +552,23 @@ test("linha escolhida pela data ainda respeita outro pedido em aberto de cliente
   ];
   const competitor = { windowStart: ORDER_659.windowStart, windowEnd: ORDER_659.windowEnd, customerName: "Maria Silva" };
   assert.equal(decideStatementMatch(ORDER_659, lines, [competitor]).kind, "needs_review");
+});
+
+test("extrato cobre o dia do comprovante só dentro do período lido", () => {
+  const period = { periodStart: "2026-12-18", periodEnd: "2026-12-21" };
+  assert.equal(statementCoversDay(period, "2026-12-18"), true);
+  assert.equal(statementCoversDay(period, "2026-12-21"), true);
+  assert.equal(statementCoversDay(period, "2026-12-22"), false);
+  assert.equal(statementCoversDay(period, "2026-12-17"), false);
+  // Instante do comprovante vira o dia de Brasília (23h UTC do dia 21 = 20h do dia 21).
+  assert.equal(statementCoversDay(period, "2026-12-21T23:00:00.000Z"), true);
+  // 02h UTC do dia 22 ainda é dia 21 em Brasília.
+  assert.equal(statementCoversDay(period, "2026-12-22T02:00:00.000Z"), true);
+  assert.equal(statementCoversDay(period, "2026-12-22T04:00:00.000Z"), false);
+});
+
+test("sem período ou sem dia, o extrato não cobre (segue aguardando)", () => {
+  assert.equal(statementCoversDay({ periodStart: null, periodEnd: "2026-12-21" }, "2026-12-20"), false);
+  assert.equal(statementCoversDay({ periodStart: "2026-12-18", periodEnd: null }, "2026-12-20"), false);
+  assert.equal(statementCoversDay({ periodStart: "2026-12-18", periodEnd: "2026-12-21" }, null), false);
 });

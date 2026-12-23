@@ -362,8 +362,11 @@ export async function handleProofGroupInbound(
   // v2: registra a conferência com os extratos que o Wallace manda no
   // grupo e já tenta casar o Pix com a base acumulada. Sem as tabelas da
   // migration de extratos, é no-op. Nunca confirma pagamento.
+  // Vale também pra pedido que já não aguarda pagamento (ex.: já pago):
+  // o card só aparece no admin depois que o extrato for lido e não
+  // confirmar o Pix. Comprovante repetido não entra aqui: aparece na hora.
   let statementStatus: "matched" | "needs_review" | "awaiting_statement" | "unavailable" | null = null;
-  if (hold === "inserted" && reason === "pending_approval") {
+  if (hold === "inserted" && (reason === "pending_approval" || reason === "order_not_awaiting_payment")) {
     const statement = await registerProofStatementCheck({
       orderId: target.orderRef,
       orderNumber,

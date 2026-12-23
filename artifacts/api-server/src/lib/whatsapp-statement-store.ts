@@ -11,6 +11,7 @@ import {
   proofGroupChatId,
   proofGroupConfig,
   proofStatementMatchedMessage,
+  proofStatementNotFoundMessage,
   proofStatementReviewMessage,
   type ProofGroupConfig,
   isKaOrderRef,
@@ -23,6 +24,7 @@ import {
   parseStatementCsv,
   readStatementInbound,
   resolveStatementSender,
+  statementCoversDay,
   statementLineDay,
   statementMatchWindow,
   storeDayOf,
@@ -378,6 +380,8 @@ type ProofCheckRow = {
 
 type OrderForStatement = {
   id: string;
+  /** Status do pedido (na Ka, o do retrato salvo quando o comprovante chegou). */
+  status: string;
   totalCents: number;
   createdAt: string | null;
   customerName: string | null;
@@ -390,13 +394,14 @@ async function loadOrderForStatement(orderId: string): Promise<OrderForStatement
     if (!external) return null;
     return {
       id: external.orderRef,
+      status: external.status,
       totalCents: external.totalCents,
       createdAt: external.createdAt,
       customerName: external.clientName,
     };
   }
   const [rows] = await pool.query(
-    `SELECT id, total, created_at, client_name FROM orders WHERE id = ? LIMIT 1`,
+    `SELECT id, status, total, created_at, client_name FROM orders WHERE id = ? LIMIT 1`,
     [orderId],
   );
   const row = asRows(rows)[0];
@@ -404,6 +409,7 @@ async function loadOrderForStatement(orderId: string): Promise<OrderForStatement
   const total = Number(row.total);
   return {
     id: String(row.id || ""),
+    status: String(row.status || ""),
     totalCents: Number.isFinite(total) ? Math.round(total * 100) : 0,
     createdAt: toIso(row.created_at),
     customerName: row.client_name == null ? null : String(row.client_name),
@@ -601,7 +607,61 @@ const REVIEW_REASON_TEXT: Record<StatementReviewReason, string> = {
   payer_missing: "o extrato não traz o nome do pagador",
   payer_mismatch: "nenhum Pix desse valor no extrato tem o nome do cliente do pedido",
   competing_order: "outro pedido do mesmo valor e mesmo nome também aguarda esse Pix",
+  not_in_statement: "o extrato que cobre o dia do comprovante não tem Pix livre desse valor",
 };
+
+const NOT_FOUND_NOTICE_MAX_AGE_MS = 3 * 86_400_000;
+
+function isRecentProof(createdAt: string | null, now = Date.now()): boolean {
+  const at = Date.parse(String(createdAt || ""));
+  return Number.isFinite(at) && now - at <= NOT_FOUND_NOTICE_MAX_AGE_MS;
+}
+
+/** Pedido já pago de fato: o comprovante do grupo só precisa bater com o extrato pra sair da tela. */
+const PAID_ORDER_STATUSES = new Set(["paid", "completed"]);
+
+/**
+ * Algum extrato lido (CSV) chegou DEPOIS deste comprovante e cobre o dia
+ * dele. Só aí "não achei o Pix" vira conferência manual; antes disso o
+ * comprovante segue aguardando, sem card no admin.
+ */
+async function statementCoversProof(check: ProofCheckRow): Promise<boolean> {
+  const proofDay = storeDayOf(check.createdAt);
+  if (!proofDay) return false;
+  const [rows] = await pool.query(
+    `SELECT s.period_start AS period_start, s.period_end AS period_end
+     FROM whatsapp_bank_statements s
+     WHERE s.parsed = 1
+       AND s.period_start IS NOT NULL
+       AND s.period_end IS NOT NULL
+       AND s.created_at >= (SELECT c.created_at FROM whatsapp_proof_statement_checks c WHERE c.id = ?)
+     ORDER BY s.created_at DESC
+     LIMIT 50`,
+    [check.id],
+  );
+  return asRows(rows).some((row) =>
+    statementCoversDay({ periodStart: dateOnly(row.period_start), periodEnd: dateOnly(row.period_end) }, proofDay));
+}
+
+/**
+ * Fecha, sem marcar nada como pago, o aviso de comprovante do grupo de um
+ * pedido que já estava pago e cujo Pix o extrato confirmou. Só mexe em
+ * pendência do grupo (source whatsapp_group) que não é comprovante repetido.
+ */
+async function closeConfirmedPaidProofHold(orderId: string): Promise<number> {
+  try {
+    const [result] = await pool.query(
+      `UPDATE order_payment_holds
+       SET status = 'released', released_at = CURRENT_TIMESTAMP, released_by = ?
+       WHERE order_id = ? AND status = 'held' AND source = ? AND other_order_id IS NULL`,
+      ["extrato (pedido já pago)", orderId, PROOF_GROUP_SOURCE],
+    );
+    return mysqlAffectedRows(result);
+  } catch (err) {
+    if (isMissingSchemaError(err)) return 0;
+    throw err;
+  }
+}
 
 async function sendGroupNotice(message: string, event: Record<string, unknown>): Promise<void> {
   const config = proofGroupConfig();
@@ -632,24 +692,33 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
   const order = await loadOrderForStatement(check.orderId);
   if (!order || !order.createdAt) return "none";
   const lines = await loadCandidateLines(order.totalCents);
-  if (lines.length === 0) return "none";
-  const window = statementMatchWindow(order.createdAt, check.createdAt || order.createdAt);
-  const competitors = await loadCompetitors(check, order.totalCents);
-  const decision = decideStatementMatch(
-    {
-      amountCents: order.totalCents,
-      windowStart: window.windowStart,
-      windowEnd: window.windowEnd,
-      customerName: order.customerName,
-      proofAt: check.createdAt,
-    },
-    lines,
-    competitors,
-  );
-  if (decision.kind === "none") return "none";
+  let decision: ReturnType<typeof decideStatementMatch> = { kind: "none" };
+  if (lines.length > 0) {
+    const window = statementMatchWindow(order.createdAt, check.createdAt || order.createdAt);
+    const competitors = await loadCompetitors(check, order.totalCents);
+    decision = decideStatementMatch(
+      {
+        amountCents: order.totalCents,
+        windowStart: window.windowStart,
+        windowEnd: window.windowEnd,
+        customerName: order.customerName,
+        proofAt: check.createdAt,
+      },
+      lines,
+      competitors,
+    );
+  }
+  if (decision.kind === "none") {
+    // Sem Pix livre desse valor. Só vira conferência manual (e aparece no
+    // admin) quando já chegou um extrato que cobre o dia do comprovante.
+    if (!(order.totalCents > 0) || !(await statementCoversProof(check))) return "none";
+    decision = { kind: "needs_review", reason: "not_in_statement", lineCount: 0 };
+  }
 
   if (decision.kind === "needs_review") {
-    const detail = `Pix de ${formatBrl(order.totalCents)} no extrato, mas precisa de conferência manual: ${REVIEW_REASON_TEXT[decision.reason]}.`;
+    const detail = decision.reason === "not_in_statement"
+      ? `Pix de ${formatBrl(order.totalCents)} não apareceu no extrato. Precisa de conferência manual: ${REVIEW_REASON_TEXT[decision.reason]}.`
+      : `Pix de ${formatBrl(order.totalCents)} no extrato, mas precisa de conferência manual: ${REVIEW_REASON_TEXT[decision.reason]}.`;
     if (!(await markNeedsReview(check, detail))) return "none";
     await appendHoldStatementNote(check.orderId, `Extrato: ${detail}`);
     await recordStatementActivity({
@@ -668,10 +737,20 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
       lineCount: decision.lineCount,
     });
     // Aviso no grupo uma vez só, na transição pra "needs_review". Sem ✅.
-    await sendGroupNotice(proofStatementReviewMessage(check.orderNumber, storeOfOrderRef(check.orderId)), {
-      result: "group_reply_statement_review",
-      orderNumber: check.orderNumber,
-    });
+    // "Pix não apareceu" só avisa comprovante recente: na primeira leitura
+    // depois desta regra, comprovantes antigos que ficaram aguardando não
+    // enchem o grupo de avisos (o card no admin aparece do mesmo jeito).
+    const store = storeOfOrderRef(check.orderId);
+    const notFound = decision.reason === "not_in_statement";
+    if (!notFound || isRecentProof(check.createdAt)) {
+      const notice = notFound
+        ? proofStatementNotFoundMessage(check.orderNumber, store)
+        : proofStatementReviewMessage(check.orderNumber, store);
+      await sendGroupNotice(notice, {
+        result: "group_reply_statement_review",
+        orderNumber: check.orderNumber,
+      });
+    }
     return "needs_review";
   }
 
@@ -685,6 +764,12 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
     return "none";
   }
   await appendHoldStatementNote(check.orderId, `Extrato: ${detail}`);
+  // Pedido que já estava pago: o extrato confirmou o Pix, então o aviso do
+  // grupo sai da tela sozinho. Não marca nada como pago (já estava).
+  if (PAID_ORDER_STATUSES.has(String(order.status || "").trim().toLowerCase())) {
+    const closed = await closeConfirmedPaidProofHold(check.orderId);
+    statementLog({ result: "proof_hold_closed_already_paid", orderId: check.orderId, orderNumber: check.orderNumber, closed });
+  }
   await recordStatementActivity({
     orderId: check.orderId,
     type: "status",
@@ -713,8 +798,9 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
 
 /**
  * Registra a conferência de extrato de um comprovante recém-segurado e já
- * tenta o casamento com a base acumulada. Chamado pelo handler da v1 só
- * no caminho "pendente de aprovação". Falha aqui nunca derruba o fluxo do
+ * tenta o casamento com a base acumulada. Chamado pelo handler da v1 no
+ * caminho "pendente de aprovação" e no de pedido que não aguarda mais
+ * pagamento (ex.: já pago). Nunca pra comprovante repetido. Falha aqui nunca derruba o fluxo do
  * comprovante: sem as tabelas, é no-op com um aviso no log.
  */
 export async function registerProofStatementCheck(input: {

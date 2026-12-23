@@ -676,7 +676,9 @@ export type StatementReviewReason =
   | "multiple_lines"
   | "payer_missing"
   | "payer_mismatch"
-  | "competing_order";
+  | "competing_order"
+  /** Um extrato recebido depois do comprovante cobre o dia dele e não tem Pix desse valor livre. */
+  | "not_in_statement";
 
 export type StatementDecision =
   | { kind: "none" }
@@ -821,6 +823,23 @@ export function decideStatementMatch(
     insideWindow(at, other.windowStart, other.windowEnd) && payerNameMatches(other.customerName, line.payerName));
   if (disputed) return { kind: "needs_review", reason: "competing_order", lineCount: free.length };
   return { kind: "matched", line };
+}
+
+/**
+ * O extrato cobre o dia do comprovante: o período lido (primeira e última
+ * data de crédito) inclui esse dia. Quem chama garante que o extrato
+ * chegou DEPOIS do comprovante, pra não contar um Pix feito depois da
+ * exportação. Sem período ou sem dia, não cobre (segue aguardando).
+ */
+export function statementCoversDay(
+  period: { periodStart: string | null; periodEnd: string | null },
+  day: string | null,
+): boolean {
+  const target = storeDayOf(day);
+  const start = storeDayOf(period.periodStart);
+  const end = storeDayOf(period.periodEnd);
+  if (!target || !start || !end) return false;
+  return start <= target && target <= end;
 }
 
 /** Janela padrão do casamento: 1 dia antes da criação do pedido até o maior entre +7 dias do pedido e +1 dia da chegada do comprovante. */
