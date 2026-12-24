@@ -19,6 +19,7 @@ import {
 } from "./banco-mcp-pix";
 import { applyGroupStatementDeposits } from "./group-statement-deposits-store";
 import { insertStatementLinesGuarded, sweepAwaitingStatementChecks } from "./whatsapp-statement-store";
+import { mysqlRows } from "./mysql-rows";
 
 /**
  * Lado com rede e banco de dados da leitura de Pix pelo Banco MCP.
@@ -37,9 +38,9 @@ function syncLog(event: Record<string, unknown>): void {
   console.log("[Banco MCP][Pix]", JSON.stringify(event));
 }
 
+/** Aceita o resultado inteiro do mysql2 ([linhas, campos]) ou só as linhas. */
 function asRows(value: unknown): Array<Record<string, unknown>> {
-  const first = Array.isArray(value) ? value[0] : value;
-  return Array.isArray(first) ? first as Array<Record<string, unknown>> : [];
+  return mysqlRows(value);
 }
 
 type Target = { accountId: string; itemId: string | null };

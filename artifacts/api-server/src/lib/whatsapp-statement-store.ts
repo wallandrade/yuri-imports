@@ -46,6 +46,7 @@ import {
   type StatementLineCandidate,
   type StatementReviewReason,
 } from "./whatsapp-statement";
+import { mysqlRows } from "./mysql-rows";
 
 /**
  * Lado com banco dos extratos do grupo interno (v2 dos comprovantes).
@@ -87,8 +88,9 @@ function statementLog(event: Record<string, unknown>): void {
   console.log("[WhatsApp extratos]", JSON.stringify(event));
 }
 
+/** Aceita o resultado inteiro do mysql2 ([linhas, campos]) ou só as linhas. */
 function asRows(value: unknown): Array<Record<string, unknown>> {
-  return Array.isArray(value) ? value as Array<Record<string, unknown>> : [];
+  return mysqlRows(value);
 }
 
 /** Coluna DATE do MySQL → "YYYY-MM-DD" (o driver pode devolver Date à meia-noite local ou string). */

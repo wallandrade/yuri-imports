@@ -64,12 +64,6 @@ export function centsToMoneyString(cents: number): string {
   return `${Math.floor(value / 100)}.${String(value % 100).padStart(2, "0")}`;
 }
 
-/** Texto que o pedido manda pro txid do Pix: "YI" + número do pedido (ou id). */
-export function pixChaveTxidForOrder(orderNumber: number | null | undefined, orderId: string): string {
-  if (orderNumber != null && Number.isFinite(orderNumber)) return `YI${Math.floor(orderNumber)}`;
-  return `YI${String(orderId || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20)}`;
-}
-
 /** Centavos gravados no pedido, só quando é pedido de Pix pela chave (1–99). */
 export function orderPixUniqueCents(row: { pixUniqueCents?: number | string | null }): number {
   const n = Number(row.pixUniqueCents);
