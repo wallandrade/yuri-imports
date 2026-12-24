@@ -42,6 +42,69 @@ function intEnv(raw: string | undefined, fallback: number, min: number, max: num
   return Math.min(max, Math.max(min, Math.floor(n)));
 }
 
+/**
+ * De quanto em quanto tempo a loja pede ao Inter (pelo Banco MCP) uma busca
+ * nova dos lançamentos. Padrão 15 min (era 30). Mínimo 5 min; 0 = nunca pede.
+ * Para voltar ao de antes sem mexer no código: BANCO_MCP_FORCE_SYNC_MINUTES=30.
+ */
+export const DEFAULT_FORCE_SYNC_MINUTES = 15;
+export const MIN_FORCE_SYNC_MINUTES = 5;
+
+export function forceSyncMinutesFromEnv(raw: string | undefined): number {
+  const value = intEnv(raw, DEFAULT_FORCE_SYNC_MINUTES, 0, 24 * 60);
+  if (value === 0) return 0;
+  return Math.max(MIN_FORCE_SYNC_MINUTES, value);
+}
+
+/** Pausa dos pedidos de busca nova depois de uma recusa ou de a conexão travar. */
+export const FORCE_SYNC_PAUSE_MS = 2 * 60 * 60 * 1000;
+
+/** Estados da conexão com o Inter em que a loja para de pedir busca nova (precisa de você). */
+const FORCE_SYNC_STOP_STATUSES = new Set(["LOGIN_ERROR", "WAITING_USER_INPUT", "OUTDATED", "WAITING_USER_ACTION"]);
+
+export type ForceSyncDecision =
+  | "request"
+  | "off"
+  | "no_item"
+  | "updating"
+  | "paused"
+  | "connection_needs_user"
+  | "recent_bank_update"
+  | "recent_request";
+
+/**
+ * Decide se esta rodada pede busca nova ao Inter. Pede só quando: está
+ * ligado, a conexão está boa (não está atualizando nem pedindo ação sua),
+ * não está em pausa, a última atualização do banco passou do prazo e o
+ * último pedido da loja também.
+ */
+export function forceSyncDecision(input: {
+  nowMs: number;
+  forceSyncMinutes: number;
+  itemId: string | null;
+  itemStatus: string | null;
+  lastUpdatedAt: string | null;
+  lastRequestAtMs: number;
+  pausedUntilMs: number;
+}): ForceSyncDecision {
+  if (input.forceSyncMinutes <= 0) return "off";
+  if (!input.itemId) return "no_item";
+  const status = String(input.itemStatus || "").toUpperCase();
+  if (status === "UPDATING") return "updating";
+  if (FORCE_SYNC_STOP_STATUSES.has(status)) return "connection_needs_user";
+  if (input.nowMs < input.pausedUntilMs) return "paused";
+  const gap = input.forceSyncMinutes * 60_000;
+  const last = Date.parse(String(input.lastUpdatedAt || ""));
+  if (Number.isFinite(last) && input.nowMs - last < gap) return "recent_bank_update";
+  if (input.lastRequestAtMs > 0 && input.nowMs - input.lastRequestAtMs < gap) return "recent_request";
+  return "request";
+}
+
+/** A conexão travou (pede ação sua): para de pedir busca nova por um tempo. */
+export function forceSyncStatusNeedsUser(status: string | null | undefined): boolean {
+  return FORCE_SYNC_STOP_STATUSES.has(String(status || "").toUpperCase());
+}
+
 export function bancoMcpConfig(env: NodeJS.ProcessEnv = process.env): BancoMcpConfig | null {
   const off = String(env.BANCO_MCP_PIX ?? "1").trim().toLowerCase();
   if (off === "0" || off === "false" || off === "off") return null;
@@ -54,7 +117,7 @@ export function bancoMcpConfig(env: NodeJS.ProcessEnv = process.env): BancoMcpCo
     accountId: /^[0-9a-f-]{16,64}$/i.test(accountId) ? accountId : null,
     intervalMs: intEnv(env.BANCO_MCP_SYNC_INTERVAL_MS, DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, 24 * 60 * 60 * 1000),
     lookbackDays: intEnv(env.BANCO_MCP_LOOKBACK_DAYS, 3, 1, 10),
-    forceSyncMinutes: intEnv(env.BANCO_MCP_FORCE_SYNC_MINUTES, 30, 0, 24 * 60),
+    forceSyncMinutes: forceSyncMinutesFromEnv(env.BANCO_MCP_FORCE_SYNC_MINUTES),
     webhookSecret: webhookSecret.length >= 16 ? webhookSecret : null,
   };
 }
