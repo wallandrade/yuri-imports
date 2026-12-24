@@ -70,7 +70,7 @@ test("config: desligado sem chave, ligado com chave, BANCO_MCP_PIX=0 desliga", (
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k" })?.intervalMs, 60000, "padrão 1 min");
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_SYNC_INTERVAL_MS: "600000" })?.intervalMs, 600000);
   assert.equal(config.lookbackDays, 3);
-  assert.equal(config.forceSyncMinutes, 15, "busca nova no Inter: padrão 15 min");
+  assert.equal(config.forceSyncMinutes, 0, "busca nova no Inter: desligada por padrão (cota do Open Finance)");
   assert.equal(config.webhookSecret, null);
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_WEBHOOK_SECRET: "curto" })?.webhookSecret, null, "segredo curto não vale");
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_ACCOUNT_ID: "../x" })?.accountId, null);
@@ -339,14 +339,14 @@ test("pausa depois de leitura recusada: 429 espera o Retry-After (mín. 2 min), 
 });
 
 test("busca nova no Inter: padrão 15 min, mínimo 5, 0 desliga, 30 volta ao de antes", () => {
-  assert.equal(forceSyncMinutesFromEnv(undefined), 15);
-  assert.equal(forceSyncMinutesFromEnv(""), 15);
-  assert.equal(forceSyncMinutesFromEnv("10"), 10);
-  assert.equal(forceSyncMinutesFromEnv("5"), 5);
-  assert.equal(forceSyncMinutesFromEnv("2"), 5, "abaixo de 5 vira 5");
+  assert.equal(forceSyncMinutesFromEnv(undefined), 0, "sem variável: não pede busca nova");
+  assert.equal(forceSyncMinutesFromEnv(""), 0);
   assert.equal(forceSyncMinutesFromEnv("0"), 0, "0 = nunca pede");
-  assert.equal(forceSyncMinutesFromEnv("30"), 30);
-  assert.equal(forceSyncMinutesFromEnv("abc"), 15);
+  assert.equal(forceSyncMinutesFromEnv("15"), 180, "abaixo de 3 h vira 3 h (cota de ~240 por mês)");
+  assert.equal(forceSyncMinutesFromEnv("5"), 180);
+  assert.equal(forceSyncMinutesFromEnv("180"), 180);
+  assert.equal(forceSyncMinutesFromEnv("240"), 240);
+  assert.equal(forceSyncMinutesFromEnv("abc"), 0);
 });
 
 test("busca nova no Inter: só pede com conexão boa, fora de pausa e depois do prazo", () => {

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useRoute, useLocation } from "wouter";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/button";
-import { Copy, CheckCircle2, Clock, AlertCircle, MessageCircle, Loader2, QrCode } from "lucide-react";
+import { Copy, CheckCircle2, Clock, AlertCircle, MessageCircle, Loader2, QrCode, Paperclip } from "lucide-react";
 import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
 import { useGetPixStatus, useGeneratePix } from "@workspace/api-client-react";
 import { pixPaymentView } from "@/lib/pix-payment-view";
+import { pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder, type ProofSendMode } from "@/lib/pix-proof-share";
 import { checkoutPathForSlug, fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -50,6 +51,12 @@ export default function PixPayment() {
   const [waitingAfterCopy, setWaitingAfterCopy] = useState(false);
   const [showCodeAgain, setShowCodeAgain] = useState(false);
   const waitingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // "Já fiz o pagamento" (Pix pela chave da loja): anexar o comprovante e
+  // avisar o vendedor no WhatsApp. O comprovante não vai para a loja.
+  const [proofOpen, setProofOpen] = useState(false);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
+  const [proofSent, setProofSent] = useState<ProofSendMode | null>(null);
 
   useEffect(() => () => {
     if (waitingTimer.current) clearTimeout(waitingTimer.current);
@@ -200,72 +207,63 @@ export default function PixPayment() {
     return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   };
 
+  const paidMessage = (closing?: string) =>
+    pixPaidMessage(
+      storedPaidOrder(localStorage.getItem("successOrder"), storedPix?.orderId),
+      storedPix?.orderId,
+      formatCurrency,
+      closing,
+    );
+
   const handleSupportClick = () => {
-    let msg = storedPix?.orderId
-      ? `Olá! Realizei o pagamento via PIX e gostaria de confirmar.\n*Pedido:* ${storedPix.orderId}`
-      : `Olá! Realizei o pagamento via PIX e gostaria de confirmar.`;
+    window.open(makeWhatsAppLink(paidMessage()), "_blank", "noopener,noreferrer");
+  };
 
-    // Try to enrich message with full order details from localStorage
-    try {
-      const raw = localStorage.getItem("successOrder");
-      if (raw) {
-        const order = JSON.parse(raw) as {
-          orderId: string;
-          clientName: string;
-          clientPhone: string;
-          clientEmail: string;
-          clientDocument: string;
-          address: { street: string; number: string; complement: string; neighborhood: string; city: string; state: string; cep: string };
-          products: Array<{ name: string; quantity: number; price: number }>;
-          shippingType: string;
-          shippingCost: number;
-          includeInsurance: boolean;
-          insuranceAmount: number;
-          subtotal: number;
-          discountAmount: number;
-          couponCode: string;
-          total: number;
-          pixUniqueCents?: number;
-        };
-
-        const addressFull = [
-          `${order.address.street}, ${order.address.number}`,
-          order.address.complement,
-          order.address.neighborhood,
-          `${order.address.city}/${order.address.state}`,
-          `CEP ${order.address.cep}`,
-        ].filter(Boolean).join(", ");
-
-        const itemsText = order.products
-          .map((p) => `  • ${p.quantity}x ${p.name} — ${formatCurrency(p.price * p.quantity)}`)
-          .join("\n");
-
-        msg =
-          `✅ *Pagamento PIX Realizado — Yury*\n\n` +
-          `*Nº do Pedido:* ${order.orderId}\n` +
-          `*Cliente:* ${order.clientName}\n` +
-          `*CPF:* ${order.clientDocument}\n` +
-          `*Telefone:* ${order.clientPhone}\n` +
-          `*E-mail:* ${order.clientEmail}\n\n` +
-          `*Endereço de Entrega:*\n  ${addressFull}\n\n` +
-          `*Produtos:*\n${itemsText}\n\n` +
-          `*Subtotal:* ${formatCurrency(order.subtotal)}\n` +
-          `*Frete (${order.shippingType}):* ${formatCurrency(order.shippingCost)}\n` +
-          (order.includeInsurance ? `*Seguro de Envio:* Sim (+${formatCurrency(order.insuranceAmount)})\n` : "") +
-          (order.discountAmount > 0
-            ? `*Desconto${order.couponCode ? ` (${order.couponCode})` : ""}:* -${formatCurrency(order.discountAmount)}\n`
-            : "") +
-          (order.pixUniqueCents && order.pixUniqueCents > 0
-            ? `*Centavos de identificação do Pix:* +${formatCurrency(order.pixUniqueCents / 100)}\n`
-            : "") +
-          `*Total Pago:* ${formatCurrency(order.total)}\n\n` +
-          `Pagamento realizado via PIX. Aguardo confirmação!`;
-      }
-    } catch {
-      // Fall back to simple message
+  const handleProofFile = (file: File | null) => {
+    setProofSent(null);
+    if (!file) {
+      setProofFile(null);
+      setProofError(null);
+      return;
     }
+    const problem = proofFileProblem(file);
+    setProofError(problem);
+    setProofFile(problem ? null : file);
+  };
 
-    window.open(makeWhatsAppLink(msg), "_blank", "noopener,noreferrer");
+  // Abre a conversa do vendedor com a mensagem; o cliente anexa o comprovante lá.
+  const openSellerChat = () => {
+    window.open(makeWhatsAppLink(paidMessage(proofMessageTail("chat"))), "_blank", "noopener,noreferrer");
+    setProofSent("chat");
+  };
+
+  const handleNotifySeller = async () => {
+    const file = proofFile;
+    if (!file) {
+      setProofError(proofFileProblem(null));
+      return;
+    }
+    let canShareFiles = false;
+    try {
+      canShareFiles = typeof navigator !== "undefined"
+        && typeof navigator.canShare === "function"
+        && typeof navigator.share === "function"
+        && navigator.canShare({ files: [file] });
+    } catch {
+      canShareFiles = false;
+    }
+    if (proofSendMode({ hasFile: true, canShareFiles }) === "chat") {
+      openSellerChat();
+      return;
+    }
+    try {
+      await navigator.share({ files: [file], text: paidMessage(proofMessageTail("share")) });
+      setProofError(null);
+      setProofSent("share");
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === "AbortError") return; // o cliente fechou o menu
+      setProofError("Não deu para compartilhar o arquivo daqui. Abra a conversa com seu vendedor abaixo e anexe o comprovante lá.");
+    }
   };
 
   const isLoading = timeLeft === null;
@@ -304,6 +302,8 @@ export default function PixPayment() {
   };
 
   const qrSource = getQRSource();
+  // Pix pela chave da loja (tem o valor exato com centavos): o cliente avisa o vendedor com o comprovante.
+  const isChavePix = typeof storedPix?.pixAmount === "number" && storedPix.pixAmount > 0;
 
   return (
     <AppLayout minimal>
@@ -448,14 +448,77 @@ export default function PixPayment() {
                   </p>
                 ) : null}
 
-                <button
-                  type="button"
-                  onClick={handleSupportClick}
-                  className="flex items-center justify-center gap-2 text-sm text-green-700 font-medium hover:text-green-800 transition-colors"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  Já paguei e não atualizou? Fale conosco
-                </button>
+                {isChavePix ? (
+                  proofOpen ? (
+                    <div className="w-full rounded-2xl border border-border bg-muted/30 p-5 space-y-4">
+                      <div className="space-y-1 text-center">
+                        <p className="text-lg font-bold text-foreground">Envie o comprovante ao seu vendedor</p>
+                        <p className="text-xs text-muted-foreground">
+                          Ele confere o comprovante e marca o seu pedido como pago no site.
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="text-sm font-semibold text-foreground">1. Anexe o comprovante do Pix</p>
+                        <label className="flex items-center justify-center gap-2 w-full h-12 rounded-xl border-2 border-dashed border-border bg-white text-sm font-medium text-foreground cursor-pointer hover:border-primary">
+                          <Paperclip className="w-4 h-4" />
+                          <span className="truncate max-w-[14rem]">{proofFile ? proofFile.name : "Escolher foto ou PDF"}</span>
+                          <input
+                            type="file"
+                            accept="image/*,application/pdf"
+                            className="sr-only"
+                            onChange={(e) => handleProofFile(e.target.files?.[0] ?? null)}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="text-sm font-semibold text-foreground">2. Avise o seu vendedor</p>
+                        <Button className="w-full gap-2 bg-green-600 hover:bg-green-700 text-white" onClick={() => { void handleNotifySeller(); }}>
+                          <MessageCircle className="w-4 h-4" />
+                          Avisar meu vendedor no WhatsApp
+                        </Button>
+                      </div>
+
+                      {proofError ? (
+                        <p className="text-sm text-destructive text-center" role="alert">{proofError}</p>
+                      ) : null}
+
+                      {proofSent === "share" ? (
+                        <p className="text-sm text-green-700 text-center" role="status">
+                          Pronto! Escolha a conversa do seu vendedor para enviar. Quando ele marcar o pedido como pago, esta tela muda sozinha.
+                        </p>
+                      ) : null}
+                      {proofSent === "chat" ? (
+                        <p className="text-sm text-green-700 text-center" role="status">
+                          Na conversa com o seu vendedor, toque no clipe e envie o comprovante. Quando ele marcar o pedido como pago, esta tela muda sozinha.
+                        </p>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={openSellerChat}
+                        className="w-full text-sm font-medium text-primary underline underline-offset-4"
+                      >
+                        Abrir a conversa com meu vendedor
+                      </button>
+                    </div>
+                  ) : (
+                    <Button size="lg" className="w-full gap-2" onClick={() => setProofOpen(true)}>
+                      <CheckCircle2 className="w-5 h-5" />
+                      Já fiz o pagamento
+                    </Button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSupportClick}
+                    className="flex items-center justify-center gap-2 text-sm text-green-700 font-medium hover:text-green-800 transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    Já paguei e não atualizou? Fale conosco
+                  </button>
+                )}
               </div>
             )}
           </div>

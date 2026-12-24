@@ -30,7 +30,7 @@ export type BancoMcpConfig = {
   accountId: string | null;
   intervalMs: number;
   lookbackDays: number;
-  /** Pede atualização ao banco quando a última leitura passou disso (minutos). 0 = nunca pede. */
+  /** Pede atualização ao banco quando a última leitura passou disso (minutos). 0 = nunca pede (padrão). */
   forceSyncMinutes: number;
   /** Segredo do aviso (webhook) do Banco MCP. Sem ele, o endereço do aviso responde 404. */
   webhookSecret: string | null;
@@ -43,12 +43,19 @@ function intEnv(raw: string | undefined, fallback: number, min: number, max: num
 }
 
 /**
- * De quanto em quanto tempo a loja pede ao Inter (pelo Banco MCP) uma busca
- * nova dos lançamentos. Padrão 15 min (era 30). Mínimo 5 min; 0 = nunca pede.
- * Para voltar ao de antes sem mexer no código: BANCO_MCP_FORCE_SYNC_MINUTES=30.
+ * Pedido de busca nova ao Inter (pelo Banco MCP). DESLIGADO por padrão.
+ *
+ * O Open Finance deixa o banco ser buscado só umas 240 vezes por mês para os
+ * lançamentos (por CPF e banco), contando as buscas automáticas do próprio
+ * Banco MCP. Cada pedido da loja gasta uma. Quando a cota acaba, os Pix novos
+ * param de aparecer até o mês seguinte. Por isso a loja só lê o que o Banco MCP
+ * já tem (essa leitura não gasta a cota) e não pede busca nova.
+ *
+ * Para ligar de novo: BANCO_MCP_FORCE_SYNC_MINUTES com 180 ou mais (no máximo
+ * 8 por dia). Valores menores viram 180; 0 ou vazio = nunca pede.
  */
-export const DEFAULT_FORCE_SYNC_MINUTES = 15;
-export const MIN_FORCE_SYNC_MINUTES = 5;
+export const DEFAULT_FORCE_SYNC_MINUTES = 0;
+export const MIN_FORCE_SYNC_MINUTES = 180;
 
 export function forceSyncMinutesFromEnv(raw: string | undefined): number {
   const value = intEnv(raw, DEFAULT_FORCE_SYNC_MINUTES, 0, 24 * 60);
