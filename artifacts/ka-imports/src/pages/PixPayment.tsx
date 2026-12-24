@@ -1,14 +1,17 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useRoute, useLocation } from "wouter";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/button";
-import { Copy, CheckCircle2, Clock, AlertCircle, MessageCircle, Loader2 } from "lucide-react";
+import { Copy, CheckCircle2, Clock, AlertCircle, MessageCircle, Loader2, QrCode } from "lucide-react";
 import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
 import { useGetPixStatus, useGeneratePix } from "@workspace/api-client-react";
+import { pixPaymentView } from "@/lib/pix-payment-view";
 import { checkoutPathForSlug, fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+/** Espera depois de copiar o código antes de mostrar "Aguardando pagamento". */
+const PIX_WAITING_AFTER_COPY_MS = 3000;
 
 interface StoredPix {
   transactionId: string;
@@ -42,6 +45,15 @@ export default function PixPayment() {
   const [storedPix, setStoredPix] = useState<StoredPix | null>(null);
   const [isCopied, setIsCopied] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
+  // Depois de copiar o código, a tela passa para "Aguardando pagamento"
+  // (o cliente foi pagar no app do banco). "Ver código Pix novamente" volta.
+  const [waitingAfterCopy, setWaitingAfterCopy] = useState(false);
+  const [showCodeAgain, setShowCodeAgain] = useState(false);
+  const waitingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (waitingTimer.current) clearTimeout(waitingTimer.current);
+  }, []);
 
   const { mutate: generatePix } = useGeneratePix();
 
@@ -116,6 +128,11 @@ export default function PixPayment() {
       setIsCopied(true);
       toast.success("Código PIX copiado!");
       setTimeout(() => setIsCopied(false), 2000);
+      if (waitingTimer.current) clearTimeout(waitingTimer.current);
+      waitingTimer.current = setTimeout(() => {
+        setShowCodeAgain(false);
+        setWaitingAfterCopy(true);
+      }, PIX_WAITING_AFTER_COPY_MS);
     } catch {
       toast.error("Falha ao copiar código");
     }
@@ -270,6 +287,9 @@ export default function PixPayment() {
   // pagamento ainda é confirmado pela loja; a tela só avisa que chegou.
   const depositFound = Boolean((statusData as unknown as { depositFound?: boolean } | undefined)?.depositFound);
   const isExpired = timeLeft === 0 && !depositFound;
+  // QR e copia e cola somem depois de copiar (ou com o Pix já recebido),
+  // a não ser que o cliente peça pra ver de novo.
+  const { hideCode, showWaitingPanel } = pixPaymentView({ waitingAfterCopy, showCodeAgain, depositFound });
 
   const getQRSource = () => {
     if (storedPix?.pixBase64 && storedPix.pixBase64.length > 10) {
@@ -345,6 +365,34 @@ export default function PixPayment() {
                   </div>
                 ) : null}
 
+                {/* Aguardando pagamento (depois de copiar o código) */}
+                {showWaitingPanel ? (
+                  <div className="flex flex-col items-center text-center gap-4 py-4" role="status" aria-live="polite">
+                    <div className="relative w-24 h-24 flex items-center justify-center">
+                      <span className="absolute inset-0 rounded-full border-4 border-green-100 border-t-green-600 animate-spin" />
+                      <QrCode className="w-10 h-10 text-green-600 animate-pulse" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-xl font-bold text-foreground">Aguardando pagamento</p>
+                      <p className="text-sm text-muted-foreground">
+                        Pague no app do seu banco com o código copiado. Assim que o Pix for confirmado, esta tela muda sozinha.
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {hideCode ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowCodeAgain(true)}
+                    className="w-full text-sm font-medium text-primary underline underline-offset-4"
+                  >
+                    Ver código Pix novamente
+                  </button>
+                ) : null}
+
+                {!hideCode ? (
+                <>
                 {/* QR Code */}
                 <div className="bg-white p-4 rounded-3xl shadow-md border-2 border-border mx-auto w-64 h-64 flex items-center justify-center overflow-hidden">
                   {qrSource ? (
@@ -389,12 +437,16 @@ export default function PixPayment() {
                     <p className="text-xs text-amber-700">Use o botão abaixo para falar com o suporte e concluir o pagamento.</p>
                   </div>
                 ) : null}
+                </>
+                ) : null}
 
-                <p className="text-center text-sm text-muted-foreground">
-                  {depositFound
-                    ? "Recebemos o seu Pix. Assim que a loja confirmar, esta tela muda sozinha."
-                    : "Aguardando confirmação do pagamento. Esta tela será atualizada automaticamente."}
-                </p>
+                {!showWaitingPanel ? (
+                  <p className="text-center text-sm text-muted-foreground">
+                    {depositFound
+                      ? "Recebemos o seu Pix. Assim que a loja confirmar, esta tela muda sozinha."
+                      : "Aguardando confirmação do pagamento. Esta tela será atualizada automaticamente."}
+                  </p>
+                ) : null}
 
                 <button
                   type="button"
