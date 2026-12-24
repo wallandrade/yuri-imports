@@ -793,6 +793,7 @@ router.post("/checkout/pix", async (req, res) => {
         remainingToPay: 0,
         sellerCode: resolvedSellerCode,
         sellerWhatsapp: assignedSeller.whatsapp,
+        sellerName: assignedSeller.name,
       });
       return;
     }
@@ -874,6 +875,7 @@ router.post("/checkout/pix", async (req, res) => {
       expiresAt,
       sellerCode: resolvedSellerCode,
       sellerWhatsapp: assignedSeller.whatsapp,
+      sellerName: assignedSeller.name,
     });
   } catch (err) {
     console.error(`[CHECKOUT/PIX:${requestId}] Unexpected error:`, err);

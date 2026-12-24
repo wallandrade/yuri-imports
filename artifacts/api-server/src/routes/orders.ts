@@ -1607,6 +1607,7 @@ router.post("/orders", async (req, res) => {
       paymentMethod: method,
       sellerCode:    resolvedSellerCode,
       sellerWhatsapp: assignedSeller.whatsapp,
+      sellerName: assignedSeller.name,
       affiliateCode: affiliateUserId ? normalizedAffiliateCode : null,
       guestAccessToken,
       isGuestOrder: !customerSession,
