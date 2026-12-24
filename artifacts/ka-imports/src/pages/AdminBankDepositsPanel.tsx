@@ -75,7 +75,7 @@ export default function AdminBankDepositsPanel({ authHeaders, onUnauthorized, on
     const label = `#${r.orderNumber ?? r.orderId.slice(0, 8)}`;
     if (
       !window.confirm(
-        `Desfazer depósito do pedido ${label}?\n\nO vínculo com o extrato será removido. O crédito poderá aparecer de novo no Extrato.${r.fitid?.startsWith("wa-csv:") ? " O extrato do grupo não vincula este pedido de novo sozinho." : ""} Não altera o status de pagamento do pedido.`,
+        `Desfazer depósito do pedido ${label}?\n\nO vínculo com o extrato será removido. O crédito poderá aparecer de novo no Extrato.${r.fitid?.startsWith("wa-csv:") || r.fitid?.startsWith("bmcp:") ? " O extrato do grupo e a leitura do Banco MCP não vinculam este pedido de novo sozinhos." : ""} Não altera o status de pagamento do pedido.`,
       )
     ) {
       return;
@@ -177,7 +177,7 @@ export default function AdminBankDepositsPanel({ authHeaders, onUnauthorized, on
                         #{r.orderNumber ?? r.orderId.slice(0, 8)}
                       </button>
                       <div className="text-[11px] text-muted-foreground font-mono truncate max-w-[140px]">
-                        {r.fitid?.startsWith("wa-csv:") ? "Extrato do grupo" : r.fitid || "—"}
+                        {r.fitid?.startsWith("wa-csv:") ? "Extrato do grupo" : r.fitid?.startsWith("bmcp:") ? "Banco MCP (Inter)" : r.fitid || "—"}
                       </div>
                     </td>
                     <td className="py-2.5 pr-3">{r.clientName}</td>

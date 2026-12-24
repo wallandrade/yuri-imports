@@ -30,19 +30,39 @@ import {
 
 export const GROUP_CSV_FITID_PREFIX = "wa-csv:";
 
+/**
+ * Pix lido direto do Inter pelo Banco MCP (banco-mcp-pix.ts). A linha tem
+ * dedupe_key "bmcp:<id do banco>" e o depósito ganha FITID "bmcp:" + hash.
+ * Conta como extrato "do grupo" pra desfazer (não vincula de novo sozinho),
+ * mas é uma ORIGEM separada do CSV na trava "um Pix, um pedido".
+ */
+export const BANCO_MCP_LINE_PREFIX = "bmcp:";
+export const BANCO_MCP_FITID_PREFIX = "bmcp:";
+
 /** Status gravado quando o admin desfaz um depósito vindo do grupo: o grupo não vincula esse pedido de novo sozinho. */
 export const GROUP_DEPOSIT_UNDONE_STATUS = "group_undone";
 
 /** Janela (dias) da conciliação automática — o mesmo padrão da tela do OFX. */
 export const GROUP_DEPOSIT_WINDOW_DAYS = 5;
 
-export function groupStatementLineFitid(dedupeKey: string): string {
-  const hash = crypto.createHash("sha256").update(String(dedupeKey || "")).digest("hex").slice(0, 40);
-  return `${GROUP_CSV_FITID_PREFIX}${hash}`;
+export function isBancoMcpLineKey(dedupeKey: string | null | undefined): boolean {
+  return String(dedupeKey || "").startsWith(BANCO_MCP_LINE_PREFIX);
 }
 
+export function groupStatementLineFitid(dedupeKey: string): string {
+  const hash = crypto.createHash("sha256").update(String(dedupeKey || "")).digest("hex").slice(0, 40);
+  const prefix = isBancoMcpLineKey(dedupeKey) ? BANCO_MCP_FITID_PREFIX : GROUP_CSV_FITID_PREFIX;
+  return `${prefix}${hash}`;
+}
+
+export function isBancoMcpFitid(fitid: string | null | undefined): boolean {
+  return String(fitid || "").startsWith(BANCO_MCP_FITID_PREFIX);
+}
+
+/** Depósito gravado sozinho a partir de extrato (CSV do grupo ou Pix lido pelo Banco MCP). */
 export function isGroupStatementFitid(fitid: string | null | undefined): boolean {
-  return String(fitid || "").startsWith(GROUP_CSV_FITID_PREFIX);
+  const value = String(fitid || "");
+  return value.startsWith(GROUP_CSV_FITID_PREFIX) || value.startsWith(BANCO_MCP_FITID_PREFIX);
 }
 
 /** Candidato a depósito manual (não PIX de gateway com transactionId). Mesma regra da Conciliação OFX. */
@@ -56,6 +76,12 @@ export function isManualInterDepositOrder(o: {
   // PIX loja com transactionId = cobrança gateway → fora da conciliação
   const tx = String(o.transactionId || "").trim();
   return !tx;
+}
+
+function creditMemoWithDocument(description: string | null, payerDocument: string | null | undefined): string | null {
+  const doc = String(payerDocument || "").replace(/\D/g, "");
+  if (doc.length !== 11 && doc.length !== 14) return description;
+  return description ? `${description} | doc ${doc}` : `doc ${doc}`;
 }
 
 /** Linhas de crédito do CSV no formato de crédito do OFX (dia do banco, nome do pagador). */
@@ -73,7 +99,9 @@ export function groupLinesToCredits(lines: StatementCreditLine[]): OfxCredit[] {
       amount: Math.round(line.amountCents) / 100,
       amountCents: line.amountCents,
       name: line.payerName,
-      memo: line.description,
+      // CPF/CNPJ do pagador (Banco MCP) entra no memo: a conciliação dá 100%
+      // quando bate com o documento do pedido (creditContainsClientDocument).
+      memo: creditMemoWithDocument(line.description, line.payerDocument),
       trnType: "CREDIT",
     });
   }
@@ -120,10 +148,16 @@ export function sameDepositAcrossSources(
   return a === b;
 }
 
-export type DepositSource = "ofx" | "group";
+export type DepositSource = "ofx" | "group" | "banco_mcp";
 
-function depositSource(fitid: string): DepositSource {
-  return isGroupStatementFitid(fitid) ? "group" : "ofx";
+export function depositSource(fitid: string): DepositSource {
+  if (isBancoMcpFitid(fitid)) return "banco_mcp";
+  return String(fitid || "").startsWith(GROUP_CSV_FITID_PREFIX) ? "group" : "ofx";
+}
+
+/** Origem de uma linha guardada do extrato, pela dedupe_key. */
+export function lineDepositSource(dedupeKey: string | null | undefined): DepositSource {
+  return isBancoMcpLineKey(dedupeKey) ? "banco_mcp" : "group";
 }
 
 /**
@@ -145,7 +179,6 @@ export function splitCreditsAlreadyApplied(
   }
   const usedFitids = new Set<string>(byFitid.keys());
   const linkedByFitid = new Map<string, AppliedDeposit>();
-  const otherSource = applied.filter((deposit) => deposit.fitid && depositSource(deposit.fitid) !== source);
   const consumed = new Set<AppliedDeposit>();
   const fresh: OfxCredit[] = [];
   for (const credit of credits) {
@@ -154,7 +187,12 @@ export function splitCreditsAlreadyApplied(
       linkedByFitid.set(credit.fitid, own);
       continue;
     }
-    const twin = otherSource.find((deposit) => !consumed.has(deposit) && sameDepositAcrossSources(credit, deposit));
+    // Origem do crédito: pelo FITID ("wa-csv:" / "bmcp:"); FITID de banco = OFX.
+    const creditSource = source === "ofx" ? "ofx" : depositSource(credit.fitid);
+    const twin = applied.find((deposit) => deposit.fitid
+      && depositSource(deposit.fitid) !== creditSource
+      && !consumed.has(deposit)
+      && sameDepositAcrossSources(credit, deposit));
     if (twin) {
       consumed.add(twin);
       usedFitids.add(credit.fitid);
@@ -216,8 +254,8 @@ export type StatementLineForDeposit = {
 
 /**
  * Depósito (ok/confirmed_100) gravado em OUTRO pedido com este mesmo Pix:
- * pelo FITID "wa-csv:" da linha, ou por um depósito do OFX de mesmo valor,
- * dia e primeiro nome. Depósito do próprio pedido não conta. Pedido da Ka
+ * pelo FITID da linha ("wa-csv:" ou "bmcp:"), ou por um depósito de OUTRA
+ * origem (OFX, CSV do grupo, Banco MCP) de mesmo valor, dia e primeiro nome. Depósito do próprio pedido não conta. Pedido da Ka
  * ("ka:<id>") nunca tem depósito neste banco, então qualquer depósito com
  * esse Pix é de outro pedido.
  */
@@ -227,10 +265,11 @@ export function depositOfLineOnOtherOrder(
   applied: AppliedDeposit[],
 ): AppliedDeposit | null {
   const fitid = line.dedupeKey ? groupStatementLineFitid(line.dedupeKey) : null;
+  const source = lineDepositSource(line.dedupeKey);
   for (const deposit of applied) {
     if (deposit.orderId === orderRef) continue;
     if (fitid && deposit.fitid === fitid) return deposit;
-    if (!isGroupStatementFitid(deposit.fitid) && line.postedDate
+    if (deposit.fitid && depositSource(deposit.fitid) !== source && line.postedDate
       && sameDepositAcrossSources(
         { amountCents: line.amountCents, postedAt: line.postedDate, name: line.payerName ?? null },
         deposit,
@@ -273,4 +312,71 @@ export function decideStatementMatchWithDeposits(
     return { kind: "needs_review", reason: "deposit_other_order", lineCount: blockedNamed };
   }
   return decision;
+}
+
+// ---------------------------------------------------------------------------
+// Um Pix, uma linha: CSV do grupo × Pix lido pelo Banco MCP
+// ---------------------------------------------------------------------------
+// O mesmo Pix pode chegar pelo CSV do grupo E pelo Banco MCP, com
+// dedupe_keys diferentes. Se as duas linhas fossem guardadas, dois
+// comprovantes (ou um comprovante e um depósito) poderiam usar o mesmo Pix.
+// Por isso a linha nova que for o mesmo Pix (mesmo valor, dia e primeiro
+// nome — ver sameDepositAcrossSources) de uma linha já guardada da OUTRA
+// origem não é guardada. A conta é por par: dois Pix iguais legítimos (mesmo
+// valor, dia e pessoa) de uma origem casam com dois da outra, não com um só.
+
+export type StoredLineForTwin = {
+  dedupeKey: string;
+  amountCents: number;
+  postedDate: string | null;
+  payerName: string | null;
+};
+
+type TwinLine = Pick<StatementCreditLine, "dedupeKey" | "amountCents" | "postedDate" | "payerName">;
+
+function sameLine(a: TwinLine | StoredLineForTwin, b: TwinLine | StoredLineForTwin): boolean {
+  return sameDepositAcrossSources(
+    { amountCents: a.amountCents, postedAt: String(a.postedDate || ""), name: a.payerName ?? null },
+    { amountCents: b.amountCents, postedAt: b.postedDate ?? null, payerName: b.payerName ?? null },
+  );
+}
+
+export function planLineTwins<T extends TwinLine>(
+  newLines: T[],
+  stored: StoredLineForTwin[],
+): { insert: T[]; twins: T[] } {
+  const storedKeys = new Set(stored.map((line) => line.dedupeKey));
+  const consumed = new Set<StoredLineForTwin>();
+  // Linhas já guardadas que já têm par na outra origem (de antes da trava ou
+  // de corrida) não contam de novo.
+  for (const own of stored) {
+    const ownSource = lineDepositSource(own.dedupeKey);
+    const pair = stored.find((other) => !consumed.has(other)
+      && other !== own
+      && lineDepositSource(other.dedupeKey) !== ownSource
+      && sameLine(own, other));
+    if (pair && !consumed.has(own)) {
+      consumed.add(pair);
+      consumed.add(own);
+    }
+  }
+  const insert: T[] = [];
+  const twins: T[] = [];
+  for (const line of newLines) {
+    if (storedKeys.has(line.dedupeKey.slice(0, 255))) {
+      insert.push(line); // já guardada: INSERT IGNORE não faz nada
+      continue;
+    }
+    const source = lineDepositSource(line.dedupeKey);
+    const twin = stored.find((other) => !consumed.has(other)
+      && lineDepositSource(other.dedupeKey) !== source
+      && sameLine(line, other));
+    if (twin) {
+      consumed.add(twin);
+      twins.push(line);
+      continue;
+    }
+    insert.push(line);
+  }
+  return { insert, twins };
 }
