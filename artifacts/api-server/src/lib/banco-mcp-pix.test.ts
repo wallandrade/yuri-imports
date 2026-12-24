@@ -4,6 +4,9 @@ import test from "node:test";
 
 import { reconcileBankStatement, type ReconcileOrderInput } from "./bank-statement-reconcile";
 import {
+  forceSyncDecision,
+  forceSyncMinutesFromEnv,
+  forceSyncStatusNeedsUser,
   bancoMcpBackoffMs,
   bancoMcpAccounts,
   bancoMcpConfig,
@@ -67,7 +70,7 @@ test("config: desligado sem chave, ligado com chave, BANCO_MCP_PIX=0 desliga", (
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k" })?.intervalMs, 60000, "padrão 1 min");
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_SYNC_INTERVAL_MS: "600000" })?.intervalMs, 600000);
   assert.equal(config.lookbackDays, 3);
-  assert.equal(config.forceSyncMinutes, 30);
+  assert.equal(config.forceSyncMinutes, 15, "busca nova no Inter: padrão 15 min");
   assert.equal(config.webhookSecret, null);
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_WEBHOOK_SECRET: "curto" })?.webhookSecret, null, "segredo curto não vale");
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_ACCOUNT_ID: "../x" })?.accountId, null);
@@ -333,4 +336,41 @@ test("pausa depois de leitura recusada: 429 espera o Retry-After (mín. 2 min), 
   assert.equal(bancoMcpBackoffMs("api_402"), 3600000);
   assert.equal(bancoMcpBackoffMs("error"), 0);
   assert.equal(bancoMcpBackoffMs(undefined), 0);
+});
+
+test("busca nova no Inter: padrão 15 min, mínimo 5, 0 desliga, 30 volta ao de antes", () => {
+  assert.equal(forceSyncMinutesFromEnv(undefined), 15);
+  assert.equal(forceSyncMinutesFromEnv(""), 15);
+  assert.equal(forceSyncMinutesFromEnv("10"), 10);
+  assert.equal(forceSyncMinutesFromEnv("5"), 5);
+  assert.equal(forceSyncMinutesFromEnv("2"), 5, "abaixo de 5 vira 5");
+  assert.equal(forceSyncMinutesFromEnv("0"), 0, "0 = nunca pede");
+  assert.equal(forceSyncMinutesFromEnv("30"), 30);
+  assert.equal(forceSyncMinutesFromEnv("abc"), 15);
+});
+
+test("busca nova no Inter: só pede com conexão boa, fora de pausa e depois do prazo", () => {
+  const now = Date.parse("2026-12-24T22:50:00.000Z");
+  const base = {
+    nowMs: now,
+    forceSyncMinutes: 5,
+    itemId: "item-1",
+    itemStatus: "UPDATED",
+    lastUpdatedAt: "2026-12-24T22:27:57.000Z",
+    lastRequestAtMs: 0,
+    pausedUntilMs: 0,
+  };
+  assert.equal(forceSyncDecision(base), "request");
+  assert.equal(forceSyncDecision({ ...base, forceSyncMinutes: 0 }), "off");
+  assert.equal(forceSyncDecision({ ...base, itemId: null }), "no_item");
+  assert.equal(forceSyncDecision({ ...base, itemStatus: "UPDATING" }), "updating");
+  assert.equal(forceSyncDecision({ ...base, itemStatus: "LOGIN_ERROR" }), "connection_needs_user");
+  assert.equal(forceSyncDecision({ ...base, itemStatus: "OUTDATED" }), "connection_needs_user");
+  assert.equal(forceSyncDecision({ ...base, pausedUntilMs: now + 1000 }), "paused");
+  assert.equal(forceSyncDecision({ ...base, lastUpdatedAt: "2026-12-24T22:47:00.000Z" }), "recent_bank_update");
+  assert.equal(forceSyncDecision({ ...base, lastRequestAtMs: now - 2 * 60_000 }), "recent_request");
+  assert.equal(forceSyncDecision({ ...base, lastRequestAtMs: now - 6 * 60_000 }), "request");
+  assert.equal(forceSyncDecision({ ...base, forceSyncMinutes: 30 }), "recent_bank_update");
+  assert.equal(forceSyncStatusNeedsUser("waiting_user_input"), true);
+  assert.equal(forceSyncStatusNeedsUser("UPDATED"), false);
 });
