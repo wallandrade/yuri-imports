@@ -19,8 +19,10 @@ export const BANCO_MCP_API_BASE = "https://api.mcp.ai/api/openfinance";
 export const BANCO_MCP_STATEMENT_SOURCE = "banco_mcp";
 export const BANCO_MCP_BANK_LABEL = "inter_banco_mcp";
 
-const MIN_INTERVAL_MS = 2 * 60 * 1000;
-const DEFAULT_INTERVAL_MS = 10 * 60 * 1000;
+// Leitura a cada 1 min (o Pix leva ~3 min pra aparecer no Banco MCP). Cada
+// leitura faz 3–4 chamadas; o limite do Banco MCP é 2 chamadas/s.
+const MIN_INTERVAL_MS = 60 * 1000;
+const DEFAULT_INTERVAL_MS = 60 * 1000;
 
 export type BancoMcpConfig = {
   apiKey: string;
@@ -55,6 +57,20 @@ export function bancoMcpConfig(env: NodeJS.ProcessEnv = process.env): BancoMcpCo
     forceSyncMinutes: intEnv(env.BANCO_MCP_FORCE_SYNC_MINUTES, 30, 0, 24 * 60),
     webhookSecret: webhookSecret.length >= 16 ? webhookSecret : null,
   };
+}
+
+/**
+ * Pausa depois de uma leitura recusada: limite de chamadas (429) espera o
+ * Retry-After (no mínimo 2 min); plano sem crédito/acesso (402) espera 1 h.
+ * Qualquer outro motivo não pausa (a próxima rodada tenta de novo).
+ */
+export function bancoMcpBackoffMs(reason: string | null | undefined, retryAfterSeconds?: number | null): number {
+  if (reason === "api_429") {
+    const retry = Number(retryAfterSeconds);
+    return Math.max(2 * 60 * 1000, Number.isFinite(retry) && retry > 0 ? Math.min(retry, 3600) * 1000 : 0);
+  }
+  if (reason === "api_402") return 60 * 60 * 1000;
+  return 0;
 }
 
 // ---------------------------------------------------------------------------

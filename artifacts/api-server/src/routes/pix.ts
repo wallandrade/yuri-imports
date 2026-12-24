@@ -23,7 +23,7 @@ import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { allocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
 import { rememberIssuedPixTransaction } from "../lib/pix-issue";
 import { settlePixAgainstDuplicate } from "../lib/duplicate-order-payment-store";
-import { isPixChaveTransactionId } from "../lib/pix-chave";
+import { isPixChaveTransactionId, pixChaveDepositFound } from "../lib/pix-chave";
 import { qrSvgDataUrl } from "../lib/qr-code";
 
 const router: IRouter = Router();
@@ -201,6 +201,8 @@ router.get("/pix/status/:transactionId", async (req, res) => {
         status: ordersTable.status,
         shippingType: ordersTable.shippingType,
         updatedAt: ordersTable.updatedAt,
+        bankDepositMatchStatus: ordersTable.bankDepositMatchStatus,
+        bankDepositFitid: ordersTable.bankDepositFitid,
       })
       .from(ordersTable)
       .where(eq(ordersTable.transactionId, transactionId))
@@ -253,6 +255,11 @@ router.get("/pix/status/:transactionId", async (req, res) => {
       transactionId,
       status,
       paidAt: null,
+      // Pix pela chave: o Pix já foi achado no extrato; o pagamento ainda é
+      // confirmado à mão. Só para transactionId "chave_…".
+      ...(isPixChaveTransactionId(transactionId)
+        ? { depositFound: pixChaveDepositFound(row ? { ...row, transactionId } : null) }
+        : {}),
     });
   } catch (err) {
     console.error("[PIX] status error:", err);
