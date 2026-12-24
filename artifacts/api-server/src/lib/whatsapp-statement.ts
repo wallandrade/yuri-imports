@@ -663,6 +663,8 @@ export type StatementLineCandidate = {
   payerName?: string | null;
   /** A linha já foi usada por outro comprovante (whatsapp_statement_line_claims). */
   claimed?: boolean;
+  /** Chave de dedupe da linha (dá o FITID "wa-csv:" do depósito do extrato do grupo). */
+  dedupeKey?: string | null;
 };
 
 /** Outro comprovante ainda em aberto que poderia disputar a mesma linha do extrato. */
@@ -678,7 +680,9 @@ export type StatementReviewReason =
   | "payer_mismatch"
   | "competing_order"
   /** Um extrato recebido depois do comprovante cobre o dia dele e não tem Pix desse valor livre. */
-  | "not_in_statement";
+  | "not_in_statement"
+  /** O Pix com o nome do cliente já virou "Depósito confirmado 100%" de OUTRO pedido (mesmo comprovante nas duas lojas?). */
+  | "deposit_other_order";
 
 export type StatementDecision =
   | { kind: "none" }

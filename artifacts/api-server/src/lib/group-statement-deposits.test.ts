@@ -3,6 +3,9 @@ import test from "node:test";
 
 import { reconcileBankStatement, type ReconcileOrderInput } from "./bank-statement-reconcile";
 import {
+  decideStatementMatchWithDeposits,
+  depositOfLineOnOtherOrder,
+  planClaimedCredits,
   GROUP_CSV_FITID_PREFIX,
   groupLinesToCredits,
   groupStatementLineFitid,
@@ -14,7 +17,7 @@ import {
   type AppliedDeposit,
 } from "./group-statement-deposits";
 import type { OfxCredit } from "./ofx-bank-statement";
-import { parseStatementCsv } from "./whatsapp-statement";
+import { parseStatementCsv, statementMatchWindow, type StatementLineCandidate } from "./whatsapp-statement";
 
 // Layout do CSV do Inter mandado no grupo (nomes trocados).
 const INTER_CSV = [
@@ -187,4 +190,100 @@ test("só pedido manual entra (PIX de gateway com transactionId fica de fora)", 
   assert.equal(isManualInterDepositOrder({ paymentMethod: "pix", transactionId: "abc" }), false);
   assert.equal(isManualInterDepositOrder({ paymentMethod: "whatsapp_pix", transactionId: "abc" }), true);
   assert.equal(isManualInterDepositOrder({ paymentMethod: "card_simulation" }), false);
+});
+
+// --- Um Pix, um pedido (cliente compra nas duas lojas com o mesmo comprovante) ---
+
+test("depósito do grupo: linha reservada por comprovante da Ka nunca vira depósito; da Yuri só pro mesmo pedido", () => {
+  const parsed = parseStatementCsv(INTER_CSV, "x.csv");
+  const credits = groupLinesToCredits(parsed.lines);
+  const joao = credits.find((c) => c.name === "João Pereira Souza")!;
+  const ana = credits.find((c) => c.amountCents === 125090)!;
+  const claims = new Map<string, string>([
+    [joao.fitid, "ka:3372"],
+    [ana.fitid, "yuri-ana"],
+  ]);
+  const plan = planClaimedCredits(credits, claims);
+  assert.deepEqual(plan.ownedElsewhere.map((c) => c.fitid), [joao.fitid]);
+  assert.deepEqual(plan.ownedByYuriOrder.map((o) => [o.credit.fitid, o.orderId]), [[ana.fitid, "yuri-ana"]]);
+  assert.equal(plan.free.length, 2);
+
+  // Mesmo com um pedido da Yuri de mesmo nome e valor, o Pix reservado pela Ka não entra.
+  const report = reconcileBankStatement({
+    credits: plan.free,
+    orders: [order({ id: "yuri-joao", clientName: "João Pereira Souza", totalCents: 65900 })],
+    dateWindowDays: 5,
+  });
+  assert.deepEqual(pickConfirmed100(report), []);
+
+  // Linha reservada pela Yuri: concilia só contra o dono da reserva.
+  const owned = plan.ownedByYuriOrder[0]!;
+  const own = reconcileBankStatement({
+    credits: [owned.credit],
+    orders: [order({ id: "yuri-ana", clientName: "Ana Paula Gonçalves", totalCents: 125090 })],
+    dateWindowDays: 5,
+  });
+  assert.deepEqual(pickConfirmed100(own).map((m) => m.orderId), ["yuri-ana"]);
+});
+
+function candidate(line: { dedupeKey: string; amountCents: number; postedDate: string; payerName: string | null }): StatementLineCandidate {
+  return {
+    id: `line-${line.dedupeKey}`,
+    statementId: "st-1",
+    bank: "Inter",
+    postedAt: `${line.postedDate}T00:00:00-03:00`,
+    postedDate: line.postedDate,
+    amountCents: line.amountCents,
+    transactionId: null,
+    payerName: line.payerName,
+    claimed: false,
+    dedupeKey: line.dedupeKey,
+  };
+}
+
+const JOAO_LINE = { dedupeKey: "amt:65900|2026-12-20|joao pereira souza|bal:1031800", amountCents: 65900, postedDate: "2026-12-20", payerName: "João Pereira Souza" };
+
+function proofInput(customerName: string) {
+  const window = statementMatchWindow("2026-12-19T15:00:00.000Z", "2026-12-20T18:00:00.000Z");
+  return { amountCents: 65900, customerName, proofAt: "2026-12-20T18:00:00.000Z", ...window };
+}
+
+test("comprovante: Pix que já é depósito do grupo em outro pedido não dá ✅ (vai pra conferência manual)", () => {
+  const applied = [deposit({ orderId: "yuri-joao", fitid: groupStatementLineFitid(JOAO_LINE.dedupeKey) })];
+  // Comprovante de pedido da Ka com o mesmo Pix.
+  const ka = decideStatementMatchWithDeposits(proofInput("João Pereira Souza"), [candidate(JOAO_LINE)], [], "ka:3372", applied);
+  assert.deepEqual(ka, { kind: "needs_review", reason: "deposit_other_order", lineCount: 1 });
+  // Outro pedido da Yuri também não.
+  const other = decideStatementMatchWithDeposits(proofInput("João Pereira Souza"), [candidate(JOAO_LINE)], [], "yuri-outro", applied);
+  assert.equal(other.kind, "needs_review");
+  // O próprio pedido do depósito casa normalmente.
+  const same = decideStatementMatchWithDeposits(proofInput("João Pereira Souza"), [candidate(JOAO_LINE)], [], "yuri-joao", applied);
+  assert.equal(same.kind, "matched");
+});
+
+test("comprovante: Pix que já é depósito do OFX em outro pedido também não dá ✅", () => {
+  const applied = [deposit({ orderId: "yuri-joao", fitid: "202612200001", payerName: "Joao Pereira" })];
+  const decision = decideStatementMatchWithDeposits(proofInput("João Pereira Souza"), [candidate(JOAO_LINE)], [], "ka:3372", applied);
+  assert.deepEqual(decision, { kind: "needs_review", reason: "deposit_other_order", lineCount: 1 });
+});
+
+test("comprovante: outra linha livre com o nome ainda casa; depósito de outro Pix não atrapalha", () => {
+  const second = { ...JOAO_LINE, dedupeKey: "amt:65900|2026-12-19|joao pereira souza|bal:500000", postedDate: "2026-12-19" };
+  const applied = [deposit({ orderId: "yuri-joao", fitid: groupStatementLineFitid(JOAO_LINE.dedupeKey) })];
+  const decision = decideStatementMatchWithDeposits(
+    proofInput("João Pereira Souza"),
+    [candidate(JOAO_LINE), candidate(second)],
+    [],
+    "ka:3372",
+    applied,
+  );
+  assert.equal(decision.kind, "matched");
+  assert.equal(decision.kind === "matched" ? decision.line.dedupeKey : null, second.dedupeKey);
+  // Depósito de outro valor/dia/nome: nada muda.
+  const unrelated = [deposit({ orderId: "x", fitid: "wa-csv:zzz", amountCents: 65900, postedAt: "2026-12-10", payerName: "Maria" })];
+  assert.equal(depositOfLineOnOtherOrder(JOAO_LINE, "ka:3372", unrelated), null);
+  assert.equal(
+    decideStatementMatchWithDeposits(proofInput("João Pereira Souza"), [candidate(JOAO_LINE)], [], "ka:3372", unrelated).kind,
+    "matched",
+  );
 });

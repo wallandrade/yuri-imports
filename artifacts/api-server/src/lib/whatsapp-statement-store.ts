@@ -1,7 +1,13 @@
 import crypto from "crypto";
 import { pool } from "@workspace/db";
 import { isMissingSchemaError } from "./admin-user-access";
-import { applyGroupStatementDeposits } from "./group-statement-deposits-store";
+import { decideStatementMatchWithDeposits, depositOfLineOnOtherOrder } from "./group-statement-deposits";
+import {
+  acquireStatementLineLock,
+  applyGroupStatementDeposits,
+  loadAppliedDepositsByAmount,
+  releaseStatementLineLock,
+} from "./group-statement-deposits-store";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { loadExternalProofOrder } from "./ka-proof-orders";
 import { recordOrderActivity } from "./order-activity";
@@ -435,7 +441,7 @@ async function loadCandidateLines(amountCents: number): Promise<StatementLineCan
   const [rows] = await pool.query(
     `SELECT l.id AS line_id, l.statement_id AS statement_id, l.posted_at AS posted_at,
             l.posted_date AS posted_date, l.amount_cents AS amount_cents,
-            l.transaction_id AS transaction_id, l.payer_name AS payer_name,
+            l.transaction_id AS transaction_id, l.payer_name AS payer_name, l.dedupe_key AS dedupe_key,
             s.bank AS bank, c.statement_line_id AS claimed_line
      FROM whatsapp_bank_statement_lines l
      JOIN whatsapp_bank_statements s ON s.id = l.statement_id
@@ -459,6 +465,7 @@ async function loadCandidateLines(amountCents: number): Promise<StatementLineCan
       transactionId: row.transaction_id == null ? null : String(row.transaction_id),
       payerName: row.payer_name == null ? null : String(row.payer_name),
       claimed: row.claimed_line != null,
+      dedupeKey: row.dedupe_key == null ? null : String(row.dedupe_key),
     };
   });
 }
@@ -561,7 +568,12 @@ function isDuplicateKeyError(err: unknown): boolean {
 async function claimLineAndMarkMatched(check: ProofCheckRow, line: StatementLineCandidate, detail: string): Promise<boolean> {
   if (!line.id) return false;
   const conn = await pool.getConnection();
+  // Mesmo lock do "Depósito confirmado 100%" do extrato do grupo: com ele na
+  // mão, nenhum dos dois lados grava a mesma linha pra pedidos diferentes.
+  let locked = false;
   try {
+    locked = await acquireStatementLineLock(conn);
+    if (!locked) return false;
     await conn.beginTransaction();
     const [rows] = await conn.query(
       `SELECT status FROM whatsapp_proof_statement_checks WHERE id = ? FOR UPDATE`,
@@ -570,6 +582,14 @@ async function claimLineAndMarkMatched(check: ProofCheckRow, line: StatementLine
     const current = asRows(rows)[0];
     if (!current || String(current.status || "") !== "awaiting_statement") {
       await conn.rollback();
+      return false;
+    }
+    // O Pix desta linha já virou depósito de OUTRO pedido? Então não reserva
+    // (a próxima varredura passa o comprovante pra conferência manual).
+    const deposits = await loadAppliedDepositsByAmount((sql, params) => conn.query(sql, params), line.amountCents);
+    if (depositOfLineOnOtherOrder(line, check.orderId, deposits)) {
+      await conn.rollback();
+      statementLog({ result: "proof_statement_line_is_other_order_deposit", orderId: check.orderId, lineId: line.id });
       return false;
     }
     try {
@@ -595,6 +615,7 @@ async function claimLineAndMarkMatched(check: ProofCheckRow, line: StatementLine
     await conn.rollback().catch(() => undefined);
     throw err;
   } finally {
+    if (locked) await releaseStatementLineLock(conn);
     conn.release();
   }
 }
@@ -616,6 +637,7 @@ const REVIEW_REASON_TEXT: Record<StatementReviewReason, string> = {
   payer_mismatch: "nenhum Pix desse valor no extrato tem o nome do cliente do pedido",
   competing_order: "outro pedido do mesmo valor e mesmo nome também aguarda esse Pix",
   not_in_statement: "o extrato que cobre o dia do comprovante não tem Pix livre desse valor",
+  deposit_other_order: "o Pix com o nome do cliente já está como depósito confirmado de outro pedido (mesmo comprovante em dois pedidos?)",
 };
 
 const NOT_FOUND_NOTICE_MAX_AGE_MS = 3 * 86_400_000;
@@ -704,7 +726,9 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
   if (lines.length > 0) {
     const window = statementMatchWindow(order.createdAt, check.createdAt || order.createdAt);
     const competitors = await loadCompetitors(check, order.totalCents);
-    decision = decideStatementMatch(
+    // Linha cujo Pix já é depósito de outro pedido não dá ✅ (um Pix, um pedido).
+    const deposits = await loadAppliedDepositsByAmount((sql, params) => pool.query(sql, params), order.totalCents);
+    decision = decideStatementMatchWithDeposits(
       {
         amountCents: order.totalCents,
         windowStart: window.windowStart,
@@ -714,6 +738,8 @@ async function attemptStatementMatch(check: ProofCheckRow): Promise<AttemptResul
       },
       lines,
       competitors,
+      check.orderId,
+      deposits,
     );
   }
   if (decision.kind === "none") {

@@ -1,5 +1,5 @@
 import { and, eq, gte, isNotNull, isNull, lte, ne, or } from "drizzle-orm";
-import { db, ordersTable } from "@workspace/db";
+import { db, ordersTable, pool } from "@workspace/db";
 import { reconcileBankStatement } from "./bank-statement-reconcile";
 import { isMissingSchemaError } from "./admin-user-access";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
@@ -9,11 +9,14 @@ import {
   GROUP_DEPOSIT_WINDOW_DAYS,
   groupLinesToCredits,
   isGroupStatementFitid,
+  groupStatementLineFitid,
   isManualInterDepositOrder,
   pickConfirmed100,
+  planClaimedCredits,
   splitCreditsAlreadyApplied,
   type AppliedDeposit,
 } from "./group-statement-deposits";
+import type { OfxCredit } from "./ofx-bank-statement";
 import type { ParsedStatementCsv } from "./whatsapp-statement";
 
 /**
@@ -42,6 +45,101 @@ function addDaysYmd(ymd: string, days: number): string {
 
 function depositLog(event: Record<string, unknown>): void {
   console.log("[WhatsApp extratos][depósitos]", JSON.stringify(event));
+}
+
+// ---------------------------------------------------------------------------
+// Lock "um Pix, um pedido"
+// ---------------------------------------------------------------------------
+
+/**
+ * Lock nomeado do MySQL que serializa as duas gravações que usam uma linha do
+ * extrato: a reserva de comprovante (whatsapp_statement_line_claims) e o
+ * "Depósito confirmado 100%" do extrato do grupo. Quem segura o lock relê o
+ * estado do outro lado antes de gravar.
+ */
+export const STATEMENT_LINE_USE_LOCK = "yuri_statement_line_use";
+const STATEMENT_LINE_LOCK_WAIT_SECONDS = 15;
+
+type PoolConnection = Awaited<ReturnType<typeof pool.getConnection>>;
+type RunQuery = (sql: string, params?: unknown[]) => Promise<unknown>;
+
+function asRows(value: unknown): Array<Record<string, unknown>> {
+  const first = Array.isArray(value) ? value[0] : value;
+  return Array.isArray(first) ? first as Array<Record<string, unknown>> : [];
+}
+
+export async function acquireStatementLineLock(conn: PoolConnection): Promise<boolean> {
+  const [rows] = await conn.query(`SELECT GET_LOCK(?, ?) AS got`, [STATEMENT_LINE_USE_LOCK, STATEMENT_LINE_LOCK_WAIT_SECONDS]);
+  const row = Array.isArray(rows) ? (rows as Array<Record<string, unknown>>)[0] : null;
+  return Number(row?.got) === 1;
+}
+
+export async function releaseStatementLineLock(conn: PoolConnection): Promise<void> {
+  await conn.query(`SELECT RELEASE_LOCK(?)`, [STATEMENT_LINE_USE_LOCK]).catch(() => undefined);
+}
+
+/**
+ * Depósitos (ok/confirmed_100) de um valor exato, lidos em SQL cru pra poder
+ * rodar na mesma conexão que segura o lock.
+ */
+export async function loadAppliedDepositsByAmount(runQuery: RunQuery, amountCents: number): Promise<AppliedDeposit[]> {
+  if (!(amountCents > 0)) return [];
+  const result = await runQuery(
+    `SELECT id, order_number, created_at, bank_deposit_fitid, bank_deposit_amount,
+            bank_deposit_posted_at, bank_deposit_payer_name
+     FROM orders
+     WHERE bank_deposit_fitid IS NOT NULL
+       AND bank_deposit_match_status IN ('ok', 'confirmed_100')
+       AND ROUND(bank_deposit_amount * 100) = ?
+     LIMIT 500`,
+    [amountCents],
+  );
+  return asRows(result).map((row) => {
+    const created = row.created_at instanceof Date ? row.created_at : row.created_at ? new Date(String(row.created_at)) : null;
+    return {
+      orderId: String(row.id || ""),
+      orderNumber: row.order_number == null ? null : Number(row.order_number),
+      createdAt: created && Number.isFinite(created.getTime()) ? created.toISOString() : null,
+      fitid: String(row.bank_deposit_fitid || "").trim(),
+      amountCents: row.bank_deposit_amount == null ? null : moneyToCents(row.bank_deposit_amount),
+      postedAt: row.bank_deposit_posted_at == null ? null : String(row.bank_deposit_posted_at).slice(0, 10),
+      payerName: row.bank_deposit_payer_name == null ? null : String(row.bank_deposit_payer_name),
+    };
+  });
+}
+
+/**
+ * Reservas de comprovante das linhas do CSV: FITID "wa-csv:" → pedido que
+ * reservou (Yuri ou "ka:<id>"). Sem a tabela de claims, nenhuma reserva.
+ */
+async function loadClaimsByFitid(
+  runQuery: RunQuery,
+  lines: Array<{ dedupeKey: string; fitid: string }>,
+): Promise<Map<string, string>> {
+  const fitidByKey = new Map<string, string>();
+  for (const line of lines) fitidByKey.set(line.dedupeKey.slice(0, 255), line.fitid);
+  const keys = [...fitidByKey.keys()];
+  const claims = new Map<string, string>();
+  for (let i = 0; i < keys.length; i += 500) {
+    const chunk = keys.slice(i, i + 500);
+    try {
+      const result = await runQuery(
+        `SELECT l.dedupe_key AS dedupe_key, c.order_id AS order_id
+         FROM whatsapp_statement_line_claims c
+         JOIN whatsapp_bank_statement_lines l ON l.id = c.statement_line_id
+         WHERE l.dedupe_key IN (?)`,
+        [chunk],
+      );
+      for (const row of asRows(result)) {
+        const fitid = fitidByKey.get(String(row.dedupe_key || ""));
+        if (fitid) claims.set(fitid, String(row.order_id || ""));
+      }
+    } catch (err) {
+      if (isMissingSchemaError(err)) return claims;
+      throw err;
+    }
+  }
+  return claims;
 }
 
 export async function loadAppliedDeposits(): Promise<AppliedDeposit[]> {
@@ -79,19 +177,39 @@ export async function loadAppliedDeposits(): Promise<AppliedDeposit[]> {
 export type GroupDepositResult = {
   credits: number;
   skippedAlreadyApplied: number;
+  /** Linhas reservadas por comprovante de pedido da Ka: nunca viram depósito aqui. */
+  skippedClaimedElsewhere: number;
+  /** Linhas reservadas por comprovante de um pedido da Yuri: só podem ir pra esse pedido. */
+  claimedByYuriOrder: number;
   confirmed100: number;
   applied: number;
 };
 
+type ReconcileOrder = Parameters<typeof reconcileBankStatement>[0]["orders"][number];
+
 /**
  * Concilia as linhas do extrato CSV com os pedidos manuais da Yuri e grava
- * só os 100%. Nunca lança: erro vira log (o extrato já foi guardado).
+ * só os 100%. Tudo sob o lock "um Pix, um pedido": linha reservada por
+ * comprovante de outro pedido (Yuri ou Ka) nunca vira depósito. Nunca lança:
+ * erro vira log (o extrato já foi guardado).
  */
 export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | null): Promise<GroupDepositResult | null> {
   if (!parsed || parsed.lines.length === 0) return null;
+  let conn: PoolConnection | null = null;
+  let locked = false;
   try {
     const credits = groupLinesToCredits(parsed.lines);
     if (credits.length === 0) return null;
+
+    conn = await pool.getConnection();
+    locked = await acquireStatementLineLock(conn);
+    if (!locked) {
+      depositLog({ result: "group_statement_deposits_lock_busy" });
+      return null;
+    }
+    const lockConn = conn;
+    const runQuery: RunQuery = (sql, params) => lockConn.query(sql, params);
+
     const days = credits.map((credit) => credit.postedAt).sort();
     const startYmd = parsed.periodStart || days[0]!;
     const endYmd = parsed.periodEnd || days[days.length - 1]!;
@@ -122,7 +240,7 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
         ),
       );
 
-    const orders = rows
+    const orders: ReconcileOrder[] = rows
       .filter((row) => isManualInterDepositOrder({ paymentMethod: row.paymentMethod, transactionId: row.transactionId }))
       // Depósito do grupo desfeito no admin (fica o FITID "wa-csv:" com outro
       // status): o grupo não vincula esse pedido de novo sozinho.
@@ -141,20 +259,47 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
         bankDepositFitid: row.bankDepositFitid,
       }));
 
+    // Lido com o lock na mão: depósitos já gravados e reservas de comprovante.
     const applied = await loadAppliedDeposits();
     const { fresh, usedFitids } = splitCreditsAlreadyApplied(credits, applied, "group");
+    const claimByFitid = await loadClaimsByFitid(
+      runQuery,
+      parsed.lines.map((line) => ({ dedupeKey: line.dedupeKey, fitid: groupStatementLineFitid(line.dedupeKey) })),
+    );
+    const plan = planClaimedCredits(fresh, claimByFitid);
+
+    // Linhas livres: a conciliação normal. Linha reservada por comprovante de
+    // um pedido da Yuri: só concilia contra esse pedido. Linha reservada pela
+    // Ka: fica de fora.
     const report = reconcileBankStatement({
-      credits: fresh,
+      credits: plan.free,
       orders,
       dateWindowDays: GROUP_DEPOSIT_WINDOW_DAYS,
       usedFitids,
     });
     const confirmed = pickConfirmed100(report);
+    const takenOrders = new Set(confirmed.map((match) => match.orderId));
+    for (const owned of plan.ownedByYuriOrder) {
+      const owner = orders.find((o) => o.id === owned.orderId);
+      if (!owner || takenOrders.has(owner.id)) continue;
+      const single = pickConfirmed100(reconcileBankStatement({
+        credits: [owned.credit] as OfxCredit[],
+        orders: [owner],
+        dateWindowDays: GROUP_DEPOSIT_WINDOW_DAYS,
+        usedFitids,
+      }));
+      if (single[0]) {
+        confirmed.push(single[0]);
+        takenOrders.add(owner.id);
+      }
+    }
 
     let appliedCount = 0;
     for (const match of confirmed) {
       const order = orders.find((o) => o.id === match.orderId);
       if (!order || order.totalCents !== Math.round(match.creditAmount * 100)) continue;
+      const claimOwner = claimByFitid.get(match.creditFitid);
+      if (claimOwner && claimOwner !== match.orderId) continue;
 
       const dup = await db
         .select({ id: ordersTable.id })
@@ -206,6 +351,8 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
     const outcome: GroupDepositResult = {
       credits: credits.length,
       skippedAlreadyApplied: credits.length - fresh.length,
+      skippedClaimedElsewhere: plan.ownedElsewhere.length,
+      claimedByYuriOrder: plan.ownedByYuriOrder.length,
       confirmed100: confirmed.length,
       applied: appliedCount,
     };
@@ -218,5 +365,10 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
       error: err instanceof Error ? err.message.slice(0, 160) : "unknown",
     });
     return null;
+  } finally {
+    if (conn) {
+      if (locked) await releaseStatementLineLock(conn);
+      conn.release();
+    }
   }
 }
