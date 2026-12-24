@@ -16,6 +16,8 @@ interface StoredPix {
   pixCode: string;
   pixBase64: string;
   pixImage?: string;
+  /** Pix pela chave da loja: valor exato (com os centavos que identificam o pedido). */
+  pixAmount?: number;
   orderId: string;
 }
 
@@ -157,6 +159,9 @@ export default function PixPayment() {
               pixCode:       response.pixCode,
               pixBase64:     response.pixBase64,
               pixImage:      response.pixImage,
+              pixAmount:     typeof (response as unknown as { pixAmount?: unknown }).pixAmount === "number"
+                ? (response as unknown as { pixAmount: number }).pixAmount
+                : undefined,
               orderId:       orderData.orderId,
             })
           );
@@ -203,6 +208,7 @@ export default function PixPayment() {
           discountAmount: number;
           couponCode: string;
           total: number;
+          pixUniqueCents?: number;
         };
 
         const addressFull = [
@@ -231,6 +237,9 @@ export default function PixPayment() {
           (order.includeInsurance ? `*Seguro de Envio:* Sim (+${formatCurrency(order.insuranceAmount)})\n` : "") +
           (order.discountAmount > 0
             ? `*Desconto${order.couponCode ? ` (${order.couponCode})` : ""}:* -${formatCurrency(order.discountAmount)}\n`
+            : "") +
+          (order.pixUniqueCents && order.pixUniqueCents > 0
+            ? `*Centavos de identificação do Pix:* +${formatCurrency(order.pixUniqueCents / 100)}\n`
             : "") +
           `*Total Pago:* ${formatCurrency(order.total)}\n\n` +
           `Pagamento realizado via PIX. Aguardo confirmação!`;
@@ -314,6 +323,17 @@ export default function PixPayment() {
                   <Clock className="w-6 h-6 animate-pulse" />
                   <span>{formatTime(timeLeft)}</span>
                 </div>
+
+                {/* Valor exato (Pix pela chave da loja) */}
+                {typeof storedPix?.pixAmount === "number" && storedPix.pixAmount > 0 ? (
+                  <div className="text-center space-y-1">
+                    <p className="text-sm text-muted-foreground">Valor a pagar</p>
+                    <p className="text-3xl font-bold text-foreground">{formatCurrency(storedPix.pixAmount)}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Pague exatamente este valor, com os centavos. Eles identificam o seu pedido.
+                    </p>
+                  </div>
+                ) : null}
 
                 {/* QR Code */}
                 <div className="bg-white p-4 rounded-3xl shadow-md border-2 border-border mx-auto w-64 h-64 flex items-center justify-center overflow-hidden">

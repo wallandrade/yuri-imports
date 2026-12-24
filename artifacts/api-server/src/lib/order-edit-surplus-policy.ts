@@ -33,7 +33,16 @@ export type OrderCoverInput = {
   shopeeRouteReturned?: number | string | null;
   /** Sobra ainda pendente de devolução. Conta como valor que já saiu da cobertura. */
   surplusPendingReturn?: number | string | null;
+  /** Pix pela chave da loja: centavos (1–99) somados ao total. Fazem parte do preço. */
+  pixUniqueCents?: number | string | null;
 };
+
+/** Centavos do Pix pela chave em reais (0 quando não há). */
+export function pixUniqueCentsAmount(value: number | string | null | undefined): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 99) return 0;
+  return n / 100;
+}
 
 function isLegacySettledStatus(status: string | null | undefined): boolean {
   const value = String(status || "").trim().toLowerCase();
@@ -50,7 +59,7 @@ export function grossOrderPrice(input: OrderCoverInput): number {
     + roundOrderMoney(input.shippingCost)
     + roundOrderMoney(input.insuranceAmount)
     - roundOrderMoney(input.discountAmount);
-  if (parts > 0.01) return roundOrderMoney(Math.max(0, parts));
+  if (parts > 0.01) return roundOrderMoney(Math.max(0, parts + pixUniqueCentsAmount(input.pixUniqueCents)));
   return roundOrderMoney(input.total);
 }
 
@@ -1014,6 +1023,7 @@ export function recomputeLockedOrderEdit(input: {
     shippingCost: row.shippingCost,
     insuranceAmount: row.insuranceAmount,
     discountAmount: row.discountAmount,
+    pixUniqueCents: row.pixUniqueCents,
     skipWallet: input.skipWallet,
     shopeeRouteReturned,
   });
@@ -1032,6 +1042,7 @@ export function recomputeLockedOrderEdit(input: {
     shippingCost: row.shippingCost,
     insuranceAmount: row.insuranceAmount,
     discountAmount: row.discountAmount,
+    pixUniqueCents: row.pixUniqueCents,
     status: row.status,
     legacyCoveredTotal: row.total,
     skipWallet: input.skipWallet,
@@ -1232,6 +1243,7 @@ export type OrderCoverageRow = {
   shopeeWalletCreditedAt?: Date | string | null;
   shopeeSurplusQueuedAt?: Date | string | null;
   legacyCoveredTotal?: number | string | null;
+  pixUniqueCents?: number | string | null;
 };
 
 /**
@@ -1254,6 +1266,7 @@ export function coverageInputFromOrderRow(row: OrderCoverageRow): EditDifference
     shippingCost: row.shippingCost,
     insuranceAmount: row.insuranceAmount,
     discountAmount: row.discountAmount,
+    pixUniqueCents: row.pixUniqueCents,
     editDifferenceOpen: row.editDifferenceOpen ?? false,
     surplusPendingReturn: countReturns ? row.surplusPendingReturn : 0,
     shopeeRouteReturned,

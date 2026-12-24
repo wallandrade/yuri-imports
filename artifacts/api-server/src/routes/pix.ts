@@ -23,6 +23,8 @@ import { getChannelPixGateway } from "../lib/checkout-channel-settings";
 import { allocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
 import { rememberIssuedPixTransaction } from "../lib/pix-issue";
 import { settlePixAgainstDuplicate } from "../lib/duplicate-order-payment-store";
+import { isPixChaveTransactionId } from "../lib/pix-chave";
+import { qrSvgDataUrl } from "../lib/qr-code";
 
 const router: IRouter = Router();
 
@@ -63,7 +65,13 @@ router.post("/pix/generate", async (req, res) => {
     }
 
     const [orderRow] = await db
-      .select({ id: ordersTable.id, status: ordersTable.status, total: ordersTable.total })
+      .select({
+        id: ordersTable.id,
+        status: ordersTable.status,
+        total: ordersTable.total,
+        transactionId: ordersTable.transactionId,
+        pixCode: ordersTable.pixCode,
+      })
       .from(ordersTable)
       .where(eq(ordersTable.id, orderId))
       .limit(1);
@@ -73,6 +81,28 @@ router.post("/pix/generate", async (req, res) => {
     }
     if (orderRow.status === "paid" || orderRow.status === "completed") {
       res.status(409).json({ error: "ALREADY_PAID", message: "Este pedido já está pago." });
+      return;
+    }
+    // Pix pela chave da loja: o código não vence nem muda de valor. Devolve o
+    // mesmo (com os mesmos centavos), sem gerar cobrança no gateway.
+    if (isPixChaveTransactionId(orderRow.transactionId)) {
+      if (orderRow.status === "cancelled" || !orderRow.pixCode) {
+        res.status(409).json({ error: "ORDER_CLOSED", message: "Este pedido não está mais aguardando pagamento." });
+        return;
+      }
+      const amount = Number(orderRow.total);
+      res.json({
+        transactionId: orderRow.transactionId,
+        status: "PENDING",
+        gatewayProvider: "chave",
+        pixCode: orderRow.pixCode,
+        pixBase64: qrSvgDataUrl(orderRow.pixCode),
+        pixImage: "",
+        pixAmount: Number.isFinite(amount) ? amount : null,
+        expiresAt: new Date(Date.now() + PIX_DURATION_MS).toISOString(),
+        orderId,
+        receiptUrl: null,
+      });
       return;
     }
     const chargeAmount = Number(orderRow.total);

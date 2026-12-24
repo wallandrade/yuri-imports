@@ -11,6 +11,7 @@
  *   POST /api/webhook/pix        (generic — gateway uses transactionId to match)
  */
 import { Router, type IRouter } from "express";
+import { isPixChaveTransactionId } from "../lib/pix-chave";
 import type { Request } from "express";
 import crypto from "crypto";
 import { db, ordersTable, customChargesTable } from "@workspace/db";
@@ -100,6 +101,13 @@ async function handleCallback(body: GatewayCallback) {
   if (!status) {
     console.log("[WEBHOOK] No status, ignoring.");
     return { matched: false, reason: "no_status" };
+  }
+
+  // Pix pela chave da loja ("chave_…") não passa por gateway: só o admin
+  // confirma. Nenhum aviso de gateway mexe nesse pedido.
+  if (isPixChaveTransactionId(transactionId)) {
+    console.warn("[WEBHOOK] Ignored gateway callback for store-key Pix order");
+    return { matched: false, reason: "pix_chave_manual" };
   }
 
   const confirmed = isPaymentConfirmed(status);
@@ -463,6 +471,11 @@ router.post("/webhook", async (req, res) => {
         .limit(1);
 
       const row = rows[0];
+      if (row && isPixChaveTransactionId(row.transactionId)) {
+        console.warn("[WEBHOOK/universal] Ignored gateway webhook for store-key Pix order", { orderId: rawOrderId });
+        res.json({ ok: true, ignored: "pix_chave_manual" });
+        return;
+      }
       if (row && row.status !== "paid" && row.status !== "completed") {
         const newStatus = isConfirmed ? "paid" : isCanceled ? "cancelled" : row.status;
         let heldDuplicate = false;
@@ -567,6 +580,11 @@ router.post("/webhook/pix/order/:token/:orderId", async (req, res) => {
         .where(eq(ordersTable.id, orderId))
         .limit(1);
       const row = rows[0];
+      if (row && isPixChaveTransactionId(row.transactionId)) {
+        console.warn("[WEBHOOK] Ignored direct webhook for store-key Pix order", { orderId });
+        res.json({ ok: true, ignored: "pix_chave_manual" });
+        return;
+      }
       if (row && row.status !== "paid" && row.status !== "completed") {
         const settled = await settlePixAgainstDuplicate({
           orderId: String(orderId),

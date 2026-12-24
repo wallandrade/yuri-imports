@@ -174,6 +174,7 @@ import {
   manualPaidAuditDetail,
   proofUploadKeepsOpenDifference,
   recomputeLockedOrderEdit,
+  pixUniqueCentsAmount,
   reconcileManualPaidAmount,
   roundOrderMoney,
   orderEditWillCreditWallet,
@@ -3230,7 +3231,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       keepPercent: insuranceConfig.keepPercent,
       cashbackEnabled: insuranceConfig.cashbackEnabled || existingCashback > 0,
     });
-    const total = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - computedDiscountAmount);
+    // Pix pela chave da loja: os centavos únicos continuam no preço na edição.
+    const pixCents = pixUniqueCentsAmount(current[0].pixUniqueCents);
+    const editBase = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - computedDiscountAmount);
+    const total = editBase > 0 ? editBase + pixCents : 0;
 
     let recordedPaidAmount = paidAmount;
     if (shouldFillMissingPaidAmount({
@@ -3266,6 +3270,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       shippingCost: current[0].shippingCost != null ? Number(current[0].shippingCost) : null,
       insuranceAmount: current[0].insuranceAmount != null ? Number(current[0].insuranceAmount) : null,
       discountAmount: current[0].discountAmount != null ? Number(current[0].discountAmount) : null,
+      pixUniqueCents: current[0].pixUniqueCents ?? null,
     };
     const netEdit = pendingNetEditSettlement({
       merchandiseTotal: total,
@@ -3401,7 +3406,8 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
             bodyDiscount: discountAmount,
             storedDiscount: locked.discountAmount,
           });
-          const lockedMerchandise = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - lockedDiscount);
+          const lockedBase = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - lockedDiscount);
+          const lockedMerchandise = lockedBase > 0 ? lockedBase + pixUniqueCentsAmount(locked.pixUniqueCents) : 0;
           lockedPlan = recomputeLockedOrderEdit({
             merchandiseTotal: lockedMerchandise,
             skipWallet: skipWalletCredit === true,
@@ -3420,6 +3426,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
               shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
               insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
               discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
+              pixUniqueCents: locked.pixUniqueCents ?? null,
               proofUrl: locked.proofUrl,
               proofUrls: locked.proofUrls,
               editDifferenceOpen: locked.editDifferenceOpen,

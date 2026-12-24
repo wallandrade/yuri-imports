@@ -13,10 +13,13 @@ import {
   isBancoMcpFitid,
   isManualInterDepositOrder,
   pickConfirmed100,
+  pickUniqueAmountMatches,
   planClaimedCredits,
   splitCreditsAlreadyApplied,
   type AppliedDeposit,
+  type UniqueAmountOrder,
 } from "./group-statement-deposits";
+import { isPixChaveTransactionId, orderPixUniqueCents } from "./pix-chave";
 import type { OfxCredit } from "./ofx-bank-statement";
 import type { ParsedStatementCsv } from "./whatsapp-statement";
 
@@ -166,6 +169,58 @@ async function loadStoredLineKeys(runQuery: RunQuery, keys: string[]): Promise<S
   return stored;
 }
 
+/** Quando cada linha guardada entrou (ms), por FITID. Sem a tabela, vazio. */
+async function loadLineStoredAtByFitid(
+  runQuery: RunQuery,
+  lines: Array<{ dedupeKey: string; fitid: string }>,
+): Promise<Map<string, number>> {
+  const fitidByKey = new Map<string, string>();
+  for (const line of lines) fitidByKey.set(line.dedupeKey.slice(0, 255), line.fitid);
+  const keys = [...fitidByKey.keys()];
+  const out = new Map<string, number>();
+  for (let i = 0; i < keys.length; i += 500) {
+    try {
+      const result = await runQuery(
+        `SELECT dedupe_key, created_at FROM whatsapp_bank_statement_lines WHERE dedupe_key IN (?)`,
+        [keys.slice(i, i + 500)],
+      );
+      for (const row of asRows(result)) {
+        const fitid = fitidByKey.get(String(row.dedupe_key || ""));
+        const at = row.created_at instanceof Date ? row.created_at.getTime() : Date.parse(String(row.created_at || ""));
+        if (fitid && Number.isFinite(at)) out.set(fitid, at);
+      }
+    } catch (err) {
+      if (isMissingSchemaError(err)) return out;
+      throw err;
+    }
+  }
+  return out;
+}
+
+/**
+ * Valores (centavos) dos pedidos da Ka que passaram pelo grupo de
+ * comprovantes nos últimos dias. Um Pix com um desses valores nunca acha
+ * pedido da Yuri só pelo valor. Sem a tabela, vazio.
+ */
+async function loadExternalOrderAmounts(runQuery: RunQuery, since: Date): Promise<Set<number>> {
+  const out = new Set<number>();
+  try {
+    const result = await runQuery(
+      `SELECT ROUND(total * 100) AS cents
+       FROM whatsapp_proof_external_orders
+       WHERE total IS NOT NULL AND COALESCE(order_created_at, created_at) >= ?`,
+      [since],
+    );
+    for (const row of asRows(result)) {
+      const cents = Number(row.cents);
+      if (Number.isFinite(cents) && cents > 0) out.add(cents);
+    }
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+  }
+  return out;
+}
+
 export async function loadAppliedDeposits(): Promise<AppliedDeposit[]> {
   const rows = await db
     .select({
@@ -206,6 +261,8 @@ export type GroupDepositResult = {
   /** Linhas reservadas por comprovante de um pedido da Yuri: só podem ir pra esse pedido. */
   claimedByYuriOrder: number;
   confirmed100: number;
+  /** Dos 100%, os achados só pelo valor com centavos (Pix pela chave da loja). */
+  confirmedByUniqueAmount: number;
   applied: number;
 };
 
@@ -265,6 +322,7 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
         transactionId: ordersTable.transactionId,
         bankDepositMatchStatus: ordersTable.bankDepositMatchStatus,
         bankDepositFitid: ordersTable.bankDepositFitid,
+        pixUniqueCents: ordersTable.pixUniqueCents,
       })
       .from(ordersTable)
       .where(
@@ -275,13 +333,14 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
         ),
       );
 
-    const orders: ReconcileOrder[] = rows
+    const candidateRows = rows
       .filter((row) => isManualInterDepositOrder({ paymentMethod: row.paymentMethod, transactionId: row.transactionId }))
       // Depósito do grupo desfeito no admin (fica o FITID "wa-csv:" com outro
       // status): o grupo não vincula esse pedido de novo sozinho.
       .filter((row) => row.bankDepositMatchStatus !== GROUP_DEPOSIT_UNDONE_STATUS)
       .filter((row) => !(isGroupStatementFitid(row.bankDepositFitid)
-        && row.bankDepositMatchStatus !== "ok" && row.bankDepositMatchStatus !== "confirmed_100"))
+        && row.bankDepositMatchStatus !== "ok" && row.bankDepositMatchStatus !== "confirmed_100"));
+    const orders: ReconcileOrder[] = candidateRows
       .map((row) => ({
         id: row.id,
         orderNumber: row.orderNumber ?? null,
@@ -326,6 +385,49 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
       if (single[0]) {
         confirmed.push(single[0]);
         takenOrders.add(owner.id);
+      }
+    }
+
+    // Pix pela chave da loja: valor com centavos únicos acha o pedido mesmo
+    // quando nome/CPF do pagador não batem. Só crédito livre (não reservado
+    // por comprovante), linha guardada há 20 min, e nenhum pedido da Ka com
+    // o mesmo valor.
+    const byUniqueAmount = new Set<string>();
+    const uniqueOrders: UniqueAmountOrder[] = candidateRows.map((row) => ({
+      id: row.id,
+      orderNumber: row.orderNumber ?? null,
+      clientName: row.clientName,
+      totalCents: moneyToCents(row.total),
+      createdAt: row.createdAt?.toISOString?.() ?? new Date().toISOString(),
+      status: row.status,
+      bankDepositMatchStatus: row.bankDepositMatchStatus,
+      bankDepositFitid: row.bankDepositFitid,
+      pixUniqueCents: isPixChaveTransactionId(row.transactionId) ? (orderPixUniqueCents(row) || null) : null,
+    }));
+    if (uniqueOrders.some((order) => order.pixUniqueCents != null)) {
+      const confirmedFitids = new Set(confirmed.map((match) => match.creditFitid));
+      const freeLeft = plan.free.filter((credit) => !confirmedFitids.has(credit.fitid));
+      if (freeLeft.length > 0) {
+        const storedAt = await loadLineStoredAtByFitid(
+          runQuery,
+          storedLines.map((line) => ({ dedupeKey: line.dedupeKey, fitid: groupStatementLineFitid(line.dedupeKey) })),
+        );
+        const external = await loadExternalOrderAmounts(runQuery, new Date(rangeStart.getTime() - 2 * 24 * 60 * 60 * 1000));
+        const valueMatches = pickUniqueAmountMatches({
+          // Todos os créditos livres contam pra ver se o valor se repete no lote.
+          credits: plan.free,
+          orders: uniqueOrders,
+          takenOrderIds: takenOrders,
+          takenFitids: new Set([...usedFitids, ...confirmedFitids]),
+          lineStoredAtMsByFitid: storedAt,
+          externalAmountsCents: external,
+          nowMs: Date.now(),
+        });
+        for (const match of valueMatches) {
+          confirmed.push(match);
+          takenOrders.add(match.orderId);
+          byUniqueAmount.add(match.creditFitid);
+        }
       }
     }
 
@@ -374,12 +476,17 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
       if (mysqlAffectedRows(result) === 0) continue;
       appliedCount += 1;
       const fromBancoMcp = isBancoMcpFitid(match.creditFitid);
+      const viaUniqueAmount = byUniqueAmount.has(match.creditFitid);
       await recordOrderActivity({
         orderId: match.orderId,
         type: "status",
-        label: fromBancoMcp
-          ? "Depósito confirmado 100% (Pix lido no Inter pelo Banco MCP)"
-          : "Depósito confirmado 100% (extrato do grupo)",
+        label: viaUniqueAmount
+          ? (fromBancoMcp
+            ? "Depósito confirmado 100% pelo valor com centavos (Pix lido no Inter pelo Banco MCP)"
+            : "Depósito confirmado 100% pelo valor com centavos (extrato do grupo)")
+          : fromBancoMcp
+            ? "Depósito confirmado 100% (Pix lido no Inter pelo Banco MCP)"
+            : "Depósito confirmado 100% (extrato do grupo)",
         actorType: "webhook",
         actorName: fromBancoMcp ? "Banco MCP" : "Extrato (grupo)",
         detail: `Pix de R$ ${match.creditAmount.toFixed(2).replace(".", ",")} em ${match.creditPostedAt}, pagador ${match.creditName || "sem nome"}. Não altera o status de pagamento.`,
@@ -392,6 +499,7 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
       skippedClaimedElsewhere: plan.ownedElsewhere.length,
       claimedByYuriOrder: plan.ownedByYuriOrder.length,
       confirmed100: confirmed.length,
+      confirmedByUniqueAmount: byUniqueAmount.size,
       applied: appliedCount,
     };
     depositLog({ result: "group_statement_deposits", ...outcome });

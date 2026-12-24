@@ -1691,6 +1691,8 @@ export default function Checkout() {
           pixCode?: string;
           pixBase64?: string;
           pixImage?: string;
+          pixAmount?: number;
+          pixUniqueCents?: number | null;
           expiresAt?: string;
           coveredByAffiliateCredit?: boolean;
           coveredByStoreCredit?: boolean;
@@ -1791,6 +1793,7 @@ export default function Checkout() {
           pixCode:       result.pixCode,
           pixBase64:     result.pixBase64,
           pixImage:      result.pixImage,
+          pixAmount:     typeof result.pixAmount === "number" ? result.pixAmount : undefined,
           orderId,
           orderNumber: result.orderNumber ?? null,
           orderRef,
@@ -1843,7 +1846,9 @@ export default function Checkout() {
           subtotal,
           discountAmount:  discountAmount > 0 ? discountAmount : 0,
           couponCode:      appliedCoupon?.code || "",
-          total,
+          // Pix pela chave da loja: o valor final já vem com os centavos únicos.
+          total:           typeof result.pixAmount === "number" ? result.pixAmount : total,
+          pixUniqueCents:  typeof result.pixUniqueCents === "number" ? result.pixUniqueCents : 0,
         })
       );
       clearCart();
