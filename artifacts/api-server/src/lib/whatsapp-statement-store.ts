@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { pool } from "@workspace/db";
 import { isMissingSchemaError } from "./admin-user-access";
+import { applyGroupStatementDeposits } from "./group-statement-deposits-store";
 import { mysqlAffectedRows } from "./mysql-affected-rows";
 import { loadExternalProofOrder } from "./ka-proof-orders";
 import { recordOrderActivity } from "./order-activity";
@@ -280,6 +281,9 @@ export async function handleStatementInbound(
         ...(refreshed ? { linesInserted: refreshed.inserted, linesRemoved: refreshed.removed } : {}),
       });
       await sweepAwaitingStatementChecks(50).catch(() => undefined);
+      // Reenvio também concilia: pedido criado depois do primeiro envio, ou
+      // depósito desfeito no admin, pode ganhar o "Depósito confirmado 100%".
+      await applyGroupStatementDeposits(reparsed);
       return { handled: true, ok: true, reason: "statement_file_duplicate", linesInserted: refreshed?.inserted ?? 0 };
     }
 
@@ -354,6 +358,10 @@ export async function handleStatementInbound(
     if (sweep.matched > 0) {
       statementLog({ result: "statement_sweep_after_ingest", ...sweep });
     }
+
+    // Mesmo que "Aplicar só 100%" da Conciliação: grava Depósito confirmado
+    // 100% nos pedidos da Yuri com nome igual no extrato. Não marca pago.
+    await applyGroupStatementDeposits(parsed);
 
     return { handled: true, ok: true, reason: parsed ? "statement_ingested" : "statement_stored_unparsed", bank, linesInserted };
   } catch (err) {

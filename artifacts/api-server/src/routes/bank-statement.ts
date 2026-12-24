@@ -4,6 +4,13 @@ import { db, ordersTable } from "@workspace/db";
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
 import { parseOfxStatement } from "../lib/ofx-bank-statement";
 import { reconcileBankStatement } from "../lib/bank-statement-reconcile";
+import {
+  GROUP_DEPOSIT_UNDONE_STATUS,
+  isGroupStatementFitid,
+  isManualInterDepositOrder,
+  splitCreditsAlreadyApplied,
+} from "../lib/group-statement-deposits";
+import { loadAppliedDeposits } from "../lib/group-statement-deposits-store";
 
 const router: IRouter = Router();
 
@@ -23,18 +30,8 @@ function addDaysYmd(ymd: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Candidato a depósito manual Inter (não PIX gateway CNPay/DentPeg). */
-export function isManualInterDepositOrder(o: {
-  paymentMethod?: string | null;
-  transactionId?: string | null;
-}): boolean {
-  const method = String(o.paymentMethod || "pix").toLowerCase().trim();
-  if (method === "card_simulation" || method === "affiliate_credit") return false;
-  if (method === "whatsapp_pix") return true;
-  // PIX loja com transactionId = cobrança gateway → fora da conciliação Inter
-  const tx = String(o.transactionId || "").trim();
-  return !tx;
-}
+/** Candidato a depósito manual Inter (não PIX gateway CNPay/DentPeg). Regra em lib/group-statement-deposits. */
+export { isManualInterDepositOrder };
 
 // --------------------------------------------------------------------------
 // GET /api/admin/bank-deposits — histórico persistente (confirmed_100 e opcionalmente ok)
@@ -221,42 +218,25 @@ router.post("/admin/bank-statement/analyze", requireAdminAuth, async (req, res) 
       }),
     );
 
-    const usedFitidRows = await db
-      .select({
-        fitid: ordersTable.bankDepositFitid,
-        orderId: ordersTable.id,
-        orderNumber: ordersTable.orderNumber,
-        createdAt: ordersTable.createdAt,
-      })
-      .from(ordersTable)
-      .where(
-        and(
-          isNotNull(ordersTable.bankDepositFitid),
-          or(
-            eq(ordersTable.bankDepositMatchStatus, "ok"),
-            eq(ordersTable.bankDepositMatchStatus, "confirmed_100"),
-          ),
-        ),
-      );
-
-    const usedFitids = new Set(
-      usedFitidRows.map((r) => String(r.fitid || "").trim()).filter(Boolean),
+    // Depósitos já gravados (pelo OFX ou pelo extrato CSV do grupo). O mesmo
+    // Pix já gravado pelo grupo (outro FITID) conta como usado aqui.
+    const applied = await loadAppliedDeposits();
+    const { fresh: creditsFresh, usedFitids, linkedByFitid: linkedDeposits } = splitCreditsAlreadyApplied(
+      parsed.credits,
+      applied,
+      "ofx",
     );
     const linkedByFitid = new Map<
       string,
       { orderId: string; orderNumber: number | null; createdAt: string | null }
     >();
-    for (const row of usedFitidRows) {
-      const fitid = String(row.fitid || "").trim();
-      if (!fitid || linkedByFitid.has(fitid)) continue;
+    for (const [fitid, deposit] of linkedDeposits) {
       linkedByFitid.set(fitid, {
-        orderId: row.orderId,
-        orderNumber: row.orderNumber ?? null,
-        createdAt: row.createdAt?.toISOString?.() ?? null,
+        orderId: deposit.orderId,
+        orderNumber: deposit.orderNumber,
+        createdAt: deposit.createdAt,
       });
     }
-
-    const creditsFresh = parsed.credits.filter((c) => !usedFitids.has(c.fitid));
     const skippedDuplicateCredits = parsed.credits.length - creditsFresh.length;
 
     const report = reconcileBankStatement({
@@ -356,11 +336,15 @@ router.post("/admin/bank-statement/clear", requireAdminAuth, async (req, res) =>
       order.bankDepositMatchStatus === "confirmed_100" ||
       Boolean(order.bankDepositFitid);
 
+    // Depósito vindo do extrato do grupo: guarda o FITID com status
+    // "group_undone" pra o grupo não vincular esse pedido de novo sozinho.
+    // O FITID não conta como usado (só ok/confirmed_100 contam).
+    const fromGroup = isGroupStatementFitid(order.bankDepositFitid);
     await db
       .update(ordersTable)
       .set({
-        bankDepositMatchStatus: null,
-        bankDepositFitid: null,
+        bankDepositMatchStatus: fromGroup ? GROUP_DEPOSIT_UNDONE_STATUS : null,
+        bankDepositFitid: fromGroup ? order.bankDepositFitid : null,
         bankDepositAmount: null,
         bankDepositPayerName: null,
         bankDepositPostedAt: null,
