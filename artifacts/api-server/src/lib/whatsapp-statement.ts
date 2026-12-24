@@ -52,6 +52,8 @@ export type StatementCreditLine = {
   transactionId: string | null;
   /** Saldo depois do lançamento, quando o CSV traz (desempata Pix iguais no mesmo dia). */
   balanceCents?: number | null;
+  /** CPF/CNPJ do pagador (só dígitos), quando a fonte traz (Banco MCP). Não é guardado no banco. */
+  payerDocument?: string | null;
   dedupeKey: string;
 };
 

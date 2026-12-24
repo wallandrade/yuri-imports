@@ -7,6 +7,7 @@ import { startEnvioEcomStatusSyncJob } from "./envioecom-status-job";
 import { startSuperfreteStatusSyncJob } from "./superfrete-status-job";
 import { startWhatsappGroupJob } from "./whatsapp-group-job";
 import { startWhatsappStatementSweepJob } from "./whatsapp-statement-job";
+import { startBancoMcpPixJob } from "./banco-mcp-pix-job";
 import { startWhatsappOutboundJob } from "./whatsapp-outbound-job";
 import { startMetaAdsSyncJob } from "./meta-ads-job";
 import { startCellTechJob } from "./cell-tech-job";
@@ -61,6 +62,7 @@ async function bootstrap(): Promise<void> {
     startSuperfreteStatusSyncJob();
     startWhatsappGroupJob();
     startWhatsappStatementSweepJob();
+    startBancoMcpPixJob();
     startWhatsappOutboundJob();
     startMetaAdsSyncJob();
     startCellTechJob();

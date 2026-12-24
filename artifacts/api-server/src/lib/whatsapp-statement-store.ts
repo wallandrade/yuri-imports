@@ -1,7 +1,12 @@
 import crypto from "crypto";
 import { pool } from "@workspace/db";
 import { isMissingSchemaError } from "./admin-user-access";
-import { decideStatementMatchWithDeposits, depositOfLineOnOtherOrder } from "./group-statement-deposits";
+import {
+  decideStatementMatchWithDeposits,
+  depositOfLineOnOtherOrder,
+  planLineTwins,
+  type StoredLineForTwin,
+} from "./group-statement-deposits";
 import {
   acquireStatementLineLock,
   applyGroupStatementDeposits,
@@ -150,7 +155,76 @@ async function findStatementBySha(sha256: string): Promise<string | null> {
   return list[0] ? String(list[0].id || "") || null : null;
 }
 
+/** Linhas já guardadas que podem ser o mesmo Pix das novas (mesmo valor, dias das novas). */
+async function loadStoredLinesForTwins(
+  runQuery: (sql: string, params?: unknown[]) => Promise<unknown>,
+  lines: StatementCreditLine[],
+): Promise<StoredLineForTwin[]> {
+  const amounts = [...new Set(lines.map((line) => line.amountCents).filter((cents) => cents > 0))];
+  const days = lines.map((line) => line.postedDate).filter(Boolean).sort();
+  if (amounts.length === 0 || days.length === 0) return [];
+  const stored: StoredLineForTwin[] = [];
+  for (let i = 0; i < amounts.length; i += 200) {
+    const result = await runQuery(
+      `SELECT dedupe_key, amount_cents, posted_date, payer_name
+       FROM whatsapp_bank_statement_lines
+       WHERE amount_cents IN (?) AND posted_date BETWEEN ? AND ?
+       LIMIT 5000`,
+      [amounts.slice(i, i + 200), days[0], days[days.length - 1]],
+    );
+    for (const row of asRows(result)) {
+      stored.push({
+        dedupeKey: String(row.dedupe_key || ""),
+        amountCents: Number(row.amount_cents || 0),
+        postedDate: dateOnly(row.posted_date),
+        payerName: row.payer_name == null ? null : String(row.payer_name),
+      });
+    }
+  }
+  return stored;
+}
+
+/**
+ * Guarda as linhas sem duplicar o mesmo Pix entre origens (CSV do grupo ×
+ * Banco MCP): sob o lock "um Pix, um pedido", a linha nova que já existe
+ * pela outra origem fica de fora (planLineTwins). Sem lock: com
+ * requireLock devolve null (quem chama tenta de novo depois); sem, guarda
+ * tudo como antes e registra no log (o extrato do grupo não se perde).
+ */
+export async function insertStatementLinesGuarded(
+  statementId: string,
+  lines: StatementCreditLine[],
+  options: { requireLock?: boolean } = {},
+): Promise<{ inserted: number; twins: number } | null> {
+  if (lines.length === 0) return { inserted: 0, twins: 0 };
+  const conn = await pool.getConnection();
+  let locked = false;
+  try {
+    locked = await acquireStatementLineLock(conn);
+    if (!locked) {
+      statementLog({ result: "statement_lines_twin_check_lock_busy", statementId, required: Boolean(options.requireLock) });
+      if (options.requireLock) return null;
+      return { inserted: await insertStatementLinesRaw(statementId, lines), twins: 0 };
+    }
+    const stored = await loadStoredLinesForTwins((sql, params) => conn.query(sql, params), lines);
+    const plan = planLineTwins(lines, stored);
+    const inserted = await insertStatementLinesRaw(statementId, plan.insert);
+    if (plan.twins.length > 0) {
+      statementLog({ result: "statement_lines_twins_skipped", statementId, twins: plan.twins.length });
+    }
+    return { inserted, twins: plan.twins.length };
+  } finally {
+    if (locked) await releaseStatementLineLock(conn);
+    conn.release();
+  }
+}
+
 async function insertStatementLines(statementId: string, lines: StatementCreditLine[]): Promise<number> {
+  const result = await insertStatementLinesGuarded(statementId, lines);
+  return result?.inserted ?? 0;
+}
+
+async function insertStatementLinesRaw(statementId: string, lines: StatementCreditLine[]): Promise<number> {
   let inserted = 0;
   for (const line of lines) {
     const postedAt = line.postedAt.length > 10 ? line.postedAt.replace("T", " ") : null;

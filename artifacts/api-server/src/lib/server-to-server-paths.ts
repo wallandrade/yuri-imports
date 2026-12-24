@@ -8,6 +8,7 @@ const EXACT = new Set([
   "/api/webhook/pix",
   "/api/webhook/raffle-pix",
   "/api/webhook/envioecom",
+  "/api/webhook/banco-mcp",
   "/api/whatsapp/support/inbound",
   "/api/whatsapp/groups/inbound",
 ]);
