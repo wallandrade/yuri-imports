@@ -21,8 +21,9 @@ import {
   orderPixUniqueCents,
   parseChaveEnabledSetting,
   pickUniqueCents,
-  pixChaveTxidForOrder,
 } from "./pix-chave";
+import { issueChavePixWithConn, namedLockAcquired, UNIQUE_CENTS_LOCK, type ChaveConn } from "./pix-chave-issue";
+import { mysqlRows } from "./mysql-rows";
 import { encodeQr, qrSvgDataUrl } from "./qr-code";
 import {
   BANCO_MCP_FITID_PREFIX,
@@ -54,6 +55,11 @@ test("copia e cola leva chave, valor exato, nome, cidade e txid", () => {
   assert.equal(
     code,
     "00020126580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-4266554400005204000053039865406220.375802BR5913FULANO DE TAL6009SAO PAULO62100506YI10426304040B",
+  );
+  // Sem txid próprio: "***", o padrão do Banco Central para QR estático.
+  assert.equal(
+    buildStaticPixBrCode({ config: CONFIG, amountCents: 22037, txid: "***" }),
+    "00020126580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-4266554400005204000053039865406220.375802BR5913FULANO DE TAL6009SAO PAULO62070503***63046412",
   );
   assert.ok(brCodeCrcOk(code));
   const fields = Object.fromEntries(parseBrCode(code).map((f) => [f.id, f.value]));
@@ -110,8 +116,7 @@ test("txid só com letras e números, até 25", () => {
   assert.equal(pixTxid("YI-10_42"), "YI1042");
   assert.equal(pixTxid(""), "***");
   assert.equal(pixTxid("A".repeat(40)).length, 25);
-  assert.equal(pixChaveTxidForOrder(1042, "x"), "YI1042");
-  assert.equal(pixChaveTxidForOrder(null, "ab-cd"), "YIabcd");
+  assert.equal(pixTxid("***"), "***");
 });
 
 // ── QR Code ────────────────────────────────────────────────────────────────
@@ -119,13 +124,13 @@ test("txid só com letras e números, até 25", () => {
 test("QR do copia e cola: versão, máscara e módulos conferidos com leitor externo", () => {
   // A matriz abaixo foi conferida contra a biblioteca qrcode (Python) com a
   // mesma versão/máscara e lida de volta com zxing-cpp.
-  const code = buildStaticPixBrCode({ config: CONFIG, amountCents: 22037, txid: "YI1042" });
+  const code = buildStaticPixBrCode({ config: CONFIG, amountCents: 22037, txid: "***" });
   const qr = encodeQr(code);
   assert.equal(qr.version, 8);
   assert.equal(qr.size, 49);
-  assert.equal(qr.mask, 5);
+  assert.equal(qr.mask, 2);
   const hash = crypto.createHash("sha256").update(qr.modules.map((r) => r.map((b) => (b ? "1" : "0")).join("")).join("\n")).digest("hex");
-  assert.equal(hash, "686af503724bb4d2e3bd85d5289dce5229f34dc1a294713e88d189fb566d5705");
+  assert.equal(hash, "ff84b30e0f89f41e5d5c8fac50105fb8fef6aa5182576107ccb1841ae450847b");
 });
 
 test("QR vira imagem SVG pronta para a tela do Pix", () => {
@@ -277,4 +282,88 @@ test("pedido cancelado, já com depósito ou já casado no lote: não grava", ()
 test("dia do pedido conta no fuso de São Paulo (pedido 23h30 do dia 23)", () => {
   const late = order("o1", 22037, { createdAt: "2026-12-24T02:30:00.000Z" });
   assert.equal(run([credit(BMCP, 22037, "Outro", "2026-12-23")], [late]).length, 1);
+});
+
+// ── Lock dos centavos com uma conexão no formato do mysql2 ──────────────────
+// O mysql2 devolve [linhas, campos] em SELECT e [ResultSetHeader, undefined]
+// em UPDATE. O pedido de teste #3747 saiu sem centavos porque o código lia
+// errado a resposta do GET_LOCK; estes testes usam o formato real.
+
+type FakeOptions = { lockGot?: number; takenCents?: number[]; updateAffected?: number; throwOnTaken?: boolean };
+
+function fakeConn(opts: FakeOptions = {}) {
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  const fields = [{ name: "x" }];
+  const conn: ChaveConn = {
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.includes("GET_LOCK")) return [[{ got: opts.lockGot ?? 1 }], fields];
+      if (sql.includes("RELEASE_LOCK")) return [[{ "RELEASE_LOCK(?)": 1 }], fields];
+      if (sql.includes("SELECT ROUND(total * 100)")) {
+        if (opts.throwOnTaken) throw new Error("db caiu");
+        return [(opts.takenCents ?? []).map((cents) => ({ cents })), fields];
+      }
+      if (sql.startsWith("UPDATE") || sql.trim().startsWith("UPDATE")) return [{ affectedRows: opts.updateAffected ?? 1 }, undefined];
+      throw new Error(`sql inesperado: ${sql}`);
+    },
+  };
+  return { conn, calls };
+}
+
+const ISSUE = { config: CONFIG, orderId: "o-3747", baseCents: 8500, now: new Date("2026-12-24T21:40:00Z") };
+
+test("mysqlRows aceita o resultado inteiro do mysql2 e só as linhas", () => {
+  assert.deepEqual(mysqlRows([[{ got: 1 }], [{ name: "got" }]]), [{ got: 1 }]);
+  assert.deepEqual(mysqlRows([{ got: 1 }]), [{ got: 1 }]);
+  assert.deepEqual(mysqlRows([[], []]), []);
+  assert.deepEqual(mysqlRows([]), []);
+  assert.deepEqual(mysqlRows(null), []);
+  assert.deepEqual(mysqlRows({ affectedRows: 1 }), []);
+});
+
+test("GET_LOCK com 1 é lido como lock pego, nos dois formatos", () => {
+  assert.equal(namedLockAcquired([[{ got: 1 }], []]), true);
+  assert.equal(namedLockAcquired([{ got: 1 }]), true);
+  assert.equal(namedLockAcquired([[{ got: 0 }], []]), false);
+  assert.equal(namedLockAcquired([[{ got: null }], []]), false);
+});
+
+test("pedido de R$ 85,00 ganha centavos (o caso do pedido de teste)", async () => {
+  const { conn, calls } = fakeConn();
+  const issued = await issueChavePixWithConn(conn, { ...ISSUE, random: () => 36 });
+  assert.equal(issued.locked, true);
+  assert.equal(issued.uniqueCents, 37);
+  assert.equal(issued.amountCents, 8537);
+  const fields = Object.fromEntries(parseBrCode(issued.pixCode).map((f) => [f.id, f.value]));
+  assert.equal(fields["54"], "85.37");
+  assert.equal(fields["62"], "0503***");
+  assert.ok(brCodeCrcOk(issued.pixCode));
+  const update = calls.find((c) => c.sql.includes("UPDATE orders"))!;
+  assert.deepEqual(update.params?.slice(0, 2), ["85.37", 37]);
+  assert.equal(calls[calls.length - 1]!.sql.includes("RELEASE_LOCK"), true);
+});
+
+test("centavos já usados por outro pedido não se repetem", async () => {
+  const { conn } = fakeConn({ takenCents: [8501, 8502] });
+  const issued = await issueChavePixWithConn(conn, { ...ISSUE, random: () => 0 });
+  assert.equal(issued.uniqueCents, 3);
+  assert.equal(issued.amountCents, 8503);
+});
+
+test("sem o lock, sai sem centavos e ainda assim solta o lock", async () => {
+  const { conn, calls } = fakeConn({ lockGot: 0 });
+  const issued = await issueChavePixWithConn(conn, ISSUE);
+  assert.equal(issued.locked, false);
+  assert.equal(issued.uniqueCents, null);
+  assert.equal(issued.amountCents, 8500);
+  assert.ok(calls.some((c) => c.sql.includes("RELEASE_LOCK") && c.params?.[0] === UNIQUE_CENTS_LOCK));
+});
+
+test("erro no meio (pedido mudou ou banco falhou) solta o lock e avisa", async () => {
+  const changed = fakeConn({ updateAffected: 0 });
+  await assert.rejects(issueChavePixWithConn(changed.conn, ISSUE), /mudou/);
+  assert.ok(changed.calls[changed.calls.length - 1]!.sql.includes("RELEASE_LOCK"));
+  const broken = fakeConn({ throwOnTaken: true });
+  await assert.rejects(issueChavePixWithConn(broken.conn, ISSUE), /db caiu/);
+  assert.ok(broken.calls[broken.calls.length - 1]!.sql.includes("RELEASE_LOCK"));
 });

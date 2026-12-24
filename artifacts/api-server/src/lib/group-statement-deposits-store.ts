@@ -22,6 +22,7 @@ import {
 import { isPixChaveTransactionId, orderPixUniqueCents } from "./pix-chave";
 import type { OfxCredit } from "./ofx-bank-statement";
 import type { ParsedStatementCsv } from "./whatsapp-statement";
+import { mysqlRows } from "./mysql-rows";
 
 /**
  * Lado com banco do "extrato do grupo → Depósito confirmado 100%".
@@ -67,9 +68,9 @@ const STATEMENT_LINE_LOCK_WAIT_SECONDS = 15;
 type PoolConnection = Awaited<ReturnType<typeof pool.getConnection>>;
 type RunQuery = (sql: string, params?: unknown[]) => Promise<unknown>;
 
+/** Aceita o resultado inteiro do mysql2 ([linhas, campos]) ou só as linhas. */
 function asRows(value: unknown): Array<Record<string, unknown>> {
-  const first = Array.isArray(value) ? value[0] : value;
-  return Array.isArray(first) ? first as Array<Record<string, unknown>> : [];
+  return mysqlRows(value);
 }
 
 export async function acquireStatementLineLock(conn: PoolConnection): Promise<boolean> {
