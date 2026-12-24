@@ -11,12 +11,15 @@ import {
 export type ResolvedCheckoutSeller = {
   sellerCode: string | null;
   whatsapp: string | null;
+  /** Nome do cadastro em Vendedores. Vai na mensagem de WhatsApp do checkout. */
+  name: string | null;
   commissionRateSnapshot: number;
   assignedByRotation: boolean;
 };
 
 type SellerRow = {
   slug: string;
+  displayName?: string | null;
   whatsapp: string | null;
   hasCommission: boolean | null;
   commissionRate: string | number | null;
@@ -36,6 +39,7 @@ function toResolved(seller: SellerRow, assignedByRotation: boolean): ResolvedChe
   return {
     sellerCode: seller.slug,
     whatsapp: digitsWhatsApp(seller.whatsapp),
+    name: String(seller.displayName || "").trim() || null,
     commissionRateSnapshot: commissionFromSeller(seller),
     assignedByRotation,
   };
@@ -47,6 +51,7 @@ async function loadSellersBySlug(slugs: string[]): Promise<SellerRow[]> {
   return db
     .select({
       slug: sellersTable.slug,
+      displayName: sellersTable.displayName,
       whatsapp: sellersTable.whatsapp,
       hasCommission: sellersTable.hasCommission,
       commissionRate: sellersTable.commissionRate,
@@ -104,6 +109,7 @@ export async function resolveCheckoutSeller(requested: unknown): Promise<Resolve
     return {
       sellerCode: requestedSlug,
       whatsapp: null,
+      name: null,
       commissionRateSnapshot: 0,
       assignedByRotation: false,
     };
@@ -111,7 +117,7 @@ export async function resolveCheckoutSeller(requested: unknown): Promise<Resolve
 
   const available = await loadRotationSellers();
   if (available.length === 0) {
-    return { sellerCode: null, whatsapp: null, commissionRateSnapshot: 0, assignedByRotation: false };
+    return { sellerCode: null, whatsapp: null, name: null, commissionRateSnapshot: 0, assignedByRotation: false };
   }
 
   const counter = await incrementRotationCounter();
@@ -124,7 +130,7 @@ export async function resolveCheckoutSeller(requested: unknown): Promise<Resolve
 export async function peekHomeRotationSeller(): Promise<ResolvedCheckoutSeller> {
   const available = await loadRotationSellers();
   if (available.length === 0) {
-    return { sellerCode: null, whatsapp: null, commissionRateSnapshot: 0, assignedByRotation: false };
+    return { sellerCode: null, whatsapp: null, name: null, commissionRateSnapshot: 0, assignedByRotation: false };
   }
   const next = nextRotationCounter(await readRotationCounter());
   const pickedSlug = pickRotationSlug(available.map((row) => row.slug), next);

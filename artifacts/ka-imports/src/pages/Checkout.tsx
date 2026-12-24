@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { useLiveTracking } from "@/hooks/useLiveTracking";
 import { CHECKOUT_INVALID_TOAST, firstInvalidCheckoutField, isBulkCheckoutPhoneChange, nationalCheckoutPhoneDigits } from "@/lib/checkout-invalid";
 import { cartLineId } from "@/lib/product-variants";
+import { checkoutWhatsappExtraLines } from "@/lib/checkout-whatsapp-extra";
 import { isProductUnavailable, useCart, type ServerUnitPrice } from "@/store/use-cart";
 import { fetchCheckoutCatalog } from "@/lib/catalog-grant";
 
@@ -2020,8 +2021,12 @@ export default function Checkout() {
           (discountAmount > 0
             ? `Desconto${appliedCoupon?.code ? ` (${appliedCoupon.code})` : ""}: -${formatCurrency(discountAmount)}\n`
             : "") +
-          `Total: ${formatCurrency(pricedPayable)}\n\n` +
-          `Pode me enviar a chave PIX para pagamento?`;
+          `Total: ${formatCurrency(pricedPayable)}\n` +
+          checkoutWhatsappExtraLines({
+            deliveryDays: carrierEstimate?.deliveryTimeDays,
+            sellerName: (order as { sellerName?: string | null }).sellerName,
+          }) +
+          `\nPode me enviar a chave PIX para pagamento?`;
 
       rememberAssignedSeller(order.sellerCode, order.sellerWhatsapp);
       const supportNumber = await resolveCheckoutWhatsAppNumber(order.sellerWhatsapp);
