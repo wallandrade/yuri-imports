@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { isMissingSchemaError } from "./admin-user-access";
 import { recordOrderActivity } from "./order-activity";
 import { paidAmountForConfirmedPix } from "./order-edit-surplus-policy";
+import { isoFromDb, statementPostedDay, statementPostedTime } from "./payment-hold-dates";
 import { isProofHoldVisible } from "./proof-hold-visibility";
 import {
   decideDuplicatePayment,
@@ -512,25 +513,68 @@ export type PaymentHoldItem = {
    * aqui: esse aviso fica guardado até o extrato.
    */
   statementStatus: string | null;
+  /** Quando o pedido foi feito (ISO). Na Ka, o retrato salvo quando o comprovante chegou. */
+  orderCreatedAt: string | null;
+  /**
+   * Dia em que o Pix caiu, na linha do extrato que confirmou o comprovante
+   * ("AAAA-MM-DD", dia do banco). Só com statementStatus "matched".
+   */
+  statementPostedDate: string | null;
+  /** Hora dessa linha ("HH:MM", horário do banco), quando o extrato traz hora. */
+  statementPostedTime: string | null;
   createdAt: string | null;
 };
 
-/** Status da conferência de extrato mais nova deste aviso (criada junto ou depois dele). */
+/** Conferência de extrato mais nova deste aviso (criada junto ou depois dele). */
+const HOLD_LATEST_CHECK_WHERE = `c.order_id = h.order_id AND c.created_at >= h.created_at
+   ORDER BY c.created_at DESC LIMIT 1`;
+
+/** Status da conferência de extrato mais nova deste aviso. */
 const HOLD_STATEMENT_STATUS_SQL = `(SELECT c.status FROM whatsapp_proof_statement_checks c
-   WHERE c.order_id = h.order_id AND c.created_at >= h.created_at
-   ORDER BY c.created_at DESC LIMIT 1)`;
+   WHERE ${HOLD_LATEST_CHECK_WHERE})`;
 
 /**
- * Roda a consulta com o status da conferência de extrato; sem a tabela de
- * conferências (migration de extratos), roda sem ele e tudo aparece como antes.
+ * Dia e hora da linha do extrato que casou com essa mesma conferência
+ * (statement_line_id só existe quando ela casou). Texto, no horário do banco.
  */
-async function queryHoldRows(buildSql: (statementStatusSql: string) => string): Promise<Array<Record<string, unknown>>> {
-  try {
-    return await queryRows(buildSql(HOLD_STATEMENT_STATUS_SQL), []);
-  } catch (err) {
-    if (!isMissingSchemaError(err)) throw err;
-    return queryRows(buildSql("NULL"), []);
+const HOLD_STATEMENT_DAY_SQL = `(SELECT DATE_FORMAT(l.posted_date, '%Y-%m-%d')
+   FROM whatsapp_proof_statement_checks c
+   LEFT JOIN whatsapp_bank_statement_lines l ON l.id = c.statement_line_id
+   WHERE ${HOLD_LATEST_CHECK_WHERE})`;
+
+const HOLD_STATEMENT_TIME_SQL = `(SELECT DATE_FORMAT(l.posted_at, '%H:%i')
+   FROM whatsapp_proof_statement_checks c
+   LEFT JOIN whatsapp_bank_statement_lines l ON l.id = c.statement_line_id
+   WHERE ${HOLD_LATEST_CHECK_WHERE})`;
+
+type HoldStatementSql = { status: string; day: string; time: string };
+
+/**
+ * Roda a consulta com a conferência de extrato. Sem a tabela de linhas do
+ * extrato, roda só com o status; sem a de conferências (migration de
+ * extratos), roda sem nada e tudo aparece como antes.
+ */
+async function queryHoldRows(buildSql: (statement: HoldStatementSql) => string): Promise<Array<Record<string, unknown>>> {
+  const attempts: HoldStatementSql[] = [
+    { status: HOLD_STATEMENT_STATUS_SQL, day: HOLD_STATEMENT_DAY_SQL, time: HOLD_STATEMENT_TIME_SQL },
+    { status: HOLD_STATEMENT_STATUS_SQL, day: "NULL", time: "NULL" },
+    { status: "NULL", day: "NULL", time: "NULL" },
+  ];
+  for (let i = 0; i < attempts.length; i += 1) {
+    try {
+      return await queryRows(buildSql(attempts[i]!), []);
+    } catch (err) {
+      if (!isMissingSchemaError(err) || i === attempts.length - 1) throw err;
+    }
   }
+  return [];
+}
+
+/** Dia/hora do extrato só valem quando o extrato confirmou o comprovante. */
+function holdStatementDates(row: Record<string, unknown>): { day: string | null; time: string | null } {
+  if (text(row.statement_status) !== "matched") return { day: null, time: null };
+  const day = statementPostedDay(row.statement_day);
+  return { day, time: day ? statementPostedTime(row.statement_time) : null };
 }
 
 function visibleHoldRow(row: Record<string, unknown>): boolean {
@@ -584,11 +628,14 @@ async function savePaymentHold(input: {
 
 export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
   try {
-    const rows = (await queryHoldRows((statementStatusSql) =>
+    const rows = (await queryHoldRows((statement) =>
       `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
               h.other_seller_name, h.message, h.source, h.created_at,
-              ${statementStatusSql} AS statement_status,
-              o.order_number, o.client_name, o.seller_code, o.status AS order_status, o.total AS order_total
+              ${statement.status} AS statement_status,
+              ${statement.day} AS statement_day,
+              ${statement.time} AS statement_time,
+              o.order_number, o.client_name, o.seller_code, o.status AS order_status, o.total AS order_total,
+              o.created_at AS order_created_at
        FROM order_payment_holds h
        JOIN orders o ON o.id = h.order_id
        WHERE h.status = 'held'
@@ -599,6 +646,7 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
     const names = await sellerNameMap(rows.map((row) => text(row.seller_code)));
     const items: PaymentHoldItem[] = rows.map((row) => {
       const sellerCode = normalizeSellerCode(row.seller_code);
+      const statementDates = holdStatementDates(row);
       return {
         orderId: text(row.order_id),
         store: "yuri" as const,
@@ -616,6 +664,9 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
         orderStatus: text(row.order_status) || null,
         orderTotal: row.order_total == null ? null : text(row.order_total),
         statementStatus: text(row.statement_status) || null,
+        orderCreatedAt: isoFromDb(row.order_created_at),
+        statementPostedDate: statementDates.day,
+        statementPostedTime: statementDates.time,
         createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
       };
     });
@@ -636,36 +687,44 @@ export async function listOpenPaymentHolds(): Promise<PaymentHoldItem[]> {
  */
 async function listOpenKaProofHolds(): Promise<PaymentHoldItem[]> {
   try {
-    const rows = (await queryHoldRows((statementStatusSql) =>
+    const rows = (await queryHoldRows((statement) =>
       `SELECT h.order_id, h.amount, h.transaction_id, h.other_order_id, h.other_order_number,
               h.other_seller_name, h.message, h.source, h.created_at,
-              ${statementStatusSql} AS statement_status,
-              x.order_number, x.client_name
+              ${statement.status} AS statement_status,
+              ${statement.day} AS statement_day,
+              ${statement.time} AS statement_time,
+              x.order_number, x.client_name, x.order_created_at
        FROM order_payment_holds h
        JOIN whatsapp_proof_external_orders x ON x.order_ref = h.order_id
        WHERE h.status = 'held' AND h.order_id LIKE 'ka:%'
        ORDER BY h.created_at DESC
        LIMIT 200`,
     )).filter(visibleHoldRow).slice(0, 50);
-    return rows.map((row) => ({
-      orderId: text(row.order_id),
-      store: "ka" as const,
-      orderNumber: row.order_number == null ? null : text(row.order_number),
-      clientName: text(row.client_name) || null,
-      sellerCode: null,
-      sellerName: null,
-      amount: row.amount == null ? null : text(row.amount),
-      transactionId: text(row.transaction_id) || null,
-      otherOrderId: text(row.other_order_id) || null,
-      otherOrderNumber: text(row.other_order_number) || null,
-      otherSellerName: text(row.other_seller_name) || null,
-      message: text(row.message) || null,
-      source: text(row.source) || null,
-      orderStatus: null,
-      orderTotal: null,
-      statementStatus: text(row.statement_status) || null,
-      createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
-    }));
+    return rows.map((row) => {
+      const statementDates = holdStatementDates(row);
+      return {
+        orderId: text(row.order_id),
+        store: "ka" as const,
+        orderNumber: row.order_number == null ? null : text(row.order_number),
+        clientName: text(row.client_name) || null,
+        sellerCode: null,
+        sellerName: null,
+        amount: row.amount == null ? null : text(row.amount),
+        transactionId: text(row.transaction_id) || null,
+        otherOrderId: text(row.other_order_id) || null,
+        otherOrderNumber: text(row.other_order_number) || null,
+        otherSellerName: text(row.other_seller_name) || null,
+        message: text(row.message) || null,
+        source: text(row.source) || null,
+        orderStatus: null,
+        orderTotal: null,
+        statementStatus: text(row.statement_status) || null,
+        orderCreatedAt: isoFromDb(row.order_created_at),
+        statementPostedDate: statementDates.day,
+        statementPostedTime: statementDates.time,
+        createdAt: row.created_at == null ? null : new Date(String(row.created_at)).toISOString(),
+      };
+    });
   } catch (err) {
     if (isMissingSchemaError(err)) return [];
     throw err;
