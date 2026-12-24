@@ -190,3 +190,76 @@ export function splitHoldMessage(message: string | null | undefined): HoldMessag
     messageId,
   };
 }
+
+export type HoldDateInput = {
+  source?: string | null;
+  statementStatus?: string | null;
+  /** Quando o pedido foi feito (ISO). */
+  orderCreatedAt?: string | null;
+  /** Dia do Pix na linha do extrato que confirmou ("AAAA-MM-DD", dia do banco). */
+  statementPostedDate?: string | null;
+  /** Hora dessa linha ("HH:MM", horário do banco), quando o extrato traz hora. */
+  statementPostedTime?: string | null;
+  /** Quando o aviso foi criado (ISO). No 2º pedido, é quando o PIX chegou. */
+  createdAt?: string | null;
+};
+
+export type HoldDateRow = { label: string; value: string };
+
+const SAO_PAULO_PARTS = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Instante (ISO) em "23/12/2026 às 14:05", no horário de São Paulo. */
+export function formatSaoPauloDateTime(iso: string | null | undefined): string | null {
+  const text = String(iso ?? "").trim();
+  if (!text) return null;
+  const date = new Date(text);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts: Record<string, string> = {};
+  for (const part of SAO_PAULO_PARTS.formatToParts(date)) parts[part.type] = part.value;
+  if (!parts.day || !parts.month || !parts.year || !parts.hour || !parts.minute) return null;
+  return `${parts.day}/${parts.month}/${parts.year} às ${parts.hour}:${parts.minute}`;
+}
+
+/**
+ * Dia (e hora) da linha do extrato, como o banco mandou: "23/12/2026 às
+ * 14:05", ou só "23/12/2026" quando o extrato não traz hora (Inter).
+ * Não passa por fuso: já é o horário de Brasília do banco.
+ */
+export function formatStatementDateTime(day: string | null | undefined, time: string | null | undefined): string | null {
+  const dayMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day ?? "").trim());
+  if (!dayMatch) return null;
+  const [, year, month, dayOfMonth] = dayMatch;
+  const date = `${dayOfMonth}/${month}/${year}`;
+  const timeText = String(time ?? "").trim();
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(timeText) ? `${date} às ${timeText}` : date;
+}
+
+/**
+ * Linhas de data do card: quando o pedido foi feito e quando o Pix caiu.
+ * - "Data do pedido": sempre que houver.
+ * - "Data do Pix (extrato)": só quando o extrato confirmou o comprovante.
+ * - "PIX recebido em": no 2º pedido do cliente, quando o PIX chegou.
+ */
+export function holdDateRows(item: HoldDateInput): HoldDateRow[] {
+  const rows: HoldDateRow[] = [];
+  const orderDate = formatSaoPauloDateTime(item.orderCreatedAt);
+  if (orderDate) rows.push({ label: "Data do pedido", value: orderDate });
+  if (isProofGroupHold(item)) {
+    if (String(item.statementStatus ?? "").trim() === "matched") {
+      const pixDate = formatStatementDateTime(item.statementPostedDate, item.statementPostedTime);
+      if (pixDate) rows.push({ label: "Data do Pix (extrato)", value: pixDate });
+    }
+  } else {
+    const received = formatSaoPauloDateTime(item.createdAt);
+    if (received) rows.push({ label: "PIX recebido em", value: received });
+  }
+  return rows;
+}

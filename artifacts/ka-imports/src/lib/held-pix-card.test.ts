@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { heldPixGroupView, kaProofStatementLine, orderStatusLabel, proofSenderName } from "./held-pix-card";
+import {
+  formatSaoPauloDateTime,
+  formatStatementDateTime,
+  heldPixGroupView,
+  holdDateRows,
+  kaProofStatementLine,
+  orderStatusLabel,
+  proofSenderName,
+} from "./held-pix-card";
 
 const groupMessage =
   "Comprovante recebido no grupo interno (WhatsApp) pro pedido #3373. Aguardando conferência e aprovação do Wallace. Hash abc123def456… Remetente: Beatriz (5511917082244). Mensagem: 3EB0ABC.";
@@ -110,4 +118,70 @@ test("linha do aviso da Ka conforme o extrato", () => {
   assert.match(kaProofStatementLine("needs_review") ?? "", /não confirmou/);
   assert.equal(kaProofStatementLine(null), null);
   assert.equal(kaProofStatementLine("awaiting_statement"), null);
+});
+
+test("data do pedido no horário de São Paulo", () => {
+  assert.equal(formatSaoPauloDateTime("2026-12-23T17:05:00.000Z"), "23/12/2026 às 14:05");
+  // Meia-noite e pouco em UTC ainda é o dia anterior em São Paulo.
+  assert.equal(formatSaoPauloDateTime("2026-12-24T01:30:00.000Z"), "23/12/2026 às 22:30");
+  assert.equal(formatSaoPauloDateTime(null), null);
+  assert.equal(formatSaoPauloDateTime(""), null);
+  assert.equal(formatSaoPauloDateTime("não é data"), null);
+});
+
+test("data do Pix no extrato: como o banco mandou, sem fuso", () => {
+  assert.equal(formatStatementDateTime("2026-12-23", "23:40"), "23/12/2026 às 23:40");
+  assert.equal(formatStatementDateTime("2026-12-23", null), "23/12/2026");
+  assert.equal(formatStatementDateTime("2026-12-23", "lixo"), "23/12/2026");
+  assert.equal(formatStatementDateTime(null, "10:00"), null);
+  assert.equal(formatStatementDateTime("23/12/2026", null), null);
+});
+
+test("comprovante do grupo confirmado pelo extrato: data do pedido e data do Pix", () => {
+  assert.deepEqual(
+    holdDateRows({
+      source: "whatsapp_group",
+      statementStatus: "matched",
+      orderCreatedAt: "2026-12-22T13:00:00.000Z",
+      statementPostedDate: "2026-12-22",
+      statementPostedTime: null,
+      createdAt: "2026-12-22T14:00:00.000Z",
+    }),
+    [
+      { label: "Data do pedido", value: "22/12/2026 às 10:00" },
+      { label: "Data do Pix (extrato)", value: "22/12/2026" },
+    ],
+  );
+});
+
+test("comprovante do grupo sem confirmação do extrato: só a data do pedido", () => {
+  for (const statementStatus of ["needs_review", null]) {
+    assert.deepEqual(
+      holdDateRows({
+        source: "whatsapp_group",
+        statementStatus,
+        orderCreatedAt: "2026-12-22T13:00:00.000Z",
+        statementPostedDate: "2026-12-22",
+      }),
+      [{ label: "Data do pedido", value: "22/12/2026 às 10:00" }],
+    );
+  }
+});
+
+test("2º pedido do cliente: data do pedido e quando o PIX chegou", () => {
+  assert.deepEqual(
+    holdDateRows({
+      source: "pix",
+      orderCreatedAt: "2026-12-22T13:00:00.000Z",
+      createdAt: "2026-12-22T13:20:00.000Z",
+    }),
+    [
+      { label: "Data do pedido", value: "22/12/2026 às 10:00" },
+      { label: "PIX recebido em", value: "22/12/2026 às 10:20" },
+    ],
+  );
+});
+
+test("sem datas: nenhuma linha", () => {
+  assert.deepEqual(holdDateRows({ source: "whatsapp_group", statementStatus: "matched" }), []);
 });

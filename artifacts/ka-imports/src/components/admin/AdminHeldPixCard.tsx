@@ -3,7 +3,7 @@ import { Info, Loader2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn, formatCurrency } from "@/lib/utils";
-import { heldPixGroupView, kaProofStatementLine, splitHoldMessage } from "@/lib/held-pix-card";
+import { heldPixGroupView, holdDateRows, kaProofStatementLine, splitHoldMessage } from "@/lib/held-pix-card";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -26,6 +26,14 @@ type HeldPixItem = {
   orderTotal?: string | null;
   /** Conferência com extrato do comprovante do grupo: "matched", "needs_review" ou null. */
   statementStatus?: string | null;
+  /** Quando o pedido foi feito (ISO). */
+  orderCreatedAt?: string | null;
+  /** Dia do Pix na linha do extrato que confirmou ("AAAA-MM-DD", dia do banco). */
+  statementPostedDate?: string | null;
+  /** Hora dessa linha ("HH:MM"), quando o extrato traz hora. */
+  statementPostedTime?: string | null;
+  /** Quando o aviso foi criado (ISO). */
+  createdAt?: string | null;
 };
 
 function label(value: string | number | null | undefined, fallback: string): string {
@@ -166,6 +174,7 @@ export function AdminHeldPixCard({
               <HoldDetails
                 rows={[
                   { label: "Valor recebido", value: item.amount ? formatCurrency(Number(item.amount)) : "—" },
+                  ...holdDateRows(item),
                   ...(item.transactionId ? [{ label: "transação", value: item.transactionId, mono: true }] : []),
                 ]}
               />
@@ -325,6 +334,7 @@ function KaHoldArticle({
 }) {
   const { tone, badge } = kaTone(item);
   const statementLine = kaProofStatementLine(item.statementStatus);
+  const dateRows = holdDateRows(item);
   return (
     <HoldShell
       tone={tone}
@@ -332,6 +342,7 @@ function KaHoldArticle({
       title={<HoldTitle prefix={`Pedido Ka #${label(item.orderNumber, "?")}`} name={item.clientName || "Cliente"} />}
     >
       {statementLine ? <HoldHighlight tone={tone}>{statementLine}</HoldHighlight> : null}
+      <HoldDetails rows={dateRows} />
       <HoldMessage message={item.message || "Comprovante no grupo interno."} />
       <HoldNote>Pedido da Ka: o pagamento se confirma no painel da Ka. Aqui você só fecha o aviso.</HoldNote>
       <HoldActions>
@@ -370,6 +381,11 @@ function ProofGroupHoldArticle({
   const warn = view.kind !== "group_pending";
   const statement = String(item.statementStatus ?? "").trim();
   const tone: HoldTone = warn ? "danger" : statement === "matched" ? "success" : "warn";
+  const detailRows: DetailRow[] = [
+    ...(item.orderTotal ? [{ label: "Valor do pedido", value: formatCurrency(Number(item.orderTotal)) }] : []),
+    ...holdDateRows(item),
+    ...(view.senderName ? [{ label: "Enviado no grupo por", value: view.senderName }] : []),
+  ];
   const badge = view.kind === "group_duplicate"
     ? "Comprovante repetido"
     : view.kind === "group_not_awaiting"
@@ -386,14 +402,7 @@ function ProofGroupHoldArticle({
       title={<HoldTitle prefix={`Pedido #${label(item.orderNumber, item.orderId)}`} name={item.clientName || "Cliente"} />}
     >
       <HoldHighlight tone={tone}>{view.headline}</HoldHighlight>
-      {item.orderTotal || view.senderName ? (
-        <HoldDetails
-          rows={[
-            ...(item.orderTotal ? [{ label: "Valor do pedido", value: formatCurrency(Number(item.orderTotal)) }] : []),
-            ...(view.senderName ? [{ label: "Enviado no grupo por", value: view.senderName }] : []),
-          ]}
-        />
-      ) : null}
+      <HoldDetails rows={detailRows} />
       <HoldNote>{view.hint}</HoldNote>
       <HoldActions>
         <Button
