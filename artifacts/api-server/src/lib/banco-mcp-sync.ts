@@ -45,6 +45,7 @@ function asRows(value: unknown): Array<Record<string, unknown>> {
 
 type Target = { accountId: string; itemId: string | null };
 let cachedTarget: Target | null = null;
+let lastForceSyncAt = 0;
 
 async function resolveTarget(post: BancoMcpPost, config: BancoMcpConfig): Promise<Target | null> {
   if (cachedTarget && (!config.accountId || cachedTarget.accountId === config.accountId)) return cachedTarget;
@@ -86,6 +87,10 @@ async function maybeForceSync(post: BancoMcpPost, config: BancoMcpConfig, itemId
   if (status === "UPDATING" || status === "LOGIN_ERROR" || status === "WAITING_USER_INPUT") return;
   const last = Date.parse(String(item.lastUpdatedAt || ""));
   if (Number.isFinite(last) && now.getTime() - last < config.forceSyncMinutes * 60_000) return;
+  // Com leitura a cada minuto, não pede atualização ao banco de novo antes
+  // do mesmo prazo, mesmo que a anterior não tenha mudado lastUpdatedAt.
+  if (lastForceSyncAt && now.getTime() - lastForceSyncAt < config.forceSyncMinutes * 60_000) return;
+  lastForceSyncAt = now.getTime();
   try {
     await post("/connections/sync", { items: [itemId] });
     syncLog({ result: "force_sync_requested" });
@@ -132,6 +137,8 @@ async function lastCoveredDay(): Promise<string | null> {
 export type BancoMcpSyncResult = {
   ok: boolean;
   reason?: string;
+  /** Retry-After do Banco MCP numa recusa (segundos). */
+  retryAfterSeconds?: number | null;
   transactions?: number;
   pixLines?: number;
   inserted?: number;
@@ -217,11 +224,16 @@ export async function runBancoMcpSync(
     }
     if (err instanceof BancoMcpError && (err.status === 401 || err.status === 403)) cachedTarget = null;
     syncLog({ result: "sync_failed", ...errorInfo(err) });
-    return { ok: false, reason: err instanceof BancoMcpError ? `api_${err.status || err.code}` : "error" };
+    return {
+      ok: false,
+      reason: err instanceof BancoMcpError ? `api_${err.status || err.code}` : "error",
+      retryAfterSeconds: err instanceof BancoMcpError ? err.retryAfterSeconds : null,
+    };
   }
 }
 
 /** Só pra testes. */
 export function resetBancoMcpTargetCache(): void {
   cachedTarget = null;
+  lastForceSyncAt = 0;
 }

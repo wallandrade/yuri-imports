@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { reconcileBankStatement, type ReconcileOrderInput } from "./bank-statement-reconcile";
 import {
+  bancoMcpBackoffMs,
   bancoMcpAccounts,
   bancoMcpConfig,
   bancoMcpCoveredUntil,
@@ -62,7 +63,9 @@ test("config: desligado sem chave, ligado com chave, BANCO_MCP_PIX=0 desliga", (
   const config = bancoMcpConfig({ BANCO_MCP_API_KEY: " sk_live_abc ", BANCO_MCP_SYNC_INTERVAL_MS: "1000" });
   assert.ok(config);
   assert.equal(config.apiKey, "sk_live_abc");
-  assert.equal(config.intervalMs, 120000, "mínimo 2 min");
+  assert.equal(config.intervalMs, 60000, "mínimo 1 min");
+  assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k" })?.intervalMs, 60000, "padrão 1 min");
+  assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_SYNC_INTERVAL_MS: "600000" })?.intervalMs, 600000);
   assert.equal(config.lookbackDays, 3);
   assert.equal(config.forceSyncMinutes, 30);
   assert.equal(config.webhookSecret, null);
@@ -320,4 +323,14 @@ test("uma linha por Pix: dois Pix iguais legítimos casam par a par, não com um
   const again = planLineTwins([b1, b2], paired);
   assert.equal(again.insert.length, 2, "b1 já guardada passa (INSERT IGNORE), b2 não tem par livre");
   assert.equal(again.twins.length, 0);
+});
+
+test("pausa depois de leitura recusada: 429 espera o Retry-After (mín. 2 min), 402 espera 1 h", () => {
+  assert.equal(bancoMcpBackoffMs("api_429", null), 120000);
+  assert.equal(bancoMcpBackoffMs("api_429", 30), 120000);
+  assert.equal(bancoMcpBackoffMs("api_429", 600), 600000);
+  assert.equal(bancoMcpBackoffMs("api_429", 99999), 3600000);
+  assert.equal(bancoMcpBackoffMs("api_402"), 3600000);
+  assert.equal(bancoMcpBackoffMs("error"), 0);
+  assert.equal(bancoMcpBackoffMs(undefined), 0);
 });

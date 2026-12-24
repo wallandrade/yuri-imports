@@ -70,3 +70,23 @@ export function orderPixUniqueCents(row: { pixUniqueCents?: number | string | nu
   if (!Number.isInteger(n) || n < PIX_UNIQUE_CENTS_MIN || n > PIX_UNIQUE_CENTS_MAX) return 0;
   return n;
 }
+
+/**
+ * A tela do Pix pode mostrar "Pix recebido, estamos confirmando" quando o
+ * pedido é de Pix pela chave, ainda não está pago/cancelado e o Pix já foi
+ * achado no extrato ("Depósito confirmado 100%", valor exato). Só o dono do
+ * transactionId "chave_…" (24 hex aleatórios, guardado no navegador de quem
+ * comprou) consulta isso. Não muda o status do pedido.
+ */
+export function pixChaveDepositFound(row: {
+  transactionId?: string | null;
+  status?: string | null;
+  bankDepositMatchStatus?: string | null;
+  bankDepositFitid?: string | null;
+} | null | undefined): boolean {
+  if (!row || !isPixChaveTransactionId(row.transactionId)) return false;
+  const status = String(row.status || "").toLowerCase();
+  if (status !== "pending" && status !== "awaiting_payment") return false;
+  const match = String(row.bankDepositMatchStatus || "");
+  return (match === "confirmed_100" || match === "ok") && Boolean(String(row.bankDepositFitid || "").trim());
+}

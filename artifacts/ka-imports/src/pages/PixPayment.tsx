@@ -266,7 +266,10 @@ export default function PixPayment() {
     );
   }
 
-  const isExpired = timeLeft === 0;
+  // Pix pela chave da loja: o Pix já foi achado no extrato (valor exato). O
+  // pagamento ainda é confirmado pela loja; a tela só avisa que chegou.
+  const depositFound = Boolean((statusData as unknown as { depositFound?: boolean } | undefined)?.depositFound);
+  const isExpired = timeLeft === 0 && !depositFound;
 
   const getQRSource = () => {
     if (storedPix?.pixBase64 && storedPix.pixBase64.length > 10) {
@@ -318,11 +321,18 @@ export default function PixPayment() {
               </div>
             ) : (
               <div className="w-full max-w-sm space-y-8 animate-in fade-in zoom-in duration-500">
-                {/* Timer */}
-                <div className="flex items-center justify-center gap-3 text-secondary font-bold text-2xl bg-secondary/10 py-3 rounded-2xl border border-secondary/20">
-                  <Clock className="w-6 h-6 animate-pulse" />
-                  <span>{formatTime(timeLeft)}</span>
-                </div>
+                {/* Timer (some quando o Pix já foi recebido) */}
+                {depositFound ? (
+                  <div className="flex items-center justify-center gap-3 text-green-700 font-semibold text-lg bg-green-50 py-4 px-4 rounded-2xl border border-green-200 text-center">
+                    <CheckCircle2 className="w-6 h-6 shrink-0" />
+                    <span>Pix recebido, estamos confirmando seu pedido.</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-center gap-3 text-secondary font-bold text-2xl bg-secondary/10 py-3 rounded-2xl border border-secondary/20">
+                    <Clock className="w-6 h-6 animate-pulse" />
+                    <span>{formatTime(timeLeft)}</span>
+                  </div>
+                )}
 
                 {/* Valor exato (Pix pela chave da loja) */}
                 {typeof storedPix?.pixAmount === "number" && storedPix.pixAmount > 0 ? (
@@ -381,7 +391,9 @@ export default function PixPayment() {
                 ) : null}
 
                 <p className="text-center text-sm text-muted-foreground">
-                  Aguardando confirmação do pagamento. Esta tela será atualizada automaticamente.
+                  {depositFound
+                    ? "Recebemos o seu Pix. Assim que a loja confirmar, esta tela muda sozinha."
+                    : "Aguardando confirmação do pagamento. Esta tela será atualizada automaticamente."}
                 </p>
 
                 <button

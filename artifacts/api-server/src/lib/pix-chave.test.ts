@@ -21,6 +21,7 @@ import {
   orderPixUniqueCents,
   parseChaveEnabledSetting,
   pickUniqueCents,
+  pixChaveDepositFound,
 } from "./pix-chave";
 import { issueChavePixWithConn, namedLockAcquired, UNIQUE_CENTS_LOCK, type ChaveConn } from "./pix-chave-issue";
 import { mysqlRows } from "./mysql-rows";
@@ -366,4 +367,24 @@ test("erro no meio (pedido mudou ou banco falhou) solta o lock e avisa", async (
   const broken = fakeConn({ throwOnTaken: true });
   await assert.rejects(issueChavePixWithConn(broken.conn, ISSUE), /db caiu/);
   assert.ok(broken.calls[broken.calls.length - 1]!.sql.includes("RELEASE_LOCK"));
+});
+
+// ── Tela do cliente: "Pix recebido, estamos confirmando" ───────────────────
+
+test("tela do Pix: avisa Pix recebido só com depósito 100% num pedido de Pix pela chave em aberto", () => {
+  const base = { transactionId: "chave_abc", status: "awaiting_payment", bankDepositMatchStatus: "confirmed_100", bankDepositFitid: "bmcp:x" };
+  assert.equal(pixChaveDepositFound(base), true);
+  assert.equal(pixChaveDepositFound({ ...base, status: "pending" }), true);
+  assert.equal(pixChaveDepositFound({ ...base, bankDepositMatchStatus: "ok" }), true);
+  // Não é Pix pela chave (gateway): nunca.
+  assert.equal(pixChaveDepositFound({ ...base, transactionId: "tx-gateway" }), false);
+  // Já pago, concluído ou cancelado: a tela segue o status de sempre.
+  assert.equal(pixChaveDepositFound({ ...base, status: "paid" }), false);
+  assert.equal(pixChaveDepositFound({ ...base, status: "cancelled" }), false);
+  // Sem depósito, depósito não achado, desfeito ou sem FITID: não.
+  assert.equal(pixChaveDepositFound({ ...base, bankDepositMatchStatus: null }), false);
+  assert.equal(pixChaveDepositFound({ ...base, bankDepositMatchStatus: "not_found" }), false);
+  assert.equal(pixChaveDepositFound({ ...base, bankDepositMatchStatus: "group_undone" }), false);
+  assert.equal(pixChaveDepositFound({ ...base, bankDepositFitid: "" }), false);
+  assert.equal(pixChaveDepositFound(null), false);
 });
