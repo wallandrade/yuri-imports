@@ -61,6 +61,7 @@ import shopeeRouteRouter from "./shopee-route";
 import paymentPreconfirmRouter from "./payment-preconfirm";
 import adminAuditRouter from "./admin-audit";
 import storeCatalogRouter from "./store-catalog";
+import bancoMcpRouter from "./banco-mcp";
 const router: IRouter = Router();
 
 router.use(healthRouter);
@@ -71,6 +72,7 @@ router.use(adminAuthRouter);
 router.use(notificationsRouter);
 router.use(customChargesRouter);
 router.use(webhooksRouter);
+router.use(bancoMcpRouter);
 router.use(couponsRouter);
 router.use(settingsRouter);
 router.use(sellersRouter);

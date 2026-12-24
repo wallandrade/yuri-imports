@@ -10,6 +10,7 @@ import {
   groupLinesToCredits,
   isGroupStatementFitid,
   groupStatementLineFitid,
+  isBancoMcpFitid,
   isManualInterDepositOrder,
   pickConfirmed100,
   planClaimedCredits,
@@ -142,6 +143,29 @@ async function loadClaimsByFitid(
   return claims;
 }
 
+/**
+ * Chaves (dedupe_key) das linhas que estão guardadas. Linha que ficou de
+ * fora por ser o mesmo Pix de outra origem (CSV × Banco MCP) não está aqui:
+ * quem cuida desse Pix é a linha da outra origem. Sem a tabela, null (usa tudo).
+ */
+async function loadStoredLineKeys(runQuery: RunQuery, keys: string[]): Promise<Set<string> | null> {
+  const stored = new Set<string>();
+  const unique = [...new Set(keys.map((key) => key.slice(0, 255)))];
+  for (let i = 0; i < unique.length; i += 500) {
+    try {
+      const result = await runQuery(
+        `SELECT dedupe_key FROM whatsapp_bank_statement_lines WHERE dedupe_key IN (?)`,
+        [unique.slice(i, i + 500)],
+      );
+      for (const row of asRows(result)) stored.add(String(row.dedupe_key || ""));
+    } catch (err) {
+      if (isMissingSchemaError(err)) return null;
+      throw err;
+    }
+  }
+  return stored;
+}
+
 export async function loadAppliedDeposits(): Promise<AppliedDeposit[]> {
   const rows = await db
     .select({
@@ -198,8 +222,7 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
   let conn: PoolConnection | null = null;
   let locked = false;
   try {
-    const credits = groupLinesToCredits(parsed.lines);
-    if (credits.length === 0) return null;
+    if (groupLinesToCredits(parsed.lines).length === 0) return null;
 
     conn = await pool.getConnection();
     locked = await acquireStatementLineLock(conn);
@@ -209,6 +232,18 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
     }
     const lockConn = conn;
     const runQuery: RunQuery = (sql, params) => lockConn.query(sql, params);
+
+    // Só as linhas guardadas: a que ficou de fora por ser o mesmo Pix de
+    // outra origem (CSV × Banco MCP) é tratada pela linha guardada.
+    const storedKeys = await loadStoredLineKeys(runQuery, parsed.lines.map((line) => line.dedupeKey));
+    const storedLines = storedKeys
+      ? parsed.lines.filter((line) => storedKeys.has(line.dedupeKey.slice(0, 255)))
+      : parsed.lines;
+    const credits = groupLinesToCredits(storedLines);
+    if (credits.length === 0) {
+      depositLog({ result: "group_statement_deposits_no_stored_lines", lines: parsed.lines.length });
+      return null;
+    }
 
     const days = credits.map((credit) => credit.postedAt).sort();
     const startYmd = parsed.periodStart || days[0]!;
@@ -264,7 +299,7 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
     const { fresh, usedFitids } = splitCreditsAlreadyApplied(credits, applied, "group");
     const claimByFitid = await loadClaimsByFitid(
       runQuery,
-      parsed.lines.map((line) => ({ dedupeKey: line.dedupeKey, fitid: groupStatementLineFitid(line.dedupeKey) })),
+      storedLines.map((line) => ({ dedupeKey: line.dedupeKey, fitid: groupStatementLineFitid(line.dedupeKey) })),
     );
     const plan = planClaimedCredits(fresh, claimByFitid);
 
@@ -338,12 +373,15 @@ export async function applyGroupStatementDeposits(parsed: ParsedStatementCsv | n
         );
       if (mysqlAffectedRows(result) === 0) continue;
       appliedCount += 1;
+      const fromBancoMcp = isBancoMcpFitid(match.creditFitid);
       await recordOrderActivity({
         orderId: match.orderId,
         type: "status",
-        label: "Depósito confirmado 100% (extrato do grupo)",
+        label: fromBancoMcp
+          ? "Depósito confirmado 100% (Pix lido no Inter pelo Banco MCP)"
+          : "Depósito confirmado 100% (extrato do grupo)",
         actorType: "webhook",
-        actorName: "Extrato (grupo)",
+        actorName: fromBancoMcp ? "Banco MCP" : "Extrato (grupo)",
         detail: `Pix de R$ ${match.creditAmount.toFixed(2).replace(".", ",")} em ${match.creditPostedAt}, pagador ${match.creditName || "sem nome"}. Não altera o status de pagamento.`,
       }).catch(() => undefined);
     }

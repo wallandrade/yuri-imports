@@ -451,7 +451,8 @@ app.use(cookieParser());
 app.use(express.json({
   limit: "15mb",
   verify: (req, _res, buf) => {
-    if (String(req.url || "").includes("/webhook/superfrete")) {
+    const url = String(req.url || "");
+    if (url.includes("/webhook/superfrete") || url.includes("/webhook/banco-mcp")) {
       (req as { rawBody?: Buffer }).rawBody = buf;
     }
   },
