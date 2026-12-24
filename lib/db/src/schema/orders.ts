@@ -139,6 +139,8 @@ export const ordersTable = mysqlTable("orders", {
   envioecomExternalOrderNumber: varchar("envioecom_external_order_number", { length: 64 }),
   /** Qual conta EnvioEcom criou/sincronizou este envio (`env` = Railway). */
   envioecomAccountId: varchar("envioecom_account_id", { length: 64 }),
+  /** Prazo em dias da cotação EnvioEcom usada na última etiqueta. Vai no WhatsApp do rastreio. */
+  envioecomDeliveryDays: int("envioecom_delivery_days"),
   /** Etiqueta SuperFrete. Não mistura com os campos EnvioEcom. */
   superfreteOrderId: varchar("superfrete_order_id", { length: 64 }),
   superfreteStatus: varchar("superfrete_status", { length: 32 }),

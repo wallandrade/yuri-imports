@@ -234,6 +234,7 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
     { name: "envioecom_freight_cost", sql: "ALTER TABLE orders ADD COLUMN envioecom_freight_cost DECIMAL(10,2) NULL" },
     { name: "envioecom_external_order_number", sql: "ALTER TABLE orders ADD COLUMN envioecom_external_order_number VARCHAR(64) NULL" },
     { name: "envioecom_account_id", sql: "ALTER TABLE orders ADD COLUMN envioecom_account_id VARCHAR(64) NULL" },
+    { name: "envioecom_delivery_days", sql: "ALTER TABLE orders ADD COLUMN envioecom_delivery_days INT NULL" },
     { name: "superfrete_order_id", sql: "ALTER TABLE orders ADD COLUMN superfrete_order_id VARCHAR(64) NULL" },
     { name: "superfrete_status", sql: "ALTER TABLE orders ADD COLUMN superfrete_status VARCHAR(32) NULL" },
     { name: "superfrete_tracking", sql: "ALTER TABLE orders ADD COLUMN superfrete_tracking VARCHAR(64) NULL" },

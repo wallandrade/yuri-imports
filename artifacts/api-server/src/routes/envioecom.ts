@@ -11,6 +11,7 @@ import { recordAdminActivity } from "../lib/order-activity";
 import { withDeliveryCorrection } from "../lib/delivery-correction";
 import { queueReportanaOrderSync } from "../lib/reportana";
 import { announceTrackingCode } from "../lib/order-tracking-whatsapp";
+import { deliveryTimeDays } from "../lib/checkout-carrier-priority";
 import { announcePosted } from "../lib/order-posted-whatsapp";
 import { announceDelivered } from "../lib/order-delivered-whatsapp";
 import { announceOutForDelivery } from "../lib/order-out-for-delivery-whatsapp";
@@ -1075,6 +1076,8 @@ router.post("/admin/envioecom/orders/:id/create", requireAdminAuth, forbidSeller
     const freightCost = formatMoneyString(req.body?.freight_cost ?? order.shippingCost ?? pack.cost ?? 0);
     const deliveryTimeRaw = String(req.body?.delivery_time ?? "1").replace(/\D/g, "") || "1";
     const deliveryTime = String(Math.max(1, Number(deliveryTimeRaw) || 1));
+    // Só o prazo que veio da cotação. O "1" de reserva acima não vai para o cliente.
+    const quotedDeliveryDays = deliveryTimeDays(req.body?.delivery_time);
     const selectedAccountId =
       readAccountId(req.body)
       || String((targetPackage?.envioecomAccountId || (order as { envioecomAccountId?: string | null }).envioecomAccountId || ""))
@@ -1291,6 +1294,10 @@ router.post("/admin/envioecom/orders/:id/create", requireAdminAuth, forbidSeller
         envioecomLabelUrl: null,
         ...(eePool && !targetPackage.inventoryReserved ? { inventoryPool: eePool } : {}),
       });
+      await db
+        .update(ordersTable)
+        .set({ envioecomDeliveryDays: quotedDeliveryDays })
+        .where(eq(ordersTable.id, order.id));
       await rollupOrderFromPackages(order.id);
     } else {
       const eePool = await resolveEnvioEcomInventoryPool(accountId);
@@ -1307,6 +1314,7 @@ router.post("/admin/envioecom/orders/:id/create", requireAdminAuth, forbidSeller
           envioecomFreightCost: freightCost,
           envioecomExternalOrderNumber: externalOrderNumber,
           envioecomAccountId: accountId,
+          envioecomDeliveryDays: quotedDeliveryDays,
           envioecomLabelUrl: null,
           trackingLabelUrl: null,
           ...(barcode ? { trackingCode: barcode } : {}),

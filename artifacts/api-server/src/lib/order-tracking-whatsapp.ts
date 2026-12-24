@@ -45,11 +45,25 @@ export function trackingCodesToAnnounce(previous: string | null | undefined, nex
   return [code];
 }
 
+/** "1 dia útil", "5 dias úteis". Sem número válido, nada. */
+export function deliveryDaysLabel(raw: unknown): string {
+  const days = Math.floor(Number(raw));
+  if (!Number.isFinite(days) || days < 1 || days > 90) return "";
+  return days === 1 ? "1 dia útil" : `${days} dias úteis`;
+}
+
+/** Nome do vendedor numa linha só, sem asterisco nem quebra que mexa no texto do WhatsApp. */
+export function cleanSellerName(raw: string | null | undefined): string {
+  return String(raw || "").replace(/[*_~`]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+
 export function buildTrackingWhatsappMessage(input: {
   clientName?: string | null;
   orderNumber?: number | null;
   orderId?: string | null;
   trackingCode: string;
+  deliveryDays?: number | null;
+  sellerName?: string | null;
 }): string {
   const firstName = String(input.clientName || "Cliente").trim().split(/\s+/)[0] || "Cliente";
   const reference = input.orderNumber != null && Number(input.orderNumber) > 0
@@ -64,6 +78,11 @@ export function buildTrackingWhatsappMessage(input: {
     `Código: **${code}**`,
   ];
   if (link) lines.push(link);
+  const prazo = deliveryDaysLabel(input.deliveryDays);
+  const seller = cleanSellerName(input.sellerName);
+  if (prazo || seller) lines.push("");
+  if (prazo) lines.push(`🗓️ Prazo de entrega da transportadora: até **${prazo}** após a postagem`);
+  if (seller) lines.push(`👤 Seu vendedor: **${seller}**`);
   lines.push("", "Você já pode acompanhar a movimentação do seu pedido. 📲");
   return toWhatsappMarkup(lines.join("\n"));
 }
@@ -77,6 +96,23 @@ async function webhookUrl(sellerCode?: string | null): Promise<string> {
     envPoly: "N8N_TRACKING_WEBHOOK_URL_POLY",
     settingPoly: "n8n_tracking_webhook_url_poly",
   });
+}
+
+/** Nome que o vendedor tem no Admin (Vendedores). Pedido sem vendedor ou falha: vazio. */
+async function sellerDisplayName(sellerCode: string | null | undefined): Promise<string> {
+  const slug = String(sellerCode || "").trim().toLowerCase();
+  if (!slug) return "";
+  try {
+    const { db, sellersTable } = await import("@workspace/db");
+    const rows = await db
+      .select({ displayName: sellersTable.displayName })
+      .from(sellersTable)
+      .where(eq(sellersTable.slug, slug))
+      .limit(1);
+    return cleanSellerName(rows[0]?.displayName);
+  } catch {
+    return "";
+  }
 }
 
 async function rememberSentCodes(orderId: string, codes: string[]): Promise<void> {
@@ -122,6 +158,7 @@ export async function sendTrackingWhatsapp(orderId: string, codes: string[]): Pr
     if (pending.length === 0) return { sent: 0, error: "already_sent" };
 
     await rememberSentCodes(id, pending);
+    const sellerName = await sellerDisplayName(order.sellerCode);
 
     let sent = 0;
     const failed: string[] = [];
@@ -131,6 +168,8 @@ export async function sendTrackingWhatsapp(orderId: string, codes: string[]): Pr
         orderNumber: order.orderNumber,
         orderId: order.id,
         trackingCode: code,
+        deliveryDays: order.envioecomDeliveryDays,
+        sellerName,
       });
       const result = await dispatchWhatsappNotice({
         origin: "rastreio",
