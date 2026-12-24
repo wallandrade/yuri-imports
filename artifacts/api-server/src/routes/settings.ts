@@ -97,6 +97,8 @@ const ALLOWED_KEYS = [
   MOTOBOY_SLOT_HOURS_KEY,
   "site_password", "payment_password",
   ...SITE_RELEASE_KEYS,
+  // Pix pela chave da loja (QR próprio); a chave fica no ambiente, não aqui
+  "checkout_store_pix_chave_enabled",
   // Taxas do gateway permitidas
   "gateway_fee_percent",
   "gateway_fee_fixed",

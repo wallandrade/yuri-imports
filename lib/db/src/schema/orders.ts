@@ -83,6 +83,8 @@ export const ordersTable = mysqlTable("orders", {
   paidAmount: decimal("paid_amount", { precision: 10, scale: 2 }),
   pixCode: mediumtext("pix_code"),
   pixBase64: mediumtext("pix_base64"),
+  /** Pix pela chave da loja: centavos (1–99) somados ao total para o valor identificar o pedido no extrato. null = sem centavos. */
+  pixUniqueCents: int("pix_unique_cents"),
   enviado: boolean("enviado").notNull().default(false),
   /** null = envio normal do card. "shopee" = coluna Envio Shopee. Não muda status nem estoque. */
   shippingVia: varchar("shipping_via", { length: 16 }),

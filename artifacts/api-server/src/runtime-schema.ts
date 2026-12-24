@@ -293,11 +293,16 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
       name: "shopee_wallet_credited_at",
       sql: "ALTER TABLE orders ADD COLUMN shopee_wallet_credited_at TIMESTAMP NULL",
     },
+    {
+      // Pix pela chave da loja: centavos somados ao pedido para o valor achar o pedido no extrato.
+      name: "pix_unique_cents",
+      sql: "ALTER TABLE orders ADD COLUMN pix_unique_cents INT NULL",
+    },
   ];
 
   for (const definition of definitions) {
     if (!(await columnExists("orders", definition.name, databaseName))) {
-      if (definition.name === "edit_difference_open" || definition.name === "surplus_pending_return" || definition.name === "surplus_credit_user_id" || definition.name === "surplus_credit_email" || definition.name === "surplus_credit_document" || definition.name === "shopee_surplus_queued_at" || definition.name === "shopee_returned_amount") {
+      if (definition.name === "edit_difference_open" || definition.name === "surplus_pending_return" || definition.name === "surplus_credit_user_id" || definition.name === "surplus_credit_email" || definition.name === "surplus_credit_document" || definition.name === "shopee_surplus_queued_at" || definition.name === "shopee_returned_amount" || definition.name === "pix_unique_cents") {
         await addColumnIgnoreDuplicate(definition.sql);
       } else await pool.query(definition.sql);
     }

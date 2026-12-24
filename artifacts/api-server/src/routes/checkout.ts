@@ -17,6 +17,7 @@ import { queueReportanaDraftComplete, queueReportanaOrderSync } from "../lib/rep
 import { queueOrderPaidWhatsapp } from "../lib/order-paid-whatsapp";
 import { recordOrderActivity } from "../lib/order-activity";
 import { pixSecretBoundColumn, rememberIssuedPixTransaction } from "../lib/pix-issue";
+import { issueChavePixForOrder, storePixChaveConfig } from "../lib/pix-chave-store";
 import { reservationClientIp } from "../lib/client-ip";
 import { lookupIpGeo } from "../lib/ip-geo";
 import { isMotoboyShippingType, parseFreeShippingMinSubtotalSetting, pickFreeShippingMinSubtotal, resolveShippingCostWithFreeThreshold } from "../lib/free-shipping";
@@ -791,6 +792,62 @@ router.post("/checkout/pix", async (req, res) => {
         affiliateCreditUsed,
         storeCreditUsed,
         remainingToPay: 0,
+        sellerCode: resolvedSellerCode,
+        sellerWhatsapp: assignedSeller.whatsapp,
+        sellerName: assignedSeller.name,
+      });
+      return;
+    }
+
+    // ── Pix pela chave da loja (QR próprio, sem gateway) ───────────────────
+    // Ligado no painel e com a chave no ambiente: valor exato + centavos
+    // únicos, pra o Pix achar o pedido no extrato lido pelo Banco MCP.
+    const chaveConfig = await storePixChaveConfig().catch((err) => {
+      console.error(`[CHECKOUT/PIX:${requestId}] Pix chave config error:`, err instanceof Error ? err.message : err);
+      return null;
+    });
+    if (chaveConfig) {
+      let issued;
+      try {
+        issued = await issueChavePixForOrder({
+          config: chaveConfig,
+          orderId,
+          orderNumber,
+          baseCents: Math.round(payableAmount * 100),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Erro ao gerar pagamento PIX.";
+        console.error(`[CHECKOUT/PIX:${requestId}] Pix chave error for order ${orderId}:`, msg);
+        await db.update(ordersTable)
+          .set({ status: "cancelled", updatedAt: new Date() })
+          .where(eq(ordersTable.id, orderId))
+          .catch(() => {});
+        await releasePageStockReservations(orderId, "cancelled");
+        queueReportanaOrderSync(orderId);
+        res.status(400).json({ error: "GATEWAY_ERROR", message: "Não foi possível gerar o PIX. Tente novamente." });
+        return;
+      }
+      queueReportanaOrderSync(orderId);
+      queueReportanaDraftComplete(draftId, orderId);
+      const chargedAmount = issued.amountCents / 100;
+      console.log(`[CHECKOUT/PIX:${requestId}] Pix chave for order ${orderId} amount=${chargedAmount} uniqueCents=${issued.uniqueCents ?? "none"}`);
+      res.json({
+        orderId,
+        orderNumber,
+        affiliateCode: affiliateUserId ? normalizedAffiliateCode : null,
+        guestAccessToken,
+        isGuestOrder: !customerSession,
+        gatewayProvider: "chave",
+        transactionId: issued.transactionId,
+        status: "PENDING",
+        affiliateCreditUsed,
+        remainingToPay: chargedAmount,
+        pixAmount: chargedAmount,
+        pixUniqueCents: issued.uniqueCents,
+        pixCode: issued.pixCode,
+        pixBase64: issued.qrDataUrl,
+        pixImage: "",
+        expiresAt: new Date(Date.now() + PIX_DURATION_MS).toISOString(),
         sellerCode: resolvedSellerCode,
         sellerWhatsapp: assignedSeller.whatsapp,
         sellerName: assignedSeller.name,

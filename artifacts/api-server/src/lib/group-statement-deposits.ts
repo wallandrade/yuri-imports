@@ -1,6 +1,7 @@
 import crypto from "crypto";
 
 import type { OfxCredit } from "./ofx-bank-statement";
+import { isPixChaveTransactionId } from "./pix-chave";
 import { normalizePersonName, type ReconcileMatch, type ReconcileReport } from "./bank-statement-reconcile";
 import {
   decideStatementMatch,
@@ -73,9 +74,10 @@ export function isManualInterDepositOrder(o: {
   const method = String(o.paymentMethod || "pix").toLowerCase().trim();
   if (method === "card_simulation" || method === "affiliate_credit") return false;
   if (method === "whatsapp_pix") return true;
-  // PIX loja com transactionId = cobrança gateway → fora da conciliação
+  // PIX loja com transactionId = cobrança gateway → fora da conciliação.
+  // "chave_…" = Pix pela chave da loja (cai no Inter) → entra.
   const tx = String(o.transactionId || "").trim();
-  return !tx;
+  return !tx || isPixChaveTransactionId(tx);
 }
 
 function creditMemoWithDocument(description: string | null, payerDocument: string | null | undefined): string | null {
@@ -379,4 +381,129 @@ export function planLineTwins<T extends TwinLine>(
     insert.push(line);
   }
   return { insert, twins };
+}
+
+// ---------------------------------------------------------------------------
+// Pix pela chave da loja: o valor com centavos únicos acha o pedido
+// ---------------------------------------------------------------------------
+// O checkout soma de 1 a 99 centavos a cada pedido de Pix pela chave, de modo
+// que nenhum outro pedido candidato tenha o mesmo valor final. Quando o Pix
+// chega com esse valor exato e o nome/CPF não bate (parente pagou, conta
+// conjunta, PJ), o valor sozinho basta — com as mesmas travas de sempre.
+
+/** Espera mínima depois da linha entrar, pra um comprovante da Ka reservar o Pix antes. */
+export const UNIQUE_AMOUNT_MIN_LINE_AGE_MS = 20 * 60 * 1000;
+
+const SP_DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Sao_Paulo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function spDayOf(iso: string): string | null {
+  const t = Date.parse(String(iso || ""));
+  if (!Number.isFinite(t)) return null;
+  return SP_DAY_FORMAT.format(new Date(t));
+}
+
+function ymdDiffDays(fromYmd: string, toYmd: string): number | null {
+  const a = Date.parse(`${fromYmd}T12:00:00.000Z`);
+  const b = Date.parse(`${toYmd}T12:00:00.000Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return Math.round((b - a) / 86_400_000);
+}
+
+export type UniqueAmountOrder = {
+  id: string;
+  orderNumber: number | null;
+  clientName: string;
+  totalCents: number;
+  createdAt: string;
+  status: string;
+  bankDepositMatchStatus?: string | null;
+  bankDepositFitid?: string | null;
+  /** Só nos pedidos de Pix pela chave com centavos (1–99). */
+  pixUniqueCents?: number | null;
+};
+
+/**
+ * Créditos livres que acham pedido só pelo valor. Vale quando, ao mesmo tempo:
+ * - o crédito veio de extrato (CSV do grupo ou Banco MCP), não foi usado e
+ *   a linha está guardada há pelo menos `minLineAgeMs`;
+ * - nenhum pedido da Ka que passou pelo grupo tem esse valor;
+ * - só um crédito do lote tem esse valor (dois Pix iguais: fica pro admin);
+ * - só UM pedido candidato (qualquer tipo) tem esse valor, criado no mesmo
+ *   dia do Pix ou até `dateWindowDays` antes, e ele é um pedido de Pix pela
+ *   chave com centavos únicos.
+ * Devolve no formato da conciliação; nameScore = 1 marca "valor único"
+ * (é o que libera a gravação de "Depósito confirmado 100%").
+ */
+export function pickUniqueAmountMatches(params: {
+  credits: OfxCredit[];
+  orders: UniqueAmountOrder[];
+  takenOrderIds: Set<string>;
+  takenFitids: Set<string>;
+  lineStoredAtMsByFitid: Map<string, number>;
+  externalAmountsCents: Set<number>;
+  nowMs: number;
+  minLineAgeMs?: number;
+  dateWindowDays?: number;
+}): ReconcileMatch[] {
+  const minAge = params.minLineAgeMs ?? UNIQUE_AMOUNT_MIN_LINE_AGE_MS;
+  const windowDays = params.dateWindowDays ?? GROUP_DEPOSIT_WINDOW_DAYS;
+  const amountCount = new Map<number, number>();
+  for (const credit of params.credits) {
+    amountCount.set(credit.amountCents, (amountCount.get(credit.amountCents) ?? 0) + 1);
+  }
+  const takenOrders = new Set(params.takenOrderIds);
+  const takenFitids = new Set(params.takenFitids);
+  const matches: ReconcileMatch[] = [];
+
+  for (const credit of params.credits) {
+    if (takenFitids.has(credit.fitid)) continue;
+    if (!isGroupStatementFitid(credit.fitid)) continue;
+    if (!(credit.amountCents > 0) || amountCount.get(credit.amountCents) !== 1) continue;
+    if (params.externalAmountsCents.has(credit.amountCents)) continue;
+    const storedAt = params.lineStoredAtMsByFitid.get(credit.fitid);
+    if (storedAt == null || !Number.isFinite(storedAt) || params.nowMs - storedAt < minAge) continue;
+    const creditDay = String(credit.postedAt || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(creditDay)) continue;
+
+    const cands = params.orders.filter((order) => {
+      if (order.totalCents !== credit.amountCents) return false;
+      if (String(order.status || "").toLowerCase() === "cancelled") return false;
+      if ((order.bankDepositMatchStatus === "ok" || order.bankDepositMatchStatus === "confirmed_100") && order.bankDepositFitid) return false;
+      const orderDay = spDayOf(order.createdAt);
+      if (!orderDay) return false;
+      const diff = ymdDiffDays(orderDay, creditDay);
+      return diff != null && diff >= 0 && diff <= windowDays;
+    });
+    if (cands.length !== 1) continue;
+    const order = cands[0]!;
+    const cents = Number(order.pixUniqueCents);
+    if (!Number.isInteger(cents) || cents < 1 || cents > 99) continue;
+    if (takenOrders.has(order.id)) continue;
+
+    takenOrders.add(order.id);
+    takenFitids.add(credit.fitid);
+    const orderDay = spDayOf(order.createdAt)!;
+    matches.push({
+      kind: "ok",
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      clientName: order.clientName,
+      orderTotal: order.totalCents / 100,
+      orderCreatedAt: order.createdAt,
+      orderStatus: order.status,
+      creditFitid: credit.fitid,
+      creditAmount: credit.amount,
+      creditPostedAt: credit.postedAt,
+      creditName: credit.name,
+      creditMemo: credit.memo,
+      nameScore: 1,
+      dayDiff: ymdDiffDays(orderDay, creditDay) ?? 0,
+    });
+  }
+  return matches;
 }
