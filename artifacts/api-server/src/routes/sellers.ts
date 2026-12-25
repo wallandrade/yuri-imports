@@ -3,7 +3,7 @@ import { db, sellersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { peekHomeRotationSeller } from "../lib/assign-checkout-seller";
-import { resolveSellerLinkSlug, sellerManualCode } from "../lib/seller-link-slug";
+import { RESERVED_SELLER_LINK_NAMES, resolveSellerLinkSlug, sellerManualCode } from "../lib/seller-link-slug";
 import {
   currentSellerLinkNames,
   deleteSellerLinkNames,
@@ -152,6 +152,11 @@ router.post("/admin/sellers", requirePrimaryAdmin, async (req, res) => {
     const [current] = await db.select({
       displayName: sellersTable.displayName,
     }).from(sellersTable).where(eq(sellersTable.slug, clean)).limit(1);
+    // Vendedor novo não pode usar nome de página da loja (ex.: /grupos). Quem já existe continua editável.
+    if (!current && RESERVED_SELLER_LINK_NAMES.has(clean)) {
+      res.status(400).json({ error: "RESERVED_LINK_NAME" });
+      return;
+    }
     // Não cria vendedor novo com o nome de link de outro vendedor.
     if (!current && (await sellerLinkNameTaken(clean))) {
       res.status(409).json({ error: "SLUG_TAKEN" });

@@ -5,7 +5,7 @@ export function normalizeSellerLinkSlug(value: string): string {
 
 export type SellerLinkResolution =
   | { ok: true; slug: string; displayName: string; manualCode: string | null }
-  | { ok: false; error: "MISSING_NAME" | "INVALID_SLUG" | "INVALID_CODE" };
+  | { ok: false; error: "MISSING_NAME" | "INVALID_SLUG" | "INVALID_CODE" | "RESERVED_LINK_NAME" };
 
 /**
  * O nome fica na lista do vendedor.
@@ -21,6 +21,8 @@ export function resolveSellerLinkSlug(name: unknown, manualCode: unknown): Selle
   if (rawCode) {
     const code = normalizeSellerLinkSlug(rawCode);
     if (!code) return { ok: false, error: "INVALID_CODE" };
+    // Página da loja (ex.: /grupos, /checkout) nunca vira link de vendedor novo.
+    if (RESERVED_SELLER_LINK_NAMES.has(code)) return { ok: false, error: "RESERVED_LINK_NAME" };
     return {
       ok: true,
       slug: code,
@@ -30,6 +32,7 @@ export function resolveSellerLinkSlug(name: unknown, manualCode: unknown): Selle
   }
 
   if (!fromName) return { ok: false, error: "INVALID_SLUG" };
+  if (RESERVED_SELLER_LINK_NAMES.has(fromName)) return { ok: false, error: "RESERVED_LINK_NAME" };
   return { ok: true, slug: fromName, displayName, manualCode: null };
 }
 
@@ -63,6 +66,8 @@ export const RESERVED_SELLER_LINK_NAMES: ReadonlySet<string> = new Set([
   "suporte",
   "rifas",
   "grupo2",
+  "grupos",
+  "geupos",
   "minha-conta",
   "motoboy",
   "frete",

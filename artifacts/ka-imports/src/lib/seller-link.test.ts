@@ -45,6 +45,7 @@ test("normaliza o slug para minúsculas e sem barra", () => {
 
 test("rota do app não vira vendedor salvo", () => {
   assert.equal(persistableSellerSlug("catalogo"), "");
+  assert.equal(persistableSellerSlug("grupos"), "");
   assert.equal(persistableSellerSlug("checkout"), "");
   assert.equal(persistableSellerSlug("/admin"), "");
   assert.equal(persistableSellerSlug("yuri"), "yuri");

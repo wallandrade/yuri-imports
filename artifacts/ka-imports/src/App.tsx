@@ -14,6 +14,7 @@ import { captureReferralFromCurrentUrl } from "@/lib/affiliate";
 import { shouldShowMaintenancePage } from "@/lib/maintenance";
 import { applyStoreThemeAttribute, useStoreTheme } from "@/lib/store-theme";
 import { reportClientError } from "@/lib/client-error-reporting";
+import { GROUP_PAGE_PATH, matchGroupPagePath } from "@/lib/group-page";
 import Home from "@/pages/Home";
 import { MaintenancePage } from "@/pages/MaintenancePage";
 import CategoryPage from "@/pages/CategoryPage";
@@ -130,6 +131,7 @@ const RafflePix           = lazy(() => import("@/pages/RafflePix"));
 const RaffleConsulta      = lazy(() => import("@/pages/RaffleConsulta"));
 const NotFound            = lazy(() => import("@/pages/not-found"));
 const WhatsAppGroup2      = lazy(() => import("@/pages/WhatsAppGroup2"));
+const GrupoWhatsApp       = lazy(() => import("@/pages/GrupoWhatsApp"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -267,8 +269,25 @@ function AppInner() {
   );
 }
 
+function GroupPageRoute({ typo }: { typo: boolean }) {
+  const [, setLocation] = useLocation();
+  useEffect(() => {
+    if (typo) setLocation(GROUP_PAGE_PATH, { replace: true });
+  }, [typo, setLocation]);
+  return (
+    <Suspense fallback={<PageLoader />}>
+      <GrupoWhatsApp />
+    </Suspense>
+  );
+}
+
 function AppOrMaintenance() {
   const [location] = useLocation();
+  // compras-yu.com/grupos: só a página do grupo do WhatsApp, sem senha do site, manutenção ou avisos da loja.
+  const groupPage = matchGroupPagePath(location);
+  if (groupPage) {
+    return <GroupPageRoute typo={groupPage === "typo"} />;
+  }
   if (shouldShowMaintenancePage(location)) {
     return <MaintenancePage />;
   }

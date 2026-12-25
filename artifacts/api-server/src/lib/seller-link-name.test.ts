@@ -45,3 +45,9 @@ test("link com nome trocado: pedido e cobrança guardam o código interno", () =
   assert.match(sellers, /router\.post\("\/admin\/sellers\/:slug\/link", requirePrimaryAdmin/);
   assert.match(sellers, /deleteSellerLinkNames\(slug\)/);
 });
+
+test("grupos e geupos são da página do grupo, não de vendedor", () => {
+  for (const name of ["grupos", "Grupos", "geupos"]) {
+    assert.deepEqual(checkSellerLinkName(name), { ok: false, error: "RESERVED_LINK_NAME" }, name);
+  }
+});

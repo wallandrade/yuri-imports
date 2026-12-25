@@ -86,7 +86,7 @@ export async function releaseFlashReservation(reservationId: string): Promise<vo
 const RESERVED_SELLER = new Set([
   "ofertas", "categoria", "checkout", "frete", "pix", "success", "admin", "login",
   "kyc", "suporte", "rifas", "produto", "motoboy", "pagamento", "payment-link",
-  "grupo2", "minha-conta", "r", "catalogo",
+  "grupo2", "grupos", "geupos", "minha-conta", "r", "catalogo",
 ]);
 
 export function productPathForOffer(path: string, productId: string): string {

@@ -26,6 +26,8 @@ export const RESERVED_ROOT_SEGMENTS = new Set([
   "suporte",
   "rifas",
   "grupo2",
+  "grupos",
+  "geupos",
   "minha-conta",
   "motoboy",
   "frete",

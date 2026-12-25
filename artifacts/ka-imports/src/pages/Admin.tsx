@@ -997,6 +997,7 @@ import WhatsAppSupportAiCard from "@/components/admin/WhatsAppSupportAiCard";
 import WhatsAppSupportMenuCard from "@/components/admin/WhatsAppSupportMenuCard";
 import WhatsappDispatchCard from "@/components/admin/WhatsappDispatchCard";
 import { ShopeeRouteBadge, ShopeeRouteOrderControls, ShopeeRouteSettingsCard } from "@/components/admin/ShopeeRouteAdmin";
+import { GroupInviteSettingsCard } from "@/components/admin/GroupInviteSettingsCard";
 import { ShopeeRouteButton } from "@/components/admin/ShopeeRouteButton";
 import AdminEnvioEcomAccountsPanel, { type EnvioEcomAccountPublic } from "@/pages/AdminEnvioEcomAccountsPanel";
 import { envioecomAccountsForLabelPicker } from "@/lib/envioecom-label-accounts";
@@ -4711,6 +4712,7 @@ export default function Admin() {
         if (data.error === "SLUG_TAKEN") toast.error("Já existe um link com esse nome ou código.");
         else if (data.error === "INVALID_CODE") toast.error("Código inválido. Use letras e números.");
         else if (data.error === "INVALID_SLUG") toast.error("Informe um nome válido para o link.");
+        else if (data.error === "RESERVED_LINK_NAME") toast.error("Esse nome é uma página da loja. Escolha outro nome ou código.");
         else toast.error("Erro ao salvar vendedor.");
         return false;
       }
@@ -21722,6 +21724,7 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
             );
           })}
         </div>
+        <GroupInviteSettingsCard settings={settings} loading={loading} onSave={onSave} onDelete={onDelete} />
         <div className="mb-5 bg-card border border-border/60 rounded-2xl p-4 shadow-sm">
           <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
             Cor do tema Farmácia Compacta
