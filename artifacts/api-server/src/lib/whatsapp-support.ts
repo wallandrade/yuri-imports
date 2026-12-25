@@ -1106,17 +1106,22 @@ export async function claimSupportMenu(phone: string, now = new Date()): Promise
   return mysqlAffectedRows(claimed) === 1 ? "claimed" : "cooldown";
 }
 
-/** Devolve a reserva do menu se o envio falhou. A próxima mensagem tenta de novo. */
+/**
+ * Devolve a reserva do menu se o envio falhou. A próxima mensagem tenta de novo.
+ * Confere pela marca do aviso, que a mensagem que chega junto e fica em silêncio não troca.
+ * Se o atendente ou outra resposta já mexeu na conversa, a linha fica como está.
+ */
 export async function releaseSupportMenu(phone: string, claimedAt: Date): Promise<void> {
   const { pool } = await database();
+  const nudgeMark = cpfPromptStamp(new Date(supportMenuNudgeMark(claimedAt.getTime(), supportNudgeCooldownMs())));
   await pool.query(
     `UPDATE whatsapp_support_sessions
         SET updated_at = ?
       WHERE phone = ?
         AND step = 'menu'
         AND nudge_count = 0
-        AND updated_at = ?`,
-    [cpfPromptStamp(new Date(claimedAt.getTime() - SESSION_TTL_MS - 60_000)), phone, cpfPromptStamp(claimedAt)],
+        AND last_nudge_at = ?`,
+    [cpfPromptStamp(new Date(claimedAt.getTime() - SESSION_TTL_MS - 60_000)), phone, nudgeMark],
   );
 }
 
@@ -1504,7 +1509,7 @@ export async function handleSupportInbound(body: unknown): Promise<{ ok: boolean
       if (aiText) {
         sent = await sendText(inbound.phone, aiText, line);
         if (sent) {
-          await saveSession(inbound.phone, nextSession);
+          if (!menuClaimedAt) await saveSession(inbound.phone, nextSession);
           return { ok: true, line };
         }
       }
@@ -1532,6 +1537,7 @@ export async function handleSupportInbound(body: unknown): Promise<{ ok: boolean
     if (menuClaimedAt) await releaseSupportMenu(inbound.phone, menuClaimedAt).catch(() => undefined);
     return { ok: false, error: "not_configured", line };
   }
-  await saveSession(inbound.phone, nextSession);
+  // A reserva já gravou a conversa do menu. Gravar de novo apagaria um atendente ou uma escolha que chegou durante o envio.
+  if (!menuClaimedAt) await saveSession(inbound.phone, nextSession);
   return { ok: true, line };
 }

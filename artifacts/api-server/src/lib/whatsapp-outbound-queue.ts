@@ -419,7 +419,10 @@ async function drainSupportBacklog(instance: WhatsappZapiInstance): Promise<void
          updated_at = CURRENT_TIMESTAMP
      WHERE instance = ?
        AND origin IN (?, ?)
-       AND status = 'pending'
+       AND (
+         status = 'pending'
+         OR (status = 'sending' AND updated_at <= CURRENT_TIMESTAMP - INTERVAL 15 MINUTE)
+       )
        AND created_at < CURRENT_TIMESTAMP - INTERVAL ? MINUTE`,
     [instance, ...WHATSAPP_SUPPORT_ORIGINS, SUPPORT_BACKLOG_MAX_AGE_MIN],
   );
