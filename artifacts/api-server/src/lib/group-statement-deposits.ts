@@ -1,7 +1,7 @@
 import crypto from "crypto";
 
 import type { OfxCredit } from "./ofx-bank-statement";
-import { isPixChaveTransactionId } from "./pix-chave";
+import { isPixChaveTransactionId, isYuriPixAmountCents } from "./pix-chave";
 import { normalizePersonName, type ReconcileMatch, type ReconcileReport } from "./bank-statement-reconcile";
 import {
   decideStatementMatch,
@@ -464,6 +464,9 @@ export function pickUniqueAmountMatches(params: {
     if (takenFitids.has(credit.fitid)) continue;
     if (!isGroupStatementFitid(credit.fitid)) continue;
     if (!(credit.amountCents > 0) || amountCount.get(credit.amountCents) !== 1) continue;
+    // Centavos ímpares são da Ka (Pix pela chave na mesma conta Inter): só pelo
+    // valor, nunca casam com pedido da Yuri. Nome ou CPF continuam valendo.
+    if (!isYuriPixAmountCents(credit.amountCents)) continue;
     if (params.externalAmountsCents.has(credit.amountCents)) continue;
     const storedAt = params.lineStoredAtMsByFitid.get(credit.fitid);
     if (storedAt == null || !Number.isFinite(storedAt) || params.nowMs - storedAt < minAge) continue;
