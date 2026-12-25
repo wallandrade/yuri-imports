@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { FaLock, FaWhatsapp } from "react-icons/fa";
 import {
   GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
    GROUP_SLOTS,
