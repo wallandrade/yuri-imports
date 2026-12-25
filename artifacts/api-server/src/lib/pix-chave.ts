@@ -4,7 +4,7 @@ import crypto from "crypto";
  * Pix pela chave da própria loja (Inter), sem gateway. Só a parte sem banco.
  *
  * - O checkout gera um "copia e cola" e um QR com o valor exato do pedido.
- * - Cada pedido ganha um desconto de identificação de 1 a 99 centavos (pago
+ * - Cada pedido ganha um desconto de identificação de 1 a 9 centavos (pago
  *   pela loja; os primeiros pedidos, de 24/12, tiveram os centavos somados),
  *   escolhido para que nenhum outro pedido em aberto (candidato a conferência com o extrato) tenha o
  *   mesmo valor final. Assim o Pix que chega no Inter, lido pelo Banco MCP,
@@ -22,6 +22,13 @@ export const PIX_CHAVE_SETTING_KEY = "checkout_store_pix_chave_enabled";
 export const PIX_UNIQUE_CENTS_WINDOW_DAYS = 7;
 export const PIX_UNIQUE_CENTS_MIN = 1;
 export const PIX_UNIQUE_CENTS_MAX = 99;
+/**
+ * Desconto de identificação dos pedidos novos: só de 1 a 9 centavos, para a
+ * loja perder pouco (em média R$ 0,05 por pedido). Com 9 pedidos em aberto do
+ * mesmo valor, o próximo sai sem desconto e fica para conferência manual.
+ * PIX_UNIQUE_CENTS_MAX (99) segue valendo para ler os pedidos já gravados.
+ */
+export const PIX_UNIQUE_DISCOUNT_MAX = 9;
 
 export function isPixChaveTransactionId(transactionId: string | null | undefined): boolean {
   return String(transactionId || "").startsWith(PIX_CHAVE_TX_PREFIX);
@@ -37,10 +44,10 @@ export function parseChaveEnabledSetting(value: string | null | undefined): bool
 }
 
 /**
- * Desconto de identificação (1 a 99 centavos, pago pela loja) para tirar de
+ * Desconto de identificação (1 a 9 centavos, pago pela loja) para tirar de
  * `baseCents`: o valor final (base − d) não pode ser igual a nenhum de
  * `takenTotalsCents` e fica sempre em pelo menos R$ 0,01 (pedido abaixo de
- * R$ 1 ganha no máximo base − 1 centavos). Sorteia entre os livres. Sem
+ * R$ 0,10 ganha no máximo base − 1 centavos). Sorteia entre os livres. Sem
  * nenhum livre, null (o pedido sai sem desconto e não vale o casamento só
  * pelo valor). Devolve o desconto positivo; o pedido grava −d.
  */
@@ -54,7 +61,7 @@ export function pickUniqueCents(
   for (const value of takenTotalsCents) {
     if (Number.isFinite(value)) taken.add(Math.round(value));
   }
-  const maxDiscount = Math.min(PIX_UNIQUE_CENTS_MAX, baseCents - 1);
+  const maxDiscount = Math.min(PIX_UNIQUE_DISCOUNT_MAX, baseCents - 1);
   const free: number[] = [];
   for (let c = PIX_UNIQUE_CENTS_MIN; c <= maxDiscount; c++) {
     if (!taken.has(baseCents - c)) free.push(c);

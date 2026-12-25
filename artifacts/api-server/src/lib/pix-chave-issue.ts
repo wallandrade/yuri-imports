@@ -1,6 +1,6 @@
 import { buildStaticPixBrCode, type PixStaticConfig } from "./pix-brcode";
 import {
-  PIX_UNIQUE_CENTS_MAX,
+  PIX_UNIQUE_DISCOUNT_MAX,
   PIX_UNIQUE_CENTS_WINDOW_DAYS,
   centsToMoneyString,
   newPixChaveTransactionId,
@@ -56,7 +56,7 @@ async function takenTotalsNear(conn: ChaveConn, orderId: string, baseCents: numb
        AND ROUND(total * 100) BETWEEN ? AND ?
        AND (transaction_id IS NULL OR transaction_id = '' OR transaction_id LIKE 'chave\\_%' OR payment_method = 'whatsapp_pix')
        AND (bank_deposit_match_status IS NULL OR bank_deposit_match_status NOT IN ('ok', 'confirmed_100'))`,
-    [orderId, since, Math.max(1, baseCents - PIX_UNIQUE_CENTS_MAX), Math.max(1, baseCents - 1)],
+    [orderId, since, Math.max(1, baseCents - PIX_UNIQUE_DISCOUNT_MAX), Math.max(1, baseCents - 1)],
   );
   return mysqlRows(result).map((row) => Number(row.cents)).filter((n) => Number.isFinite(n));
 }
