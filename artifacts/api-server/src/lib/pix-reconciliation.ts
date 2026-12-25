@@ -327,9 +327,12 @@ function isSettledOrder(order: PixReconOrder, input: PixReconInput): boolean {
   if (holds.some((hold) => hold.source === "whatsapp_group" && hold.otherOrderId)) return true;
   const check = input.proofCheckByOrderId.get(order.id);
   if (check?.status === "needs_review" && check.reason === "deposit_other_order") return true;
-  if (order.bankDepositFitid && DONE_DEPOSIT.has(String(order.bankDepositMatchStatus || ""))) return true;
-  for (const [, owner] of input.claimByLineId) if (owner === order.id) return true;
-  return false;
+  // Depósito ou Pix do comprovante com valor diferente do pedido: o pedido
+  // segue dono do Pix livre com o nome dele (pode ser o pagamento certo).
+  if (order.bankDepositFitid && DONE_DEPOSIT.has(String(order.bankDepositMatchStatus || ""))) {
+    return order.bankDepositAmountCents == null || order.bankDepositAmountCents === order.totalCents;
+  }
+  return input.lines.some((line) => input.claimByLineId.get(line.id) === order.id && line.amountCents === order.totalCents);
 }
 
 type Decision = {
