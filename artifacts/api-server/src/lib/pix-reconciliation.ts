@@ -271,9 +271,15 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
     });
   }
 
+  // Pix que pode ser de algum pedido da Yuri (nome do cliente ou valor exato,
+  // na janela do pedido) não é "não identificado", mesmo sem virar sugestão.
+  const possibleForSomeOrder = (line: PixReconLine): boolean => input.orders.some((order) => inOrderWindow(order, line)
+    && (line.amountCents === order.totalCents || payerNameMatches(order.clientName, line.payerName)));
+
   const unidentified: PixReconUnidentified[] = freeLines
     .filter((line) => inPeriod(line.postedDate, input.fromYmd, input.toYmd))
     .filter((line) => !usedAsSuggestion.has(line.id) && !exactNameLineIds.has(line.id))
+    .filter((line) => !possibleForSomeOrder(line))
     // Centavos ímpares: Pix pela chave da Ka na mesma conta.
     .filter((line) => isYuriPixAmountCents(line.amountCents))
     .filter((line) => !input.kaAmountsCents.has(line.amountCents))
@@ -379,12 +385,20 @@ function classifyOrder(
     };
   }
 
-  // 4. Conferência do comprovante em revisão
-  if (check?.status === "needs_review" && check.reason && check.reason !== "not_in_statement") {
-    return { status: "divergente", reason: REVIEW_REASON_LABEL[check.reason], line: null, suggestionLineIds: [] };
-  }
-
   const candidates = ctx.freeLines.filter((line) => !ctx.taken.has(line.id) && ctx.inOrderWindow(order, line));
+
+  // 4. Conferência do comprovante em revisão: o Pix desse valor (com o nome
+  // do cliente, se houver) fica com este pedido e não vira sugestão de outro.
+  if (check?.status === "needs_review" && check.reason && check.reason !== "not_in_statement") {
+    const sameAmount = candidates.filter((line) => line.amountCents === order.totalCents);
+    const reviewed = sameAmount.find((line) => payerNameMatches(order.clientName, line.payerName)) ?? sameAmount[0] ?? null;
+    return {
+      status: "divergente",
+      reason: REVIEW_REASON_LABEL[check.reason],
+      line: reviewed ? lineView(reviewed) : null,
+      suggestionLineIds: reviewed ? [reviewed.id] : [],
+    };
+  }
 
   // 5. Pix com valor e nome do pedido, ainda sem depósito gravado
   const exact = candidates.filter((line) => line.amountCents === order.totalCents && payerNameMatches(order.clientName, line.payerName));
@@ -404,8 +418,9 @@ function classifyOrder(
     .filter((line) => !ctx.exactNameLineIds.has(line.id) && line.amountCents !== order.totalCents
       && payerNameMatches(order.clientName, line.payerName))
     .sort((a, b) => b.amountCents - a.amountCents);
-  // Todos os Pix com o nome do cliente ficam com este pedido (nenhum vai pra "não identificado").
-  const sameNameIds = sameName.map((line) => line.id);
+  // Só o Pix escolhido fica com este pedido; os outros com o nome do
+  // cliente seguem livres pra outro pedido dele (e não vão pra "não
+  // identificado": ver possibleForSomeOrder).
   const others = sameName.length > 1 ? ` (e mais ${sameName.length - 1} Pix com o nome do cliente)` : "";
   const smaller = sameName.find((line) => line.amountCents < order.totalCents);
   if (smaller) {
@@ -413,7 +428,7 @@ function classifyOrder(
       status: "parcial",
       reason: `Pix de ${brl(smaller.amountCents)} com o nome do cliente: faltam ${brl(order.totalCents - smaller.amountCents)}${others}`,
       line: lineView(smaller),
-      suggestionLineIds: sameNameIds,
+      suggestionLineIds: [smaller.id],
     };
   }
   const bigger = sameName.find((line) => line.amountCents > order.totalCents);
@@ -422,7 +437,7 @@ function classifyOrder(
       status: "divergente",
       reason: `Pix de ${brl(bigger.amountCents)} com o nome do cliente: valor diferente do pedido${others}`,
       line: lineView(bigger),
-      suggestionLineIds: sameNameIds,
+      suggestionLineIds: [bigger.id],
     };
   }
 
@@ -437,7 +452,7 @@ function classifyOrder(
         ? `${sameValue.length} Pix desse valor com outro nome (pode ser de terceiro)`
         : "Pix desse valor com outro nome (pode ser de terceiro)",
       line: lineView(sameValue[0]!),
-      suggestionLineIds: sameValue.map((line) => line.id),
+      suggestionLineIds: [sameValue[0]!.id],
     };
   }
 

@@ -243,3 +243,46 @@ test("Pix do comprovante deste pedido com outro valor = divergente", () => {
   assert.equal(r.items[0]!.status, "divergente");
   assert.match(r.items[0]!.reason, /comprovante/);
 });
+
+test("pedido mais novo do mesmo cliente fica com o próprio Pix parcial", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 100000, createdAt: "2026-12-23T13:00:00.000Z" }),
+      order({ id: "o2", totalCents: 60000, createdAt: "2026-12-24T09:00:00.000Z" }),
+    ],
+    lines: [line({ id: "a", amountCents: 50000 }), line({ id: "b", amountCents: 30000 })],
+  }));
+  const byId = new Map(r.items.map((item) => [item.orderId, item]));
+  assert.equal(byId.get("o1")!.status, "parcial");
+  assert.equal(byId.get("o1")!.line!.amountCents, 50000);
+  assert.equal(byId.get("o2")!.status, "parcial");
+  assert.equal(byId.get("o2")!.line!.amountCents, 30000);
+  assert.equal(r.unidentified.length, 0);
+});
+
+test("dois Pix de terceiro do mesmo valor ficam um pra cada pedido", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 75000, createdAt: "2026-12-23T13:00:00.000Z" }),
+      order({ id: "o2", totalCents: 75000, clientName: "Joana Lima", createdAt: "2026-12-24T09:00:00.000Z" }),
+    ],
+    lines: [line({ id: "l1", amountCents: 75000, payerName: "PEDRO SOUZA" }), line({ id: "l2", amountCents: 75000, payerName: "CARLA DIAS" })],
+  }));
+  assert.ok(r.items.every((item) => item.status === "divergente"));
+  assert.notEqual(r.items[0]!.line!.payerName, r.items[1]!.line!.payerName);
+});
+
+test("Pix da conferência em revisão não vira sugestão de outro pedido", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 75000, createdAt: "2026-12-23T13:00:00.000Z" }),
+      order({ id: "o2", totalCents: 75000, clientName: "Joana Lima", createdAt: "2026-12-24T09:00:00.000Z" }),
+    ],
+    lines: [line({ id: "l1", amountCents: 75000, payerName: "PEDRO SOUZA" })],
+    proofCheckByOrderId: new Map([["o1", { status: "needs_review", reason: "payer_mismatch" }]]),
+  }));
+  const byId = new Map(r.items.map((item) => [item.orderId, item]));
+  assert.equal(byId.get("o1")!.status, "divergente");
+  assert.equal(byId.get("o1")!.line!.payerName, "PEDRO SOUZA");
+  assert.equal(byId.get("o2")!.status, "pendente");
+});
