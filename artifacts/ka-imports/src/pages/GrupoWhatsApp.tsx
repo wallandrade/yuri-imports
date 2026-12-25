@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import { FaWhatsapp } from "react-icons/fa";
 import {
   GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
-  GROUP_MEMBER_LIMIT,
-  GROUP_SLOTS,
+   GROUP_SLOTS,
+  groupJoinOpenSettingKey,
   groupMemberCountSettingKey,
   safeGroupInviteHref,
 } from "@/lib/group-page";
@@ -25,7 +24,7 @@ function formatCountsUpdatedAt(iso: string): string {
   });
 }
 
-type GroupCard = { number: number; name: string; href: string | null; memberCount: number | null };
+type GroupCard = { number: number; name: string; href: string | null; memberCount: number | null; joinOpen: boolean };
 
 type GroupPageState =
   | { status: "loading" }
@@ -53,6 +52,7 @@ export default function GrupoWhatsApp() {
             name: slot.name,
             href: safeGroupInviteHref(data?.[slot.settingKey]),
           memberCount: Number.isFinite(count) && count > 0 ? Math.round(count) : null,
+          joinOpen: String(data?.[groupJoinOpenSettingKey(slot.number)] ?? "").trim() === "1",
                   };
       }),
       countsUpdatedAt: String(data?.[GROUP_MEMBER_COUNTS_UPDATED_AT_KEY] ?? "").trim() || null,
@@ -113,16 +113,16 @@ export default function GrupoWhatsApp() {
                 {group?.memberCount ? (
                   <p className="text-sm text-slate-500">
                     {group.memberCount} {group.memberCount === 1 ? "membro" : "membros"}
-                    {group.memberCount >= GROUP_MEMBER_LIMIT ? " · Grupo cheio" : ""}
-                  </p>
+                                     </p>
                 ) : null}
                 {state.status === "loading" ? (
                   <div className="h-12 rounded-full bg-slate-100 animate-pulse" aria-label="Carregando" />
-                ) : group?.href && group.memberCount != null && group.memberCount >= GROUP_MEMBER_LIMIT ? (
-                  <div className="rounded-full border border-amber-200 bg-amber-50 px-5 py-3 text-center text-sm font-semibold text-amber-700">
-                    Grupo cheio
+                ) : !group?.joinOpen ? (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-full border border-slate-200 bg-slate-100 px-5 py-3 text-center text-sm font-semibold text-slate-500">
+                    <FaLock className="w-4 h-4" aria-hidden="true" />
+                    Trancado
                   </div>
-                ) : group?.href ? (
+              ) : group?.href ? (
                   <a
                     href={group.href}
                     rel="noopener noreferrer"
