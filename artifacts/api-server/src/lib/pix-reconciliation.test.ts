@@ -309,3 +309,16 @@ test("Pix de mesmo valor de pedido já conferido aparece em não identificado", 
   }));
   assert.deepEqual(r.unidentified.map((u) => u.lineId), ["l1"]);
 });
+
+test("Pix com nome de cliente cujo pedido já foi conferido não some", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 74000, bankDepositMatchStatus: "confirmed_100", bankDepositFitid: "bmcp:x", bankDepositAmountCents: 74000 }),
+      order({ id: "o2", totalCents: 30000, clientName: "Joana Lima" }),
+    ],
+    lines: [line({ id: "l1", amountCents: 30000 })],
+  }));
+  const byId = new Map(r.items.map((item) => [item.orderId, item]));
+  // Maria já está conferida: o Pix de 300 com o nome dela serve de terceiro pra Joana.
+  assert.equal(byId.get("o2")!.status, "divergente");
+});

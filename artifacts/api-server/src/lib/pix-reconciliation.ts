@@ -228,10 +228,15 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
     return diff != null && diff >= 0 && diff <= windowDays;
   };
 
+  // Pedido que já se resolve sem Pix livre (duplicado, depósito gravado ou Pix
+  // reservado pelo comprovante): não é dono de nenhum Pix livre.
+  const settledIds = new Set(input.orders.filter((order) => isSettledOrder(order, input)).map((order) => order.id));
+  const openOrders = input.orders.filter((order) => !settledIds.has(order.id));
+
   // Pix livre com o valor exato e o nome do cliente: fica com esse pedido e
   // não vira "parcial"/"valor diferente" de outro pedido do mesmo cliente.
   const exactNameLineIds = new Set<string>();
-  for (const order of input.orders) {
+  for (const order of openOrders) {
     for (const line of freeLines) {
       if (line.amountCents === order.totalCents && inOrderWindow(order, line)
         && payerNameMatches(order.clientName, line.payerName)) {
@@ -256,6 +261,7 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
       exactNameLineIds,
       inOrderWindow,
       taken: usedAsSuggestion,
+      openOrders,
     });
     for (const id of decided.suggestionLineIds) usedAsSuggestion.add(id);
     if (!decided.line) ordersWithoutPix.push(order);
@@ -280,7 +286,7 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
   // valor exato, só conta pedido que ficou sem Pix: o de mesmo valor que
   // pedido já conferido (ou com sugestão) é "não identificado".
   const possibleForSomeOrder = (line: PixReconLine): boolean =>
-    input.orders.some((order) => inOrderWindow(order, line) && payerNameMatches(order.clientName, line.payerName))
+    openOrders.some((order) => inOrderWindow(order, line) && payerNameMatches(order.clientName, line.payerName))
     || ordersWithoutPix.some((order) => inOrderWindow(order, line) && line.amountCents === order.totalCents);
 
   const unidentified: PixReconUnidentified[] = freeLines
@@ -315,6 +321,17 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
   };
 }
 
+/** Mesmas regras dos passos 1 a 3 de classifyOrder: o pedido sai sem olhar Pix livre. */
+function isSettledOrder(order: PixReconOrder, input: PixReconInput): boolean {
+  const holds = input.holdsByOrderId.get(order.id) ?? [];
+  if (holds.some((hold) => hold.source === "whatsapp_group" && hold.otherOrderId)) return true;
+  const check = input.proofCheckByOrderId.get(order.id);
+  if (check?.status === "needs_review" && check.reason === "deposit_other_order") return true;
+  if (order.bankDepositFitid && DONE_DEPOSIT.has(String(order.bankDepositMatchStatus || ""))) return true;
+  for (const [, owner] of input.claimByLineId) if (owner === order.id) return true;
+  return false;
+}
+
 type Decision = {
   status: PixReconStatus;
   reason: string;
@@ -333,6 +350,8 @@ function classifyOrder(
     inOrderWindow: (order: PixReconOrder, line: PixReconLine) => boolean;
     /** Linhas já usadas como sugestão de outro pedido. */
     taken: Set<string>;
+    /** Pedidos que ainda podem ser donos de Pix livre. */
+    openOrders: PixReconOrder[];
   },
 ): Decision {
   const { input } = ctx;
@@ -395,7 +414,7 @@ function classifyOrder(
   const candidates = ctx.freeLines.filter((line) => !ctx.taken.has(line.id) && ctx.inOrderWindow(order, line));
   // Pix com o nome de OUTRO cliente com pedido na janela: é desse cliente, não serve de terceiro aqui.
   const namedForOtherOrder = (line: PixReconLine): boolean => ctx.exactNameLineIds.has(line.id)
-    || input.orders.some((other) => other.id !== order.id && ctx.inOrderWindow(other, line)
+    || ctx.openOrders.some((other) => other.id !== order.id && ctx.inOrderWindow(other, line)
       && payerNameMatches(other.clientName, line.payerName));
 
   // 4. Conferência do comprovante em revisão: o Pix desse valor (com o nome
