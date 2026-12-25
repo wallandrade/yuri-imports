@@ -36,3 +36,18 @@ export function normalizeWhatsappGroupInviteUrl(raw: unknown): string | null {
 
 export const WHATSAPP_GROUP_INVITE_URL_ERROR =
   "O link do grupo precisa ser um convite do WhatsApp, como https://chat.whatsapp.com/AbCdEf123456.";
+
+
+export const WHATSAPP_GROUP_JOIN_OPEN_KEYS: readonly string[] = Array.from(
+  { length: WHATSAPP_GROUP_COUNT },
+  (_, i) => `whatsapp_group_join_open_${i + 1}`,
+);
+
+export function isWhatsappGroupJoinOpenKey(key: string): boolean {
+  return WHATSAPP_GROUP_JOIN_OPEN_KEYS.includes(key);
+}
+
+/** Botão de entrar da página /grupos: liberado só com "1"; sem valor fica trancado. */
+export function isWhatsappGroupJoinOpen(raw: unknown): boolean {
+  return String(raw ?? "").trim() === "1";
+}

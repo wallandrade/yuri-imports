@@ -993,6 +993,7 @@ import LossBlacklistBoard from "@/components/admin/LossBlacklistBoard";
 import { SupplierPriceBoard } from "@/components/admin/SupplierPriceBoard";
 import AdminImagesPanel from "@/components/admin/AdminImagesPanel";
 import WhatsAppGroupCampaignCard from "@/components/admin/WhatsAppGroupCampaignCard";
+import WhatsAppGroupJoinLockCard from "@/components/admin/WhatsAppGroupJoinLockCard";
 import WhatsAppSupportAiCard from "@/components/admin/WhatsAppSupportAiCard";
 import WhatsAppSupportMenuCard from "@/components/admin/WhatsAppSupportMenuCard";
 import WhatsappDispatchCard from "@/components/admin/WhatsappDispatchCard";
@@ -8786,6 +8787,7 @@ export default function Admin() {
         ) : tab === "automacao" ? (
           <div className="space-y-4">
             <WhatsAppGroupCampaignCard />
+            <WhatsAppGroupJoinLockCard />
             <p className="text-sm text-muted-foreground">
               O envio para o grupo da Cell Tech continua no painel de Assistência.
               <button type="button" className="ml-2 font-semibold text-primary" onClick={() => setTab("cellTech")}>

@@ -20,7 +20,7 @@ import {
   SHIPPING_QUEUE_MANUAL_HOURS_KEY,
 } from "../lib/shipping-queue-deadline";
 import { MOTOBOY_SLOT_HOURS_KEY, motoboySlotHoursSaveError } from "../lib/motoboy-slot-window";
-import { isWhatsappGroupInviteKey, normalizeWhatsappGroupInviteUrl, WHATSAPP_GROUP_INVITE_URL_ERROR, WHATSAPP_GROUP_INVITE_URL_KEYS } from "../lib/whatsapp-group-invite";
+import { isWhatsappGroupInviteKey, isWhatsappGroupJoinOpenKey, normalizeWhatsappGroupInviteUrl, WHATSAPP_GROUP_INVITE_URL_ERROR, WHATSAPP_GROUP_INVITE_URL_KEYS, WHATSAPP_GROUP_JOIN_OPEN_KEYS } from "../lib/whatsapp-group-invite";
 import {
   WHATSAPP_GROUP_MEMBER_COUNT_KEYS,
   WHATSAPP_GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
@@ -98,6 +98,8 @@ const PUBLIC_KEYS  = [
   // Contagem de membros dos grupos da página /grupos (gravada pelo job, página só lê)
   ...WHATSAPP_GROUP_MEMBER_COUNT_KEYS,
   WHATSAPP_GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
+  // Cadeado dos botões da página /grupos (admin libera; sem valor = trancado)
+  ...WHATSAPP_GROUP_JOIN_OPEN_KEYS,
 ];
 const ALLOWED_KEYS = [
   ...PUBLIC_KEYS,
@@ -344,6 +346,9 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           return;
         }
         storedValue = normalized;
+      }
+      if (isWhatsappGroupJoinOpenKey(key)) {
+          storedValue = String(value ?? "").trim() === "1" ? "1" : "0";
       }
       if (key === SHOPEE_ROUTE_MESSAGE_KEY) {
         const parsed = parseShopeeRouteMessage(value);

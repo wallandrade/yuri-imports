@@ -17,6 +17,11 @@ export function groupMemberCountSettingKey(number: number): string {
   return `whatsapp_group_member_count_${number}`;
 }
 
+/** Chave pública do cadeado do Grupo `number` na página /grupos: "1" libera o botão de entrar. */
+export function groupJoinOpenSettingKey(number: number): string {
+  return `whatsapp_group_join_open_${number}`;
+}
+
 /** Chave pública do horário da última contagem de membros. */
 export const GROUP_MEMBER_COUNTS_UPDATED_AT_KEY = "whatsapp_group_member_counts_updated_at";
 
