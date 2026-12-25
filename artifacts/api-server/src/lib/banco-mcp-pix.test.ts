@@ -5,7 +5,8 @@ import test from "node:test";
 import { reconcileBankStatement, type ReconcileOrderInput } from "./bank-statement-reconcile";
 import {
   forceSyncDecision,
-  forceSyncMinutesFromEnv,
+  forceSyncHoursFromEnv,
+  saoPauloDayHour,
   forceSyncStatusNeedsUser,
   bancoMcpBackoffMs,
   bancoMcpAccounts,
@@ -70,7 +71,7 @@ test("config: desligado sem chave, ligado com chave, BANCO_MCP_PIX=0 desliga", (
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k" })?.intervalMs, 60000, "padrão 1 min");
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_SYNC_INTERVAL_MS: "600000" })?.intervalMs, 600000);
   assert.equal(config.lookbackDays, 3);
-  assert.equal(config.forceSyncMinutes, 0, "busca nova no Inter: desligada por padrão (cota do Open Finance)");
+  assert.deepEqual(config.forceSyncHours, [10, 13, 16, 19], "busca nova no Inter: 4 por dia, só no horário de venda");
   assert.equal(config.webhookSecret, null);
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_WEBHOOK_SECRET: "curto" })?.webhookSecret, null, "segredo curto não vale");
   assert.equal(bancoMcpConfig({ BANCO_MCP_API_KEY: "k", BANCO_MCP_ACCOUNT_ID: "../x" })?.accountId, null);
@@ -338,39 +339,47 @@ test("pausa depois de leitura recusada: 429 espera o Retry-After (mín. 2 min), 
   assert.equal(bancoMcpBackoffMs(undefined), 0);
 });
 
-test("busca nova no Inter: padrão 15 min, mínimo 5, 0 desliga, 30 volta ao de antes", () => {
-  assert.equal(forceSyncMinutesFromEnv(undefined), 0, "sem variável: não pede busca nova");
-  assert.equal(forceSyncMinutesFromEnv(""), 0);
-  assert.equal(forceSyncMinutesFromEnv("0"), 0, "0 = nunca pede");
-  assert.equal(forceSyncMinutesFromEnv("15"), 180, "abaixo de 3 h vira 3 h (cota de ~240 por mês)");
-  assert.equal(forceSyncMinutesFromEnv("5"), 180);
-  assert.equal(forceSyncMinutesFromEnv("180"), 180);
-  assert.equal(forceSyncMinutesFromEnv("240"), 240);
-  assert.equal(forceSyncMinutesFromEnv("abc"), 0);
+test("horas da busca nova no Inter: padrão 10, 13, 16 e 19; só de 9 a 20; no máximo 4", () => {
+  assert.deepEqual(forceSyncHoursFromEnv(undefined), [10, 13, 16, 19]);
+  assert.deepEqual(forceSyncHoursFromEnv(""), [10, 13, 16, 19]);
+  assert.deepEqual(forceSyncHoursFromEnv("off"), [], "off = nunca pede");
+  assert.deepEqual(forceSyncHoursFromEnv("0"), []);
+  assert.deepEqual(forceSyncHoursFromEnv("9, 12,15"), [9, 12, 15]);
+  assert.deepEqual(forceSyncHoursFromEnv("19,10,10"), [10, 19], "ordena e tira repetidas");
+  assert.deepEqual(forceSyncHoursFromEnv("3,8,21,23"), [], "madrugada e depois das 21h não valem");
+  assert.deepEqual(forceSyncHoursFromEnv("9,11,13,15,17,19"), [9, 11, 13, 15], "no máximo 4 por dia (cota de 240 por mês)");
+  assert.deepEqual(forceSyncHoursFromEnv("abc"), []);
 });
 
-test("busca nova no Inter: só pede com conexão boa, fora de pausa e depois do prazo", () => {
-  const now = Date.parse("2026-12-24T22:50:00.000Z");
+test("hora de Brasília para a busca nova", () => {
+  assert.deepEqual(saoPauloDayHour(Date.parse("2026-12-25T13:30:00.000Z")), { day: "2026-12-25", hour: 10 });
+  assert.deepEqual(saoPauloDayHour(Date.parse("2026-12-25T02:10:00.000Z")), { day: "2026-12-24", hour: 23 });
+});
+
+test("busca nova no Inter: só nas horas marcadas, uma vez em cada, com conexão boa e fora de pausa", () => {
+  const now = Date.parse("2026-12-25T13:05:00.000Z"); // 10:05 em Brasília
   const base = {
     nowMs: now,
-    forceSyncMinutes: 5,
+    hours: [10, 13, 16, 19],
     itemId: "item-1",
     itemStatus: "UPDATED",
     lastUpdatedAt: "2026-12-24T22:27:57.000Z",
-    lastRequestAtMs: 0,
+    lastRequestSlot: null as string | null,
     pausedUntilMs: 0,
   };
-  assert.equal(forceSyncDecision(base), "request");
-  assert.equal(forceSyncDecision({ ...base, forceSyncMinutes: 0 }), "off");
-  assert.equal(forceSyncDecision({ ...base, itemId: null }), "no_item");
-  assert.equal(forceSyncDecision({ ...base, itemStatus: "UPDATING" }), "updating");
-  assert.equal(forceSyncDecision({ ...base, itemStatus: "LOGIN_ERROR" }), "connection_needs_user");
-  assert.equal(forceSyncDecision({ ...base, itemStatus: "OUTDATED" }), "connection_needs_user");
-  assert.equal(forceSyncDecision({ ...base, pausedUntilMs: now + 1000 }), "paused");
-  assert.equal(forceSyncDecision({ ...base, lastUpdatedAt: "2026-12-24T22:47:00.000Z" }), "recent_bank_update");
-  assert.equal(forceSyncDecision({ ...base, lastRequestAtMs: now - 2 * 60_000 }), "recent_request");
-  assert.equal(forceSyncDecision({ ...base, lastRequestAtMs: now - 6 * 60_000 }), "request");
-  assert.equal(forceSyncDecision({ ...base, forceSyncMinutes: 30 }), "recent_bank_update");
+  assert.deepEqual(forceSyncDecision(base), { decision: "request", slot: "2026-12-25 10" });
+  assert.equal(forceSyncDecision({ ...base, hours: [] }).decision, "off");
+  assert.equal(forceSyncDecision({ ...base, itemId: null }).decision, "no_item");
+  assert.equal(forceSyncDecision({ ...base, itemStatus: "UPDATING" }).decision, "updating");
+  assert.equal(forceSyncDecision({ ...base, itemStatus: "LOGIN_ERROR" }).decision, "connection_needs_user");
+  assert.equal(forceSyncDecision({ ...base, itemStatus: "OUTDATED" }).decision, "connection_needs_user");
+  assert.equal(forceSyncDecision({ ...base, pausedUntilMs: now + 1000 }).decision, "paused");
+  assert.equal(forceSyncDecision({ ...base, lastRequestSlot: "2026-12-25 10" }).decision, "already_requested", "uma vez por hora marcada");
+  assert.equal(forceSyncDecision({ ...base, lastRequestSlot: "2026-12-24 10" }).decision, "request", "no dia seguinte pede de novo");
+  assert.equal(forceSyncDecision({ ...base, lastUpdatedAt: "2026-12-25T11:50:00.000Z" }).decision, "recent_bank_update", "Banco MCP atualizou há 1h15");
+  assert.equal(forceSyncDecision({ ...base, lastUpdatedAt: "2026-12-25T11:30:00.000Z" }).decision, "request", "há 1h35: pede");
+  assert.equal(forceSyncDecision({ ...base, nowMs: Date.parse("2026-12-25T14:05:00.000Z") }).decision, "outside_hours", "11h não é hora marcada");
+  assert.equal(forceSyncDecision({ ...base, nowMs: Date.parse("2026-12-25T06:00:00.000Z") }).decision, "outside_hours", "3h da madrugada");
   assert.equal(forceSyncStatusNeedsUser("waiting_user_input"), true);
   assert.equal(forceSyncStatusNeedsUser("UPDATED"), false);
 });

@@ -30,8 +30,8 @@ export type BancoMcpConfig = {
   accountId: string | null;
   intervalMs: number;
   lookbackDays: number;
-  /** Pede atualização ao banco quando a última leitura passou disso (minutos). 0 = nunca pede (padrão). */
-  forceSyncMinutes: number;
+  /** Horas de Brasília (9 a 20) em que a loja pede busca nova ao Inter, uma vez em cada. Vazio = nunca pede. */
+  forceSyncHours: number[];
   /** Segredo do aviso (webhook) do Banco MCP. Sem ele, o endereço do aviso responde 404. */
   webhookSecret: string | null;
 };
@@ -43,24 +43,51 @@ function intEnv(raw: string | undefined, fallback: number, min: number, max: num
 }
 
 /**
- * Pedido de busca nova ao Inter (pelo Banco MCP). DESLIGADO por padrão.
+ * Pedido de busca nova ao Inter (pelo Banco MCP), só no horário de venda.
  *
  * O Open Finance deixa o banco ser buscado só umas 240 vezes por mês para os
  * lançamentos (por CPF e banco), contando as buscas automáticas do próprio
- * Banco MCP. Cada pedido da loja gasta uma. Quando a cota acaba, os Pix novos
- * param de aparecer até o mês seguinte. Por isso a loja só lê o que o Banco MCP
- * já tem (essa leitura não gasta a cota) e não pede busca nova.
+ * Banco MCP (umas 4 por dia). A loja pede no máximo 4 por dia, numa hora fixa
+ * de Brasília cada (padrão 10h, 13h, 16h e 19h), nenhuma de madrugada. Pula a
+ * hora se o Banco MCP já atualizou o Inter há menos de 1h30.
  *
- * Para ligar de novo: BANCO_MCP_FORCE_SYNC_MINUTES com 180 ou mais (no máximo
- * 8 por dia). Valores menores viram 180; 0 ou vazio = nunca pede.
+ * BANCO_MCP_FORCE_SYNC_HOURS: horas separadas por vírgula, de 9 a 20, no
+ * máximo 4 (ex.: "10,13,16,19"). "off" ou "0" = nunca pede.
  */
-export const DEFAULT_FORCE_SYNC_MINUTES = 0;
-export const MIN_FORCE_SYNC_MINUTES = 180;
+export const DEFAULT_FORCE_SYNC_HOURS = [10, 13, 16, 19];
+export const FORCE_SYNC_FIRST_HOUR = 9;
+export const FORCE_SYNC_LAST_HOUR = 20;
+export const FORCE_SYNC_MAX_PER_DAY = 4;
+/** Pula a hora se o Banco MCP atualizou o Inter há menos disso. */
+export const FORCE_SYNC_RECENT_BANK_MS = 90 * 60 * 1000;
+const FORCE_SYNC_TIME_ZONE = "America/Sao_Paulo";
 
-export function forceSyncMinutesFromEnv(raw: string | undefined): number {
-  const value = intEnv(raw, DEFAULT_FORCE_SYNC_MINUTES, 0, 24 * 60);
-  if (value === 0) return 0;
-  return Math.max(MIN_FORCE_SYNC_MINUTES, value);
+export function forceSyncHoursFromEnv(raw: string | undefined): number[] {
+  if (raw === undefined) return [...DEFAULT_FORCE_SYNC_HOURS];
+  const text = String(raw).trim().toLowerCase();
+  if (text === "") return [...DEFAULT_FORCE_SYNC_HOURS];
+  if (text === "off" || text === "0" || text === "false" || text === "nao" || text === "não") return [];
+  const hours = new Set<number>();
+  for (const part of text.split(/[\s,;]+/)) {
+    if (!/^\d{1,2}$/.test(part)) continue;
+    const h = Number(part);
+    if (h >= FORCE_SYNC_FIRST_HOUR && h <= FORCE_SYNC_LAST_HOUR) hours.add(h);
+  }
+  return [...hours].sort((a, b) => a - b).slice(0, FORCE_SYNC_MAX_PER_DAY);
+}
+
+/** Dia e hora de Brasília, ex.: { day: "2026-12-25", hour: 13 }. */
+export function saoPauloDayHour(nowMs: number): { day: string; hour: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: FORCE_SYNC_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(nowMs));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return { day: `${get("year")}-${get("month")}-${get("day")}`, hour: Number(get("hour")) % 24 };
 }
 
 /** Pausa dos pedidos de busca nova depois de uma recusa ou de a conexão travar. */
@@ -76,35 +103,39 @@ export type ForceSyncDecision =
   | "updating"
   | "paused"
   | "connection_needs_user"
+  | "outside_hours"
   | "recent_bank_update"
-  | "recent_request";
+  | "already_requested";
 
 /**
  * Decide se esta rodada pede busca nova ao Inter. Pede só quando: está
  * ligado, a conexão está boa (não está atualizando nem pedindo ação sua),
- * não está em pausa, a última atualização do banco passou do prazo e o
- * último pedido da loja também.
+ * não está em pausa, a hora de Brasília é uma das horas marcadas, a loja
+ * ainda não pediu nessa hora hoje e o Banco MCP não atualizou o Inter há
+ * menos de 1h30. `slot` é a hora marcada ("2026-12-25 13") para guardar.
  */
 export function forceSyncDecision(input: {
   nowMs: number;
-  forceSyncMinutes: number;
+  hours: number[];
   itemId: string | null;
   itemStatus: string | null;
   lastUpdatedAt: string | null;
-  lastRequestAtMs: number;
+  lastRequestSlot: string | null;
   pausedUntilMs: number;
-}): ForceSyncDecision {
-  if (input.forceSyncMinutes <= 0) return "off";
-  if (!input.itemId) return "no_item";
+}): { decision: ForceSyncDecision; slot: string | null } {
+  if (input.hours.length === 0) return { decision: "off", slot: null };
+  if (!input.itemId) return { decision: "no_item", slot: null };
   const status = String(input.itemStatus || "").toUpperCase();
-  if (status === "UPDATING") return "updating";
-  if (FORCE_SYNC_STOP_STATUSES.has(status)) return "connection_needs_user";
-  if (input.nowMs < input.pausedUntilMs) return "paused";
-  const gap = input.forceSyncMinutes * 60_000;
+  if (status === "UPDATING") return { decision: "updating", slot: null };
+  if (FORCE_SYNC_STOP_STATUSES.has(status)) return { decision: "connection_needs_user", slot: null };
+  if (input.nowMs < input.pausedUntilMs) return { decision: "paused", slot: null };
+  const { day, hour } = saoPauloDayHour(input.nowMs);
+  if (!input.hours.includes(hour)) return { decision: "outside_hours", slot: null };
+  const slot = `${day} ${String(hour).padStart(2, "0")}`;
+  if (input.lastRequestSlot === slot) return { decision: "already_requested", slot };
   const last = Date.parse(String(input.lastUpdatedAt || ""));
-  if (Number.isFinite(last) && input.nowMs - last < gap) return "recent_bank_update";
-  if (input.lastRequestAtMs > 0 && input.nowMs - input.lastRequestAtMs < gap) return "recent_request";
-  return "request";
+  if (Number.isFinite(last) && input.nowMs - last < FORCE_SYNC_RECENT_BANK_MS) return { decision: "recent_bank_update", slot };
+  return { decision: "request", slot };
 }
 
 /** A conexão travou (pede ação sua): para de pedir busca nova por um tempo. */
@@ -124,7 +155,7 @@ export function bancoMcpConfig(env: NodeJS.ProcessEnv = process.env): BancoMcpCo
     accountId: /^[0-9a-f-]{16,64}$/i.test(accountId) ? accountId : null,
     intervalMs: intEnv(env.BANCO_MCP_SYNC_INTERVAL_MS, DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, 24 * 60 * 60 * 1000),
     lookbackDays: intEnv(env.BANCO_MCP_LOOKBACK_DAYS, 3, 1, 10),
-    forceSyncMinutes: forceSyncMinutesFromEnv(env.BANCO_MCP_FORCE_SYNC_MINUTES),
+    forceSyncHours: forceSyncHoursFromEnv(env.BANCO_MCP_FORCE_SYNC_HOURS),
     webhookSecret: webhookSecret.length >= 16 ? webhookSecret : null,
   };
 }
