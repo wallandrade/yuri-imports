@@ -49,6 +49,7 @@ function asRows(value: unknown): Array<Record<string, unknown>> {
 type Target = { accountId: string; itemId: string | null };
 let cachedTarget: Target | null = null;
 let lastForceSyncAt = 0;
+let lastForceSyncSlot: string | null = null;
 let forceSyncPausedUntil = 0;
 
 async function resolveTarget(post: BancoMcpPost, config: BancoMcpConfig): Promise<Target | null> {
@@ -85,10 +86,11 @@ async function readItemStatus(post: BancoMcpPost, itemId: string | null): Promis
 }
 
 /**
- * Pede ao Inter (pelo Banco MCP) uma busca nova dos lançamentos quando a
- * última passou do prazo (BANCO_MCP_FORCE_SYNC_MINUTES; desligado por padrão, cota do Open Finance). Não
- * espera: a próxima rodada lê. Se o pedido for recusado, ou a conexão com o
- * Inter passar a pedir ação sua, para de pedir por 2 h e deixa no log.
+ * Pede ao Inter (pelo Banco MCP) uma busca nova dos lançamentos só nas horas
+ * marcadas de Brasília (BANCO_MCP_FORCE_SYNC_HOURS, padrão 10h, 13h, 16h e
+ * 19h), uma vez em cada, e pula se o Banco MCP já atualizou há menos de 1h30.
+ * Não espera: a próxima rodada lê. Se o pedido for recusado, ou a conexão com
+ * o Inter passar a pedir ação sua, para de pedir por 2 h e deixa no log.
  */
 async function maybeForceSync(post: BancoMcpPost, config: BancoMcpConfig, itemId: string | null, item: ItemStatus | null, now: Date): Promise<void> {
   if (item && forceSyncStatusNeedsUser(item.status) && lastForceSyncAt > 0 && now.getTime() >= forceSyncPausedUntil) {
@@ -96,25 +98,32 @@ async function maybeForceSync(post: BancoMcpPost, config: BancoMcpConfig, itemId
     forceSyncPausedUntil = now.getTime() + FORCE_SYNC_PAUSE_MS;
     syncLog({ result: "force_sync_paused", reason: "connection_needs_user", itemStatus: item.status, minutes: Math.round(FORCE_SYNC_PAUSE_MS / 60000) });
   }
-  const decision = forceSyncDecision({
+  const { decision, slot } = forceSyncDecision({
     nowMs: now.getTime(),
-    forceSyncMinutes: config.forceSyncMinutes,
+    hours: config.forceSyncHours,
     itemId,
     itemStatus: item?.status ?? null,
     lastUpdatedAt: item?.lastUpdatedAt ?? null,
-    lastRequestAtMs: lastForceSyncAt,
+    lastRequestSlot: lastForceSyncSlot,
     pausedUntilMs: forceSyncPausedUntil,
   });
-  if (decision !== "request" || !itemId || !item) return;
+  if (decision === "recent_bank_update" && slot && lastForceSyncSlot !== slot) {
+    // Banco MCP já atualizou há pouco: esta hora não gasta busca.
+    lastForceSyncSlot = slot;
+    syncLog({ result: "force_sync_skipped", reason: "recent_bank_update", slot });
+    return;
+  }
+  if (decision !== "request" || !itemId || !item || !slot) return;
   lastForceSyncAt = now.getTime();
+  lastForceSyncSlot = slot;
   const last = Date.parse(String(item.lastUpdatedAt || ""));
   const minutesSinceBank = Number.isFinite(last) ? Math.round((now.getTime() - last) / 60000) : null;
   try {
     await post("/connections/sync", { items: [itemId] });
-    syncLog({ result: "force_sync_requested", everyMinutes: config.forceSyncMinutes, minutesSinceBank, itemStatus: item.status });
+    syncLog({ result: "force_sync_requested", slot, hours: config.forceSyncHours.join(","), minutesSinceBank, itemStatus: item.status });
   } catch (err) {
     forceSyncPausedUntil = now.getTime() + FORCE_SYNC_PAUSE_MS;
-    syncLog({ result: "force_sync_failed", ...errorInfo(err), pausedMinutes: Math.round(FORCE_SYNC_PAUSE_MS / 60000) });
+    syncLog({ result: "force_sync_failed", slot, ...errorInfo(err), pausedMinutes: Math.round(FORCE_SYNC_PAUSE_MS / 60000) });
   }
 }
 
@@ -255,5 +264,6 @@ export async function runBancoMcpSync(
 export function resetBancoMcpTargetCache(): void {
   cachedTarget = null;
   lastForceSyncAt = 0;
+  lastForceSyncSlot = null;
   forceSyncPausedUntil = 0;
 }
