@@ -44,6 +44,10 @@ export function proofMessageTail(mode: ProofSendMode): string {
 
 export type PixPaidOrder = {
   orderId: string;
+  /** Número do pedido que aparece no admin (sequencial). */
+  orderNumber?: number | null;
+  /** Número do pedido em texto, salvo no checkout (o número, ou o código se não houver número). */
+  orderRef?: string | null;
   clientName: string;
   clientPhone: string;
   clientEmail: string;
@@ -58,8 +62,31 @@ export type PixPaidOrder = {
   discountAmount: number;
   couponCode: string;
   total: number;
+  /** Ajuste de identificação do Pix em centavos, com sinal: negativo é desconto (−71), positivo foi somado (primeiros pedidos). */
   pixUniqueCents?: number;
 };
+
+/** Linha do ajuste de identificação na mensagem: "Desconto de identificação do Pix: -R$ 0,71". */
+export function pixAdjustmentLine(cents: number | null | undefined, formatCurrency: (value: number) => string): string {
+  const n = Number(cents);
+  if (!Number.isInteger(n) || n === 0 || Math.abs(n) > 99) return "";
+  return n < 0
+    ? `*Desconto de identificação do Pix:* -${formatCurrency(Math.abs(n) / 100)}\n`
+    : `*Centavos de identificação do Pix:* +${formatCurrency(n / 100)}\n`;
+}
+
+/** Número para mostrar ao vendedor: o número do pedido do admin; o código longo só se não houver número. */
+export function orderDisplayRef(
+  ref: { orderNumber?: number | null; orderRef?: string | null; orderId?: string | null } | null | undefined,
+): string | null {
+  if (!ref) return null;
+  const n = Number(ref.orderNumber);
+  if (ref.orderNumber != null && Number.isFinite(n) && n > 0) return String(Math.floor(n));
+  const text = String(ref.orderRef ?? "").trim();
+  if (text) return text;
+  const id = String(ref.orderId ?? "").trim();
+  return id || null;
+}
 
 /**
  * Mensagem do pedido pago por Pix (a mesma que a tela já mandava em
@@ -91,7 +118,7 @@ export function pixPaidMessage(
 
   return (
     `✅ *Pagamento PIX Realizado — Yury*\n\n` +
-    `*Nº do Pedido:* ${order.orderId}\n` +
+    `*Nº do Pedido:* ${orderDisplayRef(order) ?? order.orderId}\n` +
     `*Cliente:* ${order.clientName}\n` +
     `*CPF:* ${order.clientDocument}\n` +
     `*Telefone:* ${order.clientPhone}\n` +
@@ -104,9 +131,7 @@ export function pixPaidMessage(
     (order.discountAmount > 0
       ? `*Desconto${order.couponCode ? ` (${order.couponCode})` : ""}:* -${formatCurrency(order.discountAmount)}\n`
       : "") +
-    (order.pixUniqueCents && order.pixUniqueCents > 0
-      ? `*Centavos de identificação do Pix:* +${formatCurrency(order.pixUniqueCents / 100)}\n`
-      : "") +
+    pixAdjustmentLine(order.pixUniqueCents, formatCurrency) +
     `*Total Pago:* ${formatCurrency(order.total)}\n\n` +
     closing
   );

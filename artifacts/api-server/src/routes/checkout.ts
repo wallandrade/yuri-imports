@@ -800,8 +800,8 @@ router.post("/checkout/pix", async (req, res) => {
     }
 
     // ── Pix pela chave da loja (QR próprio, sem gateway) ───────────────────
-    // Ligado no painel e com a chave no ambiente: valor exato + centavos
-    // únicos, pra o Pix achar o pedido no extrato lido pelo Banco MCP.
+    // Ligado no painel e com a chave no ambiente: valor exato com desconto de
+    // identificação (centavos únicos), pra o Pix achar o pedido no extrato lido pelo Banco MCP.
     const chaveConfig = await storePixChaveConfig().catch((err) => {
       console.error(`[CHECKOUT/PIX:${requestId}] Pix chave config error:`, err instanceof Error ? err.message : err);
       return null;

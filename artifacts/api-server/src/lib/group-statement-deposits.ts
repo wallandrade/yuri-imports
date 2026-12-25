@@ -481,7 +481,8 @@ export function pickUniqueAmountMatches(params: {
     });
     if (cands.length !== 1) continue;
     const order = cands[0]!;
-    const cents = Number(order.pixUniqueCents);
+    // Ajuste de identificação com sinal: −1 a −99 (desconto) ou 1 a 99 (primeiros pedidos).
+    const cents = Math.abs(Number(order.pixUniqueCents));
     if (!Number.isInteger(cents) || cents < 1 || cents > 99) continue;
     if (takenOrders.has(order.id)) continue;
 

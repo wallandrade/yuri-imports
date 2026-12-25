@@ -3231,10 +3231,10 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       keepPercent: insuranceConfig.keepPercent,
       cashbackEnabled: insuranceConfig.cashbackEnabled || existingCashback > 0,
     });
-    // Pix pela chave da loja: os centavos únicos continuam no preço na edição.
+    // Pix pela chave da loja: o ajuste de identificação (desconto, com sinal) continua no preço na edição.
     const pixCents = pixUniqueCentsAmount(current[0].pixUniqueCents);
     const editBase = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - computedDiscountAmount);
-    const total = editBase > 0 ? editBase + pixCents : 0;
+    const total = editBase > 0 ? Math.max(0, Math.round((editBase + pixCents) * 100) / 100) : 0;
 
     let recordedPaidAmount = paidAmount;
     if (shouldFillMissingPaidAmount({
@@ -3407,7 +3407,9 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
             storedDiscount: locked.discountAmount,
           });
           const lockedBase = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - lockedDiscount);
-          const lockedMerchandise = lockedBase > 0 ? lockedBase + pixUniqueCentsAmount(locked.pixUniqueCents) : 0;
+          const lockedMerchandise = lockedBase > 0
+            ? Math.max(0, Math.round((lockedBase + pixUniqueCentsAmount(locked.pixUniqueCents)) * 100) / 100)
+            : 0;
           lockedPlan = recomputeLockedOrderEdit({
             merchandiseTotal: lockedMerchandise,
             skipWallet: skipWalletCredit === true,

@@ -33,14 +33,16 @@ export type OrderCoverInput = {
   shopeeRouteReturned?: number | string | null;
   /** Sobra ainda pendente de devolução. Conta como valor que já saiu da cobertura. */
   surplusPendingReturn?: number | string | null;
-  /** Pix pela chave da loja: centavos (1–99) somados ao total. Fazem parte do preço. */
+  /** Pix pela chave da loja: ajuste de identificação em centavos, com sinal (−99 a −1 desconto; 1 a 99 somados nos primeiros pedidos). Faz parte do preço. */
   pixUniqueCents?: number | string | null;
 };
 
-/** Centavos do Pix pela chave em reais (0 quando não há). */
+/** Ajuste do Pix pela chave em reais, com sinal (−0,71 = desconto; 0 quando não há). */
 export function pixUniqueCentsAmount(value: number | string | null | undefined): number {
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 1 || n > 99) return 0;
+  if (!Number.isInteger(n)) return 0;
+  const abs = Math.abs(n);
+  if (abs < 1 || abs > 99) return 0;
   return n / 100;
 }
 
