@@ -143,6 +143,121 @@ export function forceSyncStatusNeedsUser(status: string | null | undefined): boo
   return FORCE_SYNC_STOP_STATUSES.has(String(status || "").toUpperCase());
 }
 
+/**
+ * O pedido de busca nova (POST /connections/sync = ferramenta
+ * openfinance_force_sync do Banco MCP) só responde quando a busca termina:
+ * ele pede ao banco e espera até ~60 s. A loja espera até 90 s por ele.
+ */
+export const FORCE_SYNC_TIMEOUT_MS = 90 * 1000;
+/** Depois de um pedido sem resposta, quanto esperar até ver se o Banco MCP registrou a busca. */
+export const FORCE_SYNC_CHECK_AFTER_MS = 5 * 60 * 1000;
+
+/** Tira do texto qualquer coisa com cara de chave (nunca vai pro log). */
+export function redactBancoMcpText(value: unknown, max = 160): string | null {
+  if (value == null) return null;
+  const text = String(value)
+    .replace(/Bearer\s+\S+/gi, "Bearer [oculto]")
+    .replace(/\bsk_[A-Za-z0-9_]{6,}/g, "[chave oculta]")
+    .replace(/https?:\/\/\S+/gi, "[link]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text ? text.slice(0, max) : null;
+}
+
+export type ForceSyncItemSummary = {
+  status: string | null;
+  executionStatus: string | null;
+  lastUpdatedAt: string | null;
+  synced: boolean | null;
+  timedOut: boolean;
+  needsAction: string | null;
+};
+
+export type ForceSyncSummary = {
+  /**
+   * synced = busca feita, dados novos; no_fresh_data = buscou, mas o banco não
+   * entregou dados novos (ex.: o Inter recusou parte); running = ainda
+   * buscando; needs_user = conexão pede ação sua; refused = Banco MCP não
+   * buscou (só erros); unknown = resposta sem detalhe.
+   */
+  outcome: "synced" | "no_fresh_data" | "running" | "needs_user" | "refused" | "unknown";
+  results: ForceSyncItemSummary[];
+  errors: string[];
+};
+
+function textOrNull(value: unknown): string | null {
+  return value == null || value === "" ? null : String(value).slice(0, 40);
+}
+
+/** Resumo da resposta do pedido de busca nova, só com o que serve no log (sem link nem chave). */
+export function summarizeForceSyncResponse(body: unknown): ForceSyncSummary {
+  const result = bancoMcpResult(body);
+  const rawResults: unknown = result?.results;
+  const rawErrors: unknown = result?.errors;
+  const results: ForceSyncItemSummary[] = (Array.isArray(rawResults) ? rawResults : [])
+    .map((raw) => asRecord(raw))
+    .filter((row): row is Record<string, unknown> => Boolean(row))
+    .slice(0, 5)
+    .map((row) => {
+      const needs = row.needs_action ?? row.needsAction;
+      return {
+        status: textOrNull(row.status),
+        executionStatus: textOrNull(row.executionStatus),
+        lastUpdatedAt: textOrNull(row.lastUpdatedAt),
+        synced: typeof row.synced === "boolean" ? row.synced : null,
+        timedOut: row.timed_out === true || row.timedOut === true,
+        needsAction: needs == null || needs === false ? null : textOrNull(typeof needs === "string" ? needs : JSON.stringify(needs)),
+      };
+    });
+  const errors = (Array.isArray(rawErrors) ? rawErrors : [])
+    .slice(0, 5)
+    .map((raw) => {
+      const rec = asRecord(raw);
+      return redactBancoMcpText(rec ? (rec.message ?? rec.error ?? rec.code ?? JSON.stringify(rec)) : raw);
+    })
+    .filter((text): text is string => Boolean(text));
+
+  let outcome: ForceSyncSummary["outcome"] = "unknown";
+  if (results.some((r) => r.needsAction || forceSyncStatusNeedsUser(r.status))) outcome = "needs_user";
+  else if (results.some((r) => r.synced === true)) outcome = "synced";
+  else if (results.some((r) => r.timedOut || String(r.status || "").toUpperCase() === "UPDATING")) outcome = "running";
+  else if (results.length === 0 && errors.length > 0) outcome = "refused";
+  else if (results.length > 0 && results.every((r) => r.synced === false)) outcome = "no_fresh_data";
+  return { outcome, results, errors };
+}
+
+/** Pedido de busca que ficou sem resposta (ou sem detalhe), à espera de conferir se a busca rodou. */
+export type ForceSyncPendingCheck = {
+  slot: string;
+  requestedAtMs: number;
+  /** updatedAt da conexão antes do pedido; se mudar, o Banco MCP rodou uma busca. */
+  baselineUpdatedAt: string | null;
+  retried: boolean;
+};
+
+/**
+ * Depois de um pedido sem resposta: "started" = o Banco MCP registrou uma
+ * busca nova (updatedAt mudou ou está atualizando); "wait" = ainda cedo;
+ * "retry" = 5 min depois nada foi registrado, pede uma segunda vez na mesma
+ * hora (nada foi gasto, o banco não foi buscado); "give_up" = já tentou de
+ * novo ou a hora marcada passou.
+ */
+export function forceSyncPendingDecision(input: {
+  nowMs: number;
+  pending: ForceSyncPendingCheck;
+  itemStatus: string | null;
+  itemUpdatedAt: string | null;
+}): "started" | "wait" | "retry" | "give_up" {
+  const { pending } = input;
+  if (String(input.itemStatus || "").toUpperCase() === "UPDATING") return "started";
+  if (input.itemUpdatedAt && input.itemUpdatedAt !== pending.baselineUpdatedAt) return "started";
+  if (input.nowMs - pending.requestedAtMs < FORCE_SYNC_CHECK_AFTER_MS) return "wait";
+  if (pending.retried) return "give_up";
+  const { day, hour } = saoPauloDayHour(input.nowMs);
+  if (`${day} ${String(hour).padStart(2, "0")}` !== pending.slot) return "give_up";
+  return "retry";
+}
+
 export function bancoMcpConfig(env: NodeJS.ProcessEnv = process.env): BancoMcpConfig | null {
   const off = String(env.BANCO_MCP_PIX ?? "1").trim().toLowerCase();
   if (off === "0" || off === "false" || off === "off") return null;
