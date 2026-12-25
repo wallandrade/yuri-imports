@@ -241,6 +241,8 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
   }
 
   const usedAsSuggestion = new Set<string>();
+  /** Pedidos que terminaram sem nenhum Pix mostrado (pendentes ou em revisão sem Pix). */
+  const ordersWithoutPix: PixReconOrder[] = [];
   const items: PixReconItem[] = [];
 
   // Pedido mais antigo primeiro: um Pix livre vira sugestão de um pedido só.
@@ -256,6 +258,7 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
       taken: usedAsSuggestion,
     });
     for (const id of decided.suggestionLineIds) usedAsSuggestion.add(id);
+    if (!decided.line) ordersWithoutPix.push(order);
     if (!listed) continue;
     items.push({
       orderId: order.id,
@@ -273,8 +276,12 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
 
   // Pix que pode ser de algum pedido da Yuri (nome do cliente ou valor exato,
   // na janela do pedido) não é "não identificado", mesmo sem virar sugestão.
-  const possibleForSomeOrder = (line: PixReconLine): boolean => input.orders.some((order) => inOrderWindow(order, line)
-    && (line.amountCents === order.totalCents || payerNameMatches(order.clientName, line.payerName)));
+  // Pix com o nome de um cliente com pedido na janela é desse cliente. Pelo
+  // valor exato, só conta pedido que ficou sem Pix: o de mesmo valor que
+  // pedido já conferido (ou com sugestão) é "não identificado".
+  const possibleForSomeOrder = (line: PixReconLine): boolean =>
+    input.orders.some((order) => inOrderWindow(order, line) && payerNameMatches(order.clientName, line.payerName))
+    || ordersWithoutPix.some((order) => inOrderWindow(order, line) && line.amountCents === order.totalCents);
 
   const unidentified: PixReconUnidentified[] = freeLines
     .filter((line) => inPeriod(line.postedDate, input.fromYmd, input.toYmd))
@@ -386,12 +393,18 @@ function classifyOrder(
   }
 
   const candidates = ctx.freeLines.filter((line) => !ctx.taken.has(line.id) && ctx.inOrderWindow(order, line));
+  // Pix com o nome de OUTRO cliente com pedido na janela: é desse cliente, não serve de terceiro aqui.
+  const namedForOtherOrder = (line: PixReconLine): boolean => ctx.exactNameLineIds.has(line.id)
+    || input.orders.some((other) => other.id !== order.id && ctx.inOrderWindow(other, line)
+      && payerNameMatches(other.clientName, line.payerName));
 
   // 4. Conferência do comprovante em revisão: o Pix desse valor (com o nome
   // do cliente, se houver) fica com este pedido e não vira sugestão de outro.
   if (check?.status === "needs_review" && check.reason && check.reason !== "not_in_statement") {
     const sameAmount = candidates.filter((line) => line.amountCents === order.totalCents);
-    const reviewed = sameAmount.find((line) => payerNameMatches(order.clientName, line.payerName)) ?? sameAmount[0] ?? null;
+    const reviewed = sameAmount.find((line) => payerNameMatches(order.clientName, line.payerName))
+      ?? sameAmount.find((line) => !namedForOtherOrder(line))
+      ?? null;
     return {
       status: "divergente",
       reason: REVIEW_REASON_LABEL[check.reason],
@@ -443,7 +456,7 @@ function classifyOrder(
 
   // 8. Mesmo valor, outro nome (pode ser terceiro)
   const sameValue = candidates.filter((line) => line.amountCents === order.totalCents
-    && !ctx.exactNameLineIds.has(line.id)
+    && !namedForOtherOrder(line)
     && !input.kaAmountsCents.has(line.amountCents));
   if (sameValue.length > 0) {
     return {

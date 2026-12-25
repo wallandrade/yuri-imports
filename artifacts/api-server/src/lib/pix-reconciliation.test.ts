@@ -286,3 +286,26 @@ test("Pix da conferência em revisão não vira sugestão de outro pedido", () =
   assert.equal(byId.get("o1")!.line!.payerName, "PEDRO SOUZA");
   assert.equal(byId.get("o2")!.status, "pendente");
 });
+
+test("Pix com o nome de outro cliente não vira terceiro de um pedido de mesmo valor", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 75000, clientName: "Joana Lima", createdAt: "2026-12-23T13:00:00.000Z" }),
+      order({ id: "o2", totalCents: 100000, clientName: "Maria Silva", createdAt: "2026-12-24T09:00:00.000Z" }),
+    ],
+    lines: [line({ id: "l1", amountCents: 50000 }), line({ id: "l2", amountCents: 75000 })],
+    proofCheckByOrderId: new Map([["o1", { status: "needs_review", reason: "payer_mismatch" }]]),
+  }));
+  const byId = new Map(r.items.map((item) => [item.orderId, item]));
+  // l2 (Maria, 750) é da Maria: não fica com a revisão da Joana nem vira terceiro.
+  assert.equal(byId.get("o1")!.line, null);
+  assert.equal(byId.get("o2")!.status, "parcial");
+});
+
+test("Pix de mesmo valor de pedido já conferido aparece em não identificado", () => {
+  const r = buildPixReconciliation(base({
+    orders: [order({ id: "o1", totalCents: 74000, bankDepositMatchStatus: "confirmed_100", bankDepositFitid: "bmcp:x", bankDepositAmountCents: 74000 })],
+    lines: [line({ id: "l1", amountCents: 74000, payerName: "PEDRO SOUZA" })],
+  }));
+  assert.deepEqual(r.unidentified.map((u) => u.lineId), ["l1"]);
+});
