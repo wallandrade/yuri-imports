@@ -43,10 +43,17 @@ export type SavedSellerItem = {
   slug: string;
   displayName?: string;
   manualCode?: string | null;
+  /** Nome no fim do link, quando foi trocado. Sem ele, o link é o próprio slug. */
+  linkSlug?: string | null;
   whatsapp: string;
   hasCommission?: boolean;
   commissionRate?: number;
 };
+
+/** O que vai no fim do link da loja e do link de pagamento. */
+export function sellerPublicLinkSlug(seller: { slug: string; linkSlug?: string | null }): string {
+  return String(seller.linkSlug || "").trim() || seller.slug;
+}
 
 export function sellerListTitle(seller: { slug: string; displayName?: string | null }): string {
   const name = String(seller.displayName || "").trim();

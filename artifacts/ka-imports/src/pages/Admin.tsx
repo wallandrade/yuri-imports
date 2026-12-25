@@ -952,7 +952,7 @@ import {
   siteReleaseSaveSteps,
   siteReleaseScheduleActive,
 } from "@/lib/site-password-status";
-import { formatCurrency, formatDateOnlyBR, sellerListTitle, whatsAppSendUrl, type SavedSellerItem } from "@/lib/utils";
+import { formatCurrency, formatDateOnlyBR, sellerListTitle, sellerPublicLinkSlug, whatsAppSendUrl, type SavedSellerItem } from "@/lib/utils";
 import { clampLineDiscount, limitedLineDiscountsForEdit, lineNetAmount } from "@/lib/line-discount";
 import { cartLineKey, orderCopyItemName, orderLineNameWithVariants, parseVariantGroups, readEditorVariantGroups, readOrderVariantChoices, toggleVariantOption, variantImageFromSelection, variantSelectionError, type SelectedVariant, type VariantGroup } from "@/lib/product-variants";
 import { OrderVariantChoices } from "@/components/order/OrderVariantChoices";
@@ -4724,7 +4724,7 @@ export default function Admin() {
       setSellerWhatsappInput("");
       setSellerHasCommissionInput(true);
       setSellerCommissionRateInput("5");
-      toast.success(`Vendedor salvo: ${siteOrigin}/${seller.slug}`);
+      toast.success(`Vendedor salvo: ${siteOrigin}/${sellerPublicLinkSlug(seller)}`);
       return true;
     } catch { toast.error("Erro ao salvar vendedor."); }
     return false;
@@ -4759,6 +4759,36 @@ export default function Admin() {
       return true;
     } catch {
       toast.error("Erro ao atualizar comissão do vendedor.");
+      return false;
+    } finally {
+      setSellerCommissionUpdatingSlug(null);
+    }
+  };
+
+  const renameSellerLink = async (slug: string, linkName: string) => {
+    const clean = String(slug || "").trim().toLowerCase();
+    if (!clean) return false;
+    setSellerCommissionUpdatingSlug(clean);
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/sellers/${encodeURIComponent(clean)}/link`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ linkName }),
+      });
+      const data = await res.json().catch(() => ({} as { error?: string; seller?: SavedSellerItem }));
+      if (!res.ok || !data.seller) {
+        if (data.error === "SLUG_TAKEN") toast.error("Esse nome de link já é de outro vendedor.");
+        else if (data.error === "RESERVED_LINK_NAME") toast.error("Esse nome é uma página da loja. Escolha outro.");
+        else if (data.error === "INVALID_LINK_NAME") toast.error("Use de 2 a 60 letras, números ou hífen.");
+        else toast.error("Erro ao trocar o nome do link.");
+        return false;
+      }
+      const seller = data.seller;
+      setSellers((prev) => prev.map((s) => (s.slug === clean ? seller : s)));
+      toast.success(`Link agora é ${siteOrigin}/${sellerPublicLinkSlug(seller)}. O antigo continua funcionando.`);
+      return true;
+    } catch {
+      toast.error("Erro ao trocar o nome do link.");
       return false;
     } finally {
       setSellerCommissionUpdatingSlug(null);
@@ -6638,6 +6668,7 @@ export default function Admin() {
             setSellerCommissionRateInput={setSellerCommissionRateInput}
             saveSeller={saveSeller}
             updateSellerCommission={updateSellerCommission}
+            renameSellerLink={renameSellerLink}
             sellerCommissionUpdatingSlug={sellerCommissionUpdatingSlug}
             removeSeller={removeSeller}
             copySeller={copySeller}
@@ -17181,7 +17212,7 @@ function SellerAnalyticsCard({ seller, orders, charges }: { seller: SavedSellerI
   );
 }
 
-function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInput, sellerManualCodeInput, setSellerManualCodeInput, sellerWhatsappInput, setSellerWhatsappInput, sellerHasCommissionInput, setSellerHasCommissionInput, sellerCommissionRateInput, setSellerCommissionRateInput, saveSeller, updateSellerCommission, sellerCommissionUpdatingSlug, removeSeller, copySeller, copiedSeller, orders, charges, isPrimary, currentUsername }: {
+function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInput, sellerManualCodeInput, setSellerManualCodeInput, sellerWhatsappInput, setSellerWhatsappInput, sellerHasCommissionInput, setSellerHasCommissionInput, sellerCommissionRateInput, setSellerCommissionRateInput, saveSeller, updateSellerCommission, renameSellerLink, sellerCommissionUpdatingSlug, removeSeller, copySeller, copiedSeller, orders, charges, isPrimary, currentUsername }: {
   siteOrigin: string;
   savedSellersList: SavedSellerItem[];
   sellerInput: string; setSellerInput: (v: string) => void;
@@ -17191,6 +17222,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
   sellerCommissionRateInput: string; setSellerCommissionRateInput: (v: string) => void;
   saveSeller: (name: string, w: string, hasCommission: boolean, commissionRate: number, manualCode: string) => void; removeSeller: (s: string) => void;
   updateSellerCommission: (slug: string, whatsapp: string, hasCommission: boolean, commissionRate: number) => Promise<boolean>;
+  renameSellerLink: (slug: string, linkName: string) => Promise<boolean>;
   sellerCommissionUpdatingSlug: string | null;
   copySeller: (s: string) => void; copiedSeller: string | null;
   orders: AdminOrder[]; charges: CustomCharge[];
@@ -17335,8 +17367,9 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
             {visibleSellers.map((seller) => {
               const { slug, whatsapp, hasCommission, commissionRate } = seller;
               const title = sellerListTitle(seller);
-              const storeUrl      = `${siteOrigin}/${slug}`;
-              const paymentUrl    = `${siteOrigin}/pagamento?seller=${slug}`;
+              const publicLink    = sellerPublicLinkSlug(seller);
+              const storeUrl      = `${siteOrigin}/${publicLink}`;
+              const paymentUrl    = `${siteOrigin}/pagamento?seller=${publicLink}`;
               return (
                 <div key={slug} className="flex flex-col gap-2 min-w-0 overflow-hidden bg-muted/30 rounded-xl px-3 py-2.5 sm:px-4 md:flex-row md:items-center md:gap-3">
                   <div className="min-w-0 md:flex-1">
@@ -17405,14 +17438,42 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5 min-w-0 w-full md:w-auto md:shrink-0 md:justify-end">
-                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs" onClick={() => copySeller(slug)} title="Copiar link da loja">
-                      {copiedSeller === slug ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
-                      {copiedSeller === slug ? "Copiado!" : "Loja"}
+                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs" onClick={() => copySeller(publicLink)} title="Copiar link da loja">
+                      {copiedSeller === publicLink ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
+                      {copiedSeller === publicLink ? "Copiado!" : "Loja"}
                     </Button>
-                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs text-violet-700 border-violet-200 hover:bg-violet-50" onClick={() => copyPaymentLink(slug)} title="Copiar link de pagamento">
-                      {copiedPaymentLink === slug ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
-                      {copiedPaymentLink === slug ? "Copiado!" : "Pgto"}
+                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs text-violet-700 border-violet-200 hover:bg-violet-50" onClick={() => copyPaymentLink(publicLink)} title="Copiar link de pagamento">
+                      {copiedPaymentLink === publicLink ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
+                      {copiedPaymentLink === publicLink ? "Copiado!" : "Pgto"}
                     </Button>
+                    {isPrimary && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="gap-1 h-7 text-xs text-sky-700 border-sky-200 hover:bg-sky-50"
+                        disabled={sellerCommissionUpdatingSlug === slug}
+                        title="Editar o nome no fim do link"
+                        onClick={async () => {
+                          const next = window.prompt(
+                            `Novo nome no fim do link (letras, números e hífen).\nO link antigo ${siteOrigin}/${publicLink} continua levando a este vendedor.`,
+                            publicLink,
+                          );
+                          if (next == null) return;
+                          const typed = String(next).trim();
+                          if (!typed || typed.toLowerCase() === publicLink) return;
+                          const preview = typed
+                            .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+                            .toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "")
+                            .replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+                          if (preview && preview !== typed.toLowerCase()
+                            && !window.confirm(`O link vai ficar ${siteOrigin}/${preview}. Confirmar?`)) return;
+                          await renameSellerLink(slug, typed);
+                        }}
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Link
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"
@@ -20654,7 +20715,7 @@ function ProductsPanel({
                     ) : (
                       <div className="space-y-2">
                         {sellers.map((s) => {
-                          const link = `${siteOrigin}/${s.slug}/checkout?product=${p.id}`;
+                          const link = `${siteOrigin}/${sellerPublicLinkSlug(s)}/checkout?product=${p.id}`;
                           const key = `${p.id}-${s.slug}`;
                           return (
                             <div key={s.slug} className="flex items-center gap-2 bg-white border border-border/60 rounded-xl px-3 py-2">
