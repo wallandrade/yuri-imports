@@ -1,17 +1,35 @@
 import { useEffect, useState } from "react";
 import { FaWhatsapp } from "react-icons/fa";
-import { GROUP_SLOTS, safeGroupInviteHref } from "@/lib/group-page";
+import {
+  GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
+  GROUP_MEMBER_LIMIT,
+  GROUP_SLOTS,
+  groupMemberCountSettingKey,
+  safeGroupInviteHref,
+} from "@/lib/group-page";
 import { applyPharmaThemeColor, STORE_THEME_COLOR_KEY } from "@/lib/store-theme";
 
 const BASE = String(import.meta.env?.BASE_URL ?? "/").replace(/\/$/, "");
 const DEFAULT_STORE_NAME = "Yury Imports";
 const BUTTON_COLOR = "var(--pharma-green-strong, #16a34a)";
 
-type GroupCard = { number: number; name: string; href: string | null };
+function formatCountsUpdatedAt(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+type GroupCard = { number: number; name: string; href: string | null; memberCount: number | null };
 
 type GroupPageState =
   | { status: "loading" }
-  | { status: "ready"; logo: string | null; storeName: string; groups: GroupCard[] };
+  | { status: "ready"; logo: string | null; storeName: string; groups: GroupCard[]; countsUpdatedAt: string | null };
 
 export default function GrupoWhatsApp() {
   const [state, setState] = useState<GroupPageState>({ status: "loading" });
@@ -28,11 +46,16 @@ export default function GrupoWhatsApp() {
           status: "ready",
           logo: String(data?.logo ?? "").trim() || null,
           storeName: String(data?.site_name ?? "").trim() || DEFAULT_STORE_NAME,
-          groups: GROUP_SLOTS.map((slot) => ({
+          groups: GROUP_SLOTS.map((slot) => {
+        const count = Number(String(data?.[groupMemberCountSettingKey(slot.number)] ?? "").trim());
+        return {
             number: slot.number,
             name: slot.name,
             href: safeGroupInviteHref(data?.[slot.settingKey]),
-          })),
+          memberCount: Number.isFinite(count) && count > 0 ? Math.round(count) : null,
+                  };
+      }),
+      countsUpdatedAt: String(data?.[GROUP_MEMBER_COUNTS_UPDATED_AT_KEY] ?? "").trim() || null,
         });
       });
     return () => {
@@ -87,8 +110,18 @@ export default function GrupoWhatsApp() {
                   </div>
                   <h2 className="text-lg font-bold text-slate-900">{slot.name}</h2>
                 </div>
+                {group?.memberCount ? (
+                  <p className="text-sm text-slate-500">
+                    {group.memberCount} {group.memberCount === 1 ? "membro" : "membros"}
+                    {group.memberCount >= GROUP_MEMBER_LIMIT ? " · Grupo cheio" : ""}
+                  </p>
+                ) : null}
                 {state.status === "loading" ? (
                   <div className="h-12 rounded-full bg-slate-100 animate-pulse" aria-label="Carregando" />
+                ) : group?.href && group.memberCount != null && group.memberCount >= GROUP_MEMBER_LIMIT ? (
+                  <div className="rounded-full border border-amber-200 bg-amber-50 px-5 py-3 text-center text-sm font-semibold text-amber-700">
+                    Grupo cheio
+                  </div>
                 ) : group?.href ? (
                   <a
                     href={group.href}
@@ -109,7 +142,12 @@ export default function GrupoWhatsApp() {
           })}
         </div>
 
-        <p className="text-center mt-10 text-slate-400 text-xs">{storeName}</p>
+        {state.status === "ready" && state.countsUpdatedAt && formatCountsUpdatedAt(state.countsUpdatedAt) ? (
+          <p className="text-center mt-10 text-slate-400 text-xs">
+            Contagem de membros atualizada em {formatCountsUpdatedAt(state.countsUpdatedAt)}
+          </p>
+        ) : null}
+        <p className="text-center mt-6 text-slate-400 text-xs">{storeName}</p>
       </div>
     </main>
   );

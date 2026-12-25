@@ -9,6 +9,17 @@ export const GROUP_SLOTS: readonly GroupSlot[] = Array.from({ length: GROUP_COUN
   settingKey: `whatsapp_group_invite_url_${i + 1}`,
 }));
 
+/** Limite de participantes de um grupo de WhatsApp. */
+export const GROUP_MEMBER_LIMIT = 1024;
+
+/** Chave pública da contagem de membros do Grupo `number` (gravada pelo servidor). */
+export function groupMemberCountSettingKey(number: number): string {
+  return `whatsapp_group_member_count_${number}`;
+}
+
+/** Chave pública do horário da última contagem de membros. */
+export const GROUP_MEMBER_COUNTS_UPDATED_AT_KEY = "whatsapp_group_member_counts_updated_at";
+
 /** Endereço da página do grupo: compras-yu.com/grupos. */
 export const GROUP_PAGE_PATH = "/grupos";
 

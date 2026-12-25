@@ -21,6 +21,10 @@ import {
 } from "../lib/shipping-queue-deadline";
 import { MOTOBOY_SLOT_HOURS_KEY, motoboySlotHoursSaveError } from "../lib/motoboy-slot-window";
 import { isWhatsappGroupInviteKey, normalizeWhatsappGroupInviteUrl, WHATSAPP_GROUP_INVITE_URL_ERROR, WHATSAPP_GROUP_INVITE_URL_KEYS } from "../lib/whatsapp-group-invite";
+import {
+  WHATSAPP_GROUP_MEMBER_COUNT_KEYS,
+  WHATSAPP_GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
+} from "../lib/whatsapp-group-member-count";
 import { supportMenuSaveError, WHATSAPP_SUPPORT_MENU_SETTING } from "../lib/whatsapp-support-menu";
 import { N8N_POLY_INSTANCE_SETTING, POLY_N8N_SETTING_KEYS, polyInstanceIdSaveError } from "../lib/whatsapp-line";
 import {
@@ -91,6 +95,9 @@ const PUBLIC_KEYS  = [
   "store_theme_color",
   // Página compras-yu.com/grupos (Grupo 1 a Grupo 8)
   ...WHATSAPP_GROUP_INVITE_URL_KEYS,
+  // Contagem de membros dos grupos da página /grupos (gravada pelo job, página só lê)
+  ...WHATSAPP_GROUP_MEMBER_COUNT_KEYS,
+  WHATSAPP_GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
 ];
 const ALLOWED_KEYS = [
   ...PUBLIC_KEYS,
