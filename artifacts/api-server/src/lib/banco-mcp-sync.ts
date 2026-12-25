@@ -86,7 +86,7 @@ async function readItemStatus(post: BancoMcpPost, itemId: string | null): Promis
 
 /**
  * Pede ao Inter (pelo Banco MCP) uma busca nova dos lançamentos quando a
- * última passou do prazo (BANCO_MCP_FORCE_SYNC_MINUTES, padrão 15 min). Não
+ * última passou do prazo (BANCO_MCP_FORCE_SYNC_MINUTES; desligado por padrão, cota do Open Finance). Não
  * espera: a próxima rodada lê. Se o pedido for recusado, ou a conexão com o
  * Inter passar a pedir ação sua, para de pedir por 2 h e deixa no log.
  */
