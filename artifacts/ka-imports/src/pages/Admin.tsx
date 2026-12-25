@@ -4712,6 +4712,7 @@ export default function Admin() {
         if (data.error === "SLUG_TAKEN") toast.error("Já existe um link com esse nome ou código.");
         else if (data.error === "INVALID_CODE") toast.error("Código inválido. Use letras e números.");
         else if (data.error === "INVALID_SLUG") toast.error("Informe um nome válido para o link.");
+        else if (data.error === "RESERVED_LINK_NAME") toast.error("Esse nome é uma página da loja. Escolha outro nome ou código.");
         else toast.error("Erro ao salvar vendedor.");
         return false;
       }

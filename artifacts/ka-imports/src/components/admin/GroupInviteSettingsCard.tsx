@@ -23,10 +23,13 @@ function GroupInviteRow({
   onDelete: DeleteFn;
 }) {
   const [link, setLink] = useState(saved);
+  // Enquanto a pessoa não mexeu no campo, ele acompanha o valor salvo.
+  // Depois que ela digita, nada que chegue do servidor (nem uma resposta atrasada) apaga o texto dela.
+  const [edited, setEdited] = useState(false);
 
   useEffect(() => {
-    setLink(saved);
-  }, [saved]);
+    if (!edited) setLink(saved);
+  }, [saved, edited]);
 
   const trimmed = link.trim();
   const valid = !trimmed || safeGroupInviteHref(trimmed) !== null;
@@ -34,12 +37,14 @@ function GroupInviteRow({
   function save() {
     if (!trimmed) {
       void onDelete(slot.settingKey, { quiet: true }).then((ok) => {
-        if (ok) toast.success(`Link do ${slot.name} removido.`);
+        if (!ok) return;
+        toast.success(`Link do ${slot.name} removido.`);
       });
       return;
     }
     const normalized = safeGroupInviteHref(trimmed);
     if (!normalized) return;
+    setLink(normalized);
     void onSave(slot.settingKey, normalized);
   }
 
@@ -54,7 +59,10 @@ function GroupInviteRow({
           id={`group-invite-${slot.number}`}
           type="url"
           value={link}
-          onChange={(event) => setLink(event.target.value)}
+          onChange={(event) => {
+            setEdited(true);
+            setLink(event.target.value);
+          }}
           placeholder="https://chat.whatsapp.com/..."
           className="h-10 w-full px-3 rounded-xl border-2 border-border outline-none focus:border-primary text-sm"
           disabled={busy}

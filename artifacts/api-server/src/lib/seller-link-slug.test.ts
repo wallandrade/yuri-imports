@@ -67,3 +67,11 @@ test("nome Larissa com código 123 mostra o slug 123", () => {
   assert.equal(sellerManualCode("123", "Larissa"), "123");
   assert.equal(sellerManualCode("larissa", "Larissa"), null);
 });
+
+test("vendedor novo não pode ter nome ou código de página da loja", () => {
+  for (const [name, code] of [["Grupos", ""], ["Admin", ""], ["Bruna", "grupos"], ["Bruna", "Checkout"], ["Geupos", ""]]) {
+    const resolved = resolveSellerLinkSlug(name, code);
+    assert.deepEqual(resolved, { ok: false, error: "RESERVED_LINK_NAME" }, `${name}/${code}`);
+  }
+  assert.equal(resolveSellerLinkSlug("Grupos Bruna", "").ok, true);
+});
