@@ -707,7 +707,7 @@ async function markNeedsReview(check: ProofCheckRow, detail: string): Promise<bo
   return mysqlAffectedRows(result) > 0;
 }
 
-const REVIEW_REASON_TEXT: Record<StatementReviewReason, string> = {
+export const REVIEW_REASON_TEXT: Record<StatementReviewReason, string> = {
   multiple_lines: "há mais de um Pix desse valor com o nome do cliente no mesmo dia",
   payer_missing: "o extrato não traz o nome do pagador",
   payer_mismatch: "nenhum Pix desse valor no extrato tem o nome do cliente do pedido",

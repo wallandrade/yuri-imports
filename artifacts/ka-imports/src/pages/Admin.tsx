@@ -1012,6 +1012,7 @@ import { CpfQuoteWarningModal, CpfRelatedShipmentsBlock } from "@/pages/AdminCpf
 import { fetchRelatedShipments, type RelatedShipmentsResponse } from "@/lib/related-shipments-client";
 import AdminBankStatementPanel from "@/pages/AdminBankStatementPanel";
 import AdminBankDepositsPanel from "@/pages/AdminBankDepositsPanel";
+import AdminPixReconciliationPanel from "@/pages/AdminPixReconciliationPanel";
 import PeptideLibraryPanel from "@/components/PeptideLibraryPanel";
 import { AdminInsurancePanel } from "@/components/AdminInsurancePanel";
 import { AdminDrePanel } from "@/components/AdminDrePanel";
@@ -3557,7 +3558,7 @@ export default function Admin() {
     else if (tab === "flashCampaigns") { fetchSettings(); setLoading(false); }
     else if (tab === "checkout")   { fetchSettings(); fetchProducts(); setLoading(false); }
     else if (tab === "seguro")     { fetchSettings(); fetchProducts(); setLoading(false); }
-    else if (tab === "conciliacao" || tab === "extrato" || tab === "depositos" || tab === "webhook") setLoading(false);
+    else if (tab === "conciliacao" || tab === "conciliacaoPix" || tab === "extrato" || tab === "depositos" || tab === "webhook") setLoading(false);
     else setLoading(false);
   }, [tab, isPrimary, fetchOrders, fetchCharges, fetchUsers, fetchCustomers, fetchRecurringCustomers, fetchSupportTickets, fetchInventoryOverview, fetchCoupons, fetchProducts, fetchSettings, fetchClientErrors, fetchBrevoStatus, fetchSellers, fetchSellerData, fetchCommissions, fetchExpenses, fetchShippingOptions, fetchMotoboyNeighborhoods, fetchCepRanges, fetchOrderBumpsData, fetchStatsData, fetchKycList, fetchSocialProof, fetchRaffles]);
 
@@ -6219,6 +6220,12 @@ export default function Admin() {
           />
         ) : tab === "listaNegra" ? (
           <LossBlacklistBoard
+            authHeaders={authHeaders}
+            onUnauthorized={handleUnauthorized}
+            onGoToOrder={goToOrder}
+          />
+        ) : tab === "conciliacaoPix" && isPrimary ? (
+          <AdminPixReconciliationPanel
             authHeaders={authHeaders}
             onUnauthorized={handleUnauthorized}
             onGoToOrder={goToOrder}
