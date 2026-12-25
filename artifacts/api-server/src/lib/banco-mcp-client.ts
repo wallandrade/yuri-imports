@@ -1,4 +1,4 @@
-import { BANCO_MCP_API_BASE, type BancoMcpConfig } from "./banco-mcp-pix";
+import { BANCO_MCP_API_BASE, redactBancoMcpText, type BancoMcpConfig } from "./banco-mcp-pix";
 
 /**
  * Chamadas à API REST do Banco MCP (só leitura da conta). Endereço fixo no
@@ -15,13 +15,16 @@ export class BancoMcpError extends Error {
   readonly status: number;
   readonly code: string | null;
   readonly retryAfterSeconds: number | null;
+  /** Mensagem curta do Banco MCP (sem chave nem link), pro log. */
+  readonly detail: string | null;
 
-  constructor(message: string, status: number, code: string | null, retryAfterSeconds: number | null) {
+  constructor(message: string, status: number, code: string | null, retryAfterSeconds: number | null, detail: string | null = null) {
     super(message);
     this.name = "BancoMcpError";
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.detail = detail;
   }
 }
 
@@ -29,16 +32,33 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export type BancoMcpPost = (path: string, body: Record<string, unknown>) => Promise<unknown>;
+export type BancoMcpPostOptions = {
+  /** Tempo máximo desta chamada (padrão 20 s). O pedido de busca nova espera mais. */
+  timeoutMs?: number;
+};
+
+export type BancoMcpPost = (path: string, body: Record<string, unknown>, options?: BancoMcpPostOptions) => Promise<unknown>;
+
+function errorDetail(record: Record<string, unknown>): string | null {
+  for (const key of ["message", "detail", "error_description", "error"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return redactBancoMcpText(value);
+    if (value && typeof value === "object" && typeof (value as Record<string, unknown>).message === "string") {
+      return redactBancoMcpText((value as Record<string, unknown>).message);
+    }
+  }
+  return null;
+}
 
 export function bancoMcpPoster(config: Pick<BancoMcpConfig, "apiKey">, fetchImpl: typeof fetch = fetch): BancoMcpPost {
-  return async (path, body) => {
+  return async (path, body, options = {}) => {
     if (!/^\/[a-z0-9/_-]+$/.test(path)) throw new BancoMcpError("caminho inválido", 0, "bad_path", null);
     const wait = lastCallAt + MIN_GAP_MS - Date.now();
     if (wait > 0) await sleep(wait);
     lastCallAt = Date.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const timeoutMs = Number.isFinite(options.timeoutMs) && Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetchImpl(`${BANCO_MCP_API_BASE}${path}`, {
         method: "POST",
@@ -63,12 +83,12 @@ export function bancoMcpPoster(config: Pick<BancoMcpConfig, "apiKey">, fetchImpl
         const code = typeof record.error === "string" ? record.error.slice(0, 60)
           : typeof record.code === "string" ? record.code.slice(0, 60) : null;
         const retry = Number(res.headers.get("retry-after"));
-        throw new BancoMcpError(`Banco MCP respondeu ${res.status}`, res.status, code, Number.isFinite(retry) ? retry : null);
+        throw new BancoMcpError(`Banco MCP respondeu ${res.status}`, res.status, code, Number.isFinite(retry) ? retry : null, errorDetail(record));
       }
       const record = json && typeof json === "object" ? json as Record<string, unknown> : null;
       if (record && record.ok === false) {
         const code = typeof record.error === "string" ? record.error.slice(0, 60) : null;
-        throw new BancoMcpError("Banco MCP recusou o pedido", res.status, code, null);
+        throw new BancoMcpError("Banco MCP recusou o pedido", res.status, code, null, errorDetail(record));
       }
       return json;
     } catch (err) {
