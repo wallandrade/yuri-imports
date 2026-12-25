@@ -32,6 +32,8 @@ const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 const FLOOD_TEXT = "Recebi muitas mensagens agora. Espera um minuto e tenta de novo.";
 export const SUPPORT_HUMAN_HANDOFF_TEXT = "Vou te passar para um atendente, já já alguém te responde.";
 const NUDGE_COOLDOWN_DEFAULT_MS = 30 * 60 * 1000;
+/** Logo depois do menu, a frase solta não ganha o aviso "Toque em Ver opções". O cliente ainda nem viu a lista. */
+export const SUPPORT_MENU_NUDGE_GRACE_MS = 60 * 1000;
 const STORE_LINES_TTL_MS = 60_000;
 
 const rateBuckets = new Map<string, { count: number; resetAt: number; warned: boolean }>();
@@ -289,6 +291,11 @@ export function isSupportAcknowledgement(raw: string | null | undefined): boolea
   if (words.length === 0) return hadThanksEmoji;
   if (words.length === 2 && words[0] === "muito" && (words[1] === "obrigado" || words[1] === "obrigada")) return true;
   return words.every((word) => SUPPORT_ACK_WORDS.has(word));
+}
+
+/** Marca de aviso que libera o "Toque em Ver opções" só depois da folga do menu, sem mudar o intervalo de depois. */
+export function supportMenuNudgeMark(menuAt: number, cooldownMs: number): number {
+  return menuAt - cooldownMs + SUPPORT_MENU_NUDGE_GRACE_MS;
 }
 
 /** Minutos em `SUPPORT_NUDGE_COOLDOWN_MIN`. Vazio ou inválido volta para 30. */
@@ -1064,6 +1071,60 @@ export async function claimSupportCpfPrompt(phone: string, session: SupportSessi
   return "cooldown";
 }
 
+/**
+ * Reserva o menu de boas-vindas. Duas mensagens seguidas ("Obg" e "Mandei pedido") chegam
+ * quase juntas e as duas achavam a conversa vazia. Só a que altera a linha manda o menu.
+ * A linha nova nasce vencida, para o UPDATE valer igual para conversa nova e conversa antiga.
+ */
+export async function claimSupportMenu(phone: string, now = new Date()): Promise<"claimed" | "cooldown"> {
+  const { pool } = await database();
+  const expired = cpfPromptStamp(new Date(now.getTime() - SESSION_TTL_MS - 60_000));
+  const cutoff = cpfPromptStamp(new Date(now.getTime() - SESSION_TTL_MS));
+  const stamp = cpfPromptStamp(now);
+  const nudgeMark = cpfPromptStamp(new Date(supportMenuNudgeMark(now.getTime(), supportNudgeCooldownMs())));
+  await pool.query(
+    `INSERT INTO whatsapp_support_sessions
+      (phone, step, problem, pending_order, nudge_count, updated_at)
+     VALUES (?, 'menu', NULL, NULL, 0, ?)
+     ON DUPLICATE KEY UPDATE updated_at = updated_at`,
+    [phone, expired],
+  );
+  const [claimed] = await pool.query(
+    `UPDATE whatsapp_support_sessions
+        SET step = 'menu',
+            problem = NULL,
+            pending_order = NULL,
+            nudge_count = 0,
+            last_nudge_at = ?,
+            last_cpf_prompt_at = NULL,
+            last_unknown_prompt_at = NULL,
+            updated_at = ?
+      WHERE phone = ?
+        AND updated_at <= ?`,
+    [nudgeMark, stamp, phone, cutoff],
+  );
+  return mysqlAffectedRows(claimed) === 1 ? "claimed" : "cooldown";
+}
+
+/**
+ * Devolve a reserva do menu se o envio falhou. A próxima mensagem tenta de novo.
+ * Confere pela marca do aviso, que a mensagem que chega junto e fica em silêncio não troca.
+ * Se o atendente ou outra resposta já mexeu na conversa, a linha fica como está.
+ */
+export async function releaseSupportMenu(phone: string, claimedAt: Date): Promise<void> {
+  const { pool } = await database();
+  const nudgeMark = cpfPromptStamp(new Date(supportMenuNudgeMark(claimedAt.getTime(), supportNudgeCooldownMs())));
+  await pool.query(
+    `UPDATE whatsapp_support_sessions
+        SET updated_at = ?
+      WHERE phone = ?
+        AND step = 'menu'
+        AND nudge_count = 0
+        AND last_nudge_at = ?`,
+    [cpfPromptStamp(new Date(claimedAt.getTime() - SESSION_TTL_MS - 60_000)), phone, nudgeMark],
+  );
+}
+
 /** Devolve o intervalo se o n8n não entregou esta reserva. Não apaga uma marca mais nova. */
 export async function releaseSupportCpfPrompt(phone: string, claimedAt: Date): Promise<void> {
   const { pool } = await database();
@@ -1434,32 +1495,49 @@ export async function handleSupportInbound(body: unknown): Promise<{ ok: boolean
   }
   let nextSession = turn.session;
   let sent = false;
-  if (turn.kind === "list" && isSupportAiCandidate({ text: inbound.text, choiceId: inbound.choiceId, session })) {
-    const aiText = await trySupportAiReply(inbound.text, line);
-    if (aiText) {
-      sent = await sendText(inbound.phone, aiText, line);
-      if (sent) {
-        await saveSession(inbound.phone, turn.session);
-        return { ok: true, line };
+  // Conversa nova: só uma das mensagens que chegam juntas manda o menu.
+  const menuClaimedAt = turn.kind === "list" && !session ? new Date() : null;
+  if (menuClaimedAt && await claimSupportMenu(inbound.phone, menuClaimedAt) !== "claimed") {
+    return { ok: true, silenced: true, line };
+  }
+  if (menuClaimedAt) {
+    nextSession = { ...nextSession, lastNudgeAt: supportMenuNudgeMark(menuClaimedAt.getTime(), supportNudgeCooldownMs()) };
+  }
+  try {
+    if (turn.kind === "list" && isSupportAiCandidate({ text: inbound.text, choiceId: inbound.choiceId, session })) {
+      const aiText = await trySupportAiReply(inbound.text, line);
+      if (aiText) {
+        sent = await sendText(inbound.phone, aiText, line);
+        if (sent) {
+          if (!menuClaimedAt) await saveSession(inbound.phone, nextSession);
+          return { ok: true, line };
+        }
       }
     }
-  }
-  if (turn.kind === "list") {
-    sent = await sendList(inbound.phone, turn, line);
-  } else if (turn.kind === "text") {
-    sent = await sendText(inbound.phone, turn.message, line);
-  } else {
-    const found = await findSupportOrders(turn.intent);
-    if (found.orders.length === 0) {
-      sent = await sendText(inbound.phone, buildSupportNotFoundMessage(), line);
-      nextSession = session?.step === "await_problem" || session?.step === "await_lookup" || session?.step === "await_cpf"
-        ? session
-        : turn.session;
+    if (turn.kind === "list") {
+      sent = await sendList(inbound.phone, turn, line);
+    } else if (turn.kind === "text") {
+      sent = await sendText(inbound.phone, turn.message, line);
     } else {
-      sent = await sendText(inbound.phone, `${buildSupportOrdersMessage(found.orders, found.truncated)}${turn.followup}`, line);
+      const found = await findSupportOrders(turn.intent);
+      if (found.orders.length === 0) {
+        sent = await sendText(inbound.phone, buildSupportNotFoundMessage(), line);
+        nextSession = session?.step === "await_problem" || session?.step === "await_lookup" || session?.step === "await_cpf"
+          ? session
+          : turn.session;
+      } else {
+        sent = await sendText(inbound.phone, `${buildSupportOrdersMessage(found.orders, found.truncated)}${turn.followup}`, line);
+      }
     }
+  } catch (err) {
+    if (menuClaimedAt) await releaseSupportMenu(inbound.phone, menuClaimedAt).catch(() => undefined);
+    throw err;
   }
-  if (!sent) return { ok: false, error: "not_configured", line };
-  await saveSession(inbound.phone, nextSession);
+  if (!sent) {
+    if (menuClaimedAt) await releaseSupportMenu(inbound.phone, menuClaimedAt).catch(() => undefined);
+    return { ok: false, error: "not_configured", line };
+  }
+  // A reserva já gravou a conversa do menu. Gravar de novo apagaria um atendente ou uma escolha que chegou durante o envio.
+  if (!menuClaimedAt) await saveSession(inbound.phone, nextSession);
   return { ok: true, line };
 }

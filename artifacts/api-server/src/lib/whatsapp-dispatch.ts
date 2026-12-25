@@ -1,8 +1,7 @@
 import { zapiCredentials } from "./zapi-client";
 import {
   WHATSAPP_CHANNEL_SETTING,
-  WHATSAPP_SUPPORT_DELIVERY_SETTING,
-  parseSupportDelivery,
+  isWhatsappSupportOrigin,
   parseWhatsappChannel,
   whatsappRateLimitedError,
   type WhatsappChannel,
@@ -117,9 +116,8 @@ export async function dispatchWhatsappNotice(input: {
     fallbackMessage: input.fallbackMessage,
     origin: input.origin,
   };
-  const support = input.origin === "atendimento" || input.origin === "atendimento_menu";
-  const immediate = input.immediate === true
-    || (support && parseSupportDelivery(await resolved.readSetting(WHATSAPP_SUPPORT_DELIVERY_SETTING)) === "na_hora");
+  // Resposta do atendimento sempre sai na hora. Na fila ela esperava a trava de 6 minutos dos avisos.
+  const immediate = input.immediate === true || isWhatsappSupportOrigin(input.origin);
   if (immediate) return resolved.sendNow(draft);
   const queued = await resolved.enqueue(draft);
   return queued.ok ? { ok: true, queued: true } : { ok: false, error: queued.error || "fila_indisponivel" };

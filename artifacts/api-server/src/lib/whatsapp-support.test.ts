@@ -13,6 +13,8 @@ import {
   isSupportAcknowledgement,
   SUPPORT_HUMAN_HANDOFF_TEXT,
   supportNudgeCooldownMs,
+  supportMenuNudgeMark,
+  SUPPORT_MENU_NUDGE_GRACE_MS,
   ATTENDANT_LINE_PHONES,
   isAttendantManualText,
   isStoreLinePhone,
@@ -641,4 +643,22 @@ test("mensagem do pedido mostra situação e omite código EC", () => {
   assert.equal(supportSituationLabel({ status: "paid", superfreteStatus: "posted" }), "Postado");
   assert.equal(supportSituationLabel({ status: "paid", envioecomStatus: "Entregue" }), "Entregue");
   assert.match(buildSupportOrdersMessage([{ orderNumber: 1, status: "pending", clientName: "Ana" }], true), /número do pedido/);
+});
+
+test("logo depois do menu a segunda mensagem fica em silêncio e o aviso volta depois da folga", () => {
+  const cooldownMs = 30 * 60 * 1000;
+  const menuAt = 1_700_000_000_000;
+  const session: SupportSession = {
+    step: "menu",
+    problem: null,
+    nudgeCount: 0,
+    lastNudgeAt: supportMenuNudgeMark(menuAt, cooldownMs),
+  };
+  const soon = decideSupportTurn({ text: "Mandei pedido", session, now: menuAt + 5_000, cooldownMs });
+  assert.equal(soon.kind, "silent");
+  assert.equal(soon.session.nudgeCount, 0);
+  const later = decideSupportTurn({ text: "Mandei pedido", session, now: menuAt + SUPPORT_MENU_NUDGE_GRACE_MS + 1_000, cooldownMs });
+  assert.equal(later.kind, "nudge");
+  const tapped = decideSupportTurn({ choiceId: "meu-pedido", session, now: menuAt + 5_000, cooldownMs });
+  assert.notEqual(tapped.kind, "silent");
 });

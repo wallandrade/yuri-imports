@@ -13,6 +13,13 @@ export const WHATSAPP_STALE_SENDING_MS = 15 * 60 * 1000;
 
 export const WHATSAPP_SUPPORT_DELIVERY_SETTING = "zapi_support_delivery";
 
+/** Resposta a quem acabou de escrever. Sai na hora e não ocupa a trava dos avisos. */
+export const WHATSAPP_SUPPORT_ORIGINS = ["atendimento", "atendimento_menu"] as const;
+
+export function isWhatsappSupportOrigin(origin: string | null | undefined): boolean {
+  return (WHATSAPP_SUPPORT_ORIGINS as readonly string[]).includes(String(origin || ""));
+}
+
 export const WHATSAPP_CHANNEL_SETTING = {
   pedido_pago: "zapi_channel_order_paid",
   rastreio: "zapi_channel_tracking",
