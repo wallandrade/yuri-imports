@@ -195,3 +195,51 @@ test("nada é escrito: entrada não muda", () => {
   buildPixReconciliation(input);
   assert.equal(JSON.stringify({ orders: input.orders, lines: input.lines }), snapshot);
 });
+
+test("um Pix livre vira sugestão de um pedido só (o mais antigo)", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 75000, createdAt: "2026-12-23T13:00:00.000Z" }),
+      order({ id: "o2", totalCents: 90000, createdAt: "2026-12-24T09:00:00.000Z" }),
+    ],
+    lines: [line({ id: "l1", amountCents: 40000 })],
+  }));
+  const byId = new Map(r.items.map((item) => [item.orderId, item]));
+  assert.equal(byId.get("o1")!.status, "parcial");
+  assert.equal(byId.get("o2")!.status, "pendente");
+  assert.equal(r.unidentified.length, 0);
+});
+
+test("dois Pix de terceiro do mesmo valor não viram sugestão de dois pedidos", () => {
+  const r = buildPixReconciliation(base({
+    orders: [
+      order({ id: "o1", totalCents: 75000, createdAt: "2026-12-23T13:00:00.000Z" }),
+      order({ id: "o2", totalCents: 75000, clientName: "Joana Lima", createdAt: "2026-12-24T09:00:00.000Z" }),
+    ],
+    lines: [line({ id: "l1", amountCents: 75000, payerName: "PEDRO SOUZA" })],
+  }));
+  const byId = new Map(r.items.map((item) => [item.orderId, item]));
+  assert.equal(byId.get("o1")!.status, "divergente");
+  assert.equal(byId.get("o2")!.status, "pendente");
+});
+
+test("todos os Pix com o nome do cliente ficam com o pedido, nenhum vai pra não identificado", () => {
+  const r = buildPixReconciliation(base({
+    orders: [order({ id: "o1", totalCents: 75000 })],
+    lines: [line({ id: "l1", amountCents: 40000 }), line({ id: "l2", amountCents: 20000 })],
+  }));
+  assert.equal(r.items[0]!.status, "parcial");
+  assert.equal(r.items[0]!.line!.amountCents, 40000);
+  assert.match(r.items[0]!.reason, /mais 1 Pix/);
+  assert.equal(r.unidentified.length, 0);
+});
+
+test("Pix do comprovante deste pedido com outro valor = divergente", () => {
+  const r = buildPixReconciliation(base({
+    orders: [order({ id: "o1", totalCents: 80000 })],
+    lines: [line({ id: "l1", amountCents: 75000 })],
+    claimByLineId: new Map([["l1", "o1"]]),
+  }));
+  assert.equal(r.items[0]!.status, "divergente");
+  assert.match(r.items[0]!.reason, /comprovante/);
+});

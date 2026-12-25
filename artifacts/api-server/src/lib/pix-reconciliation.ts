@@ -243,7 +243,9 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
   const usedAsSuggestion = new Set<string>();
   const items: PixReconItem[] = [];
 
-  for (const order of input.orders) {
+  // Pedido mais antigo primeiro: um Pix livre vira sugestão de um pedido só.
+  const byAge = [...input.orders].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  for (const order of byAge) {
     const day = orderDay.get(order.id) ?? null;
     const listed = inPeriod(day, input.fromYmd, input.toYmd);
     const decided = classifyOrder(order, {
@@ -251,8 +253,9 @@ export function buildPixReconciliation(input: PixReconInput): PixReconResult {
       freeLines,
       exactNameLineIds,
       inOrderWindow,
+      taken: usedAsSuggestion,
     });
-    if (decided.suggestionLineId) usedAsSuggestion.add(decided.suggestionLineId);
+    for (const id of decided.suggestionLineIds) usedAsSuggestion.add(id);
     if (!listed) continue;
     items.push({
       orderId: order.id,
@@ -304,7 +307,8 @@ type Decision = {
   reason: string;
   line: PixReconLineView | null;
   /** Linha livre usada como sugestão (sai de "não identificado"). */
-  suggestionLineId: string | null;
+  /** Linhas livres usadas como sugestão: saem de "não identificado" e não servem de sugestão a outro pedido. */
+  suggestionLineIds: string[];
 };
 
 function classifyOrder(
@@ -314,6 +318,8 @@ function classifyOrder(
     freeLines: PixReconLine[];
     exactNameLineIds: Set<string>;
     inOrderWindow: (order: PixReconOrder, line: PixReconLine) => boolean;
+    /** Linhas já usadas como sugestão de outro pedido. */
+    taken: Set<string>;
   },
 ): Decision {
   const { input } = ctx;
@@ -326,10 +332,10 @@ function classifyOrder(
     const other = repeatedProof.otherOrderNumber
       ? (isExternalOrderRef(repeatedProof.otherOrderId) ? `pedido #${repeatedProof.otherOrderNumber} da Ka` : `pedido #${repeatedProof.otherOrderNumber}`)
       : "outro pedido";
-    return { status: "duplicado", reason: `Mesmo comprovante já usado no ${other}`, line: null, suggestionLineId: null };
+    return { status: "duplicado", reason: `Mesmo comprovante já usado no ${other}`, line: null, suggestionLineIds: [] };
   }
   if (check?.status === "needs_review" && check.reason === "deposit_other_order") {
-    return { status: "duplicado", reason: REVIEW_REASON_LABEL.deposit_other_order, line: null, suggestionLineId: null };
+    return { status: "duplicado", reason: REVIEW_REASON_LABEL.deposit_other_order, line: null, suggestionLineIds: [] };
   }
 
   // 2. Depósito gravado
@@ -346,31 +352,39 @@ function classifyOrder(
         status: "divergente",
         reason: `Depósito gravado com valor diferente (${brl(order.bankDepositAmountCents)})`,
         line,
-        suggestionLineId: null,
+        suggestionLineIds: [],
       };
     }
     return {
       status: "conferido",
       reason: order.bankDepositMatchStatus === "confirmed_100" ? "Depósito confirmado 100% no extrato" : "Depósito conferido no extrato",
       line,
-      suggestionLineId: null,
+      suggestionLineIds: [],
     };
   }
 
   // 3. Linha reservada pelo comprovante ✅ deste pedido
-  for (const line of input.lines) {
-    if (input.claimByLineId.get(line.id) !== order.id) continue;
-    if (line.amountCents === order.totalCents) {
-      return { status: "conferido", reason: "Pix do comprovante achado no extrato", line: lineView(line), suggestionLineId: null };
-    }
+  const claimedLines = input.lines.filter((line) => input.claimByLineId.get(line.id) === order.id);
+  const claimedExact = claimedLines.find((line) => line.amountCents === order.totalCents);
+  if (claimedExact) {
+    return { status: "conferido", reason: "Pix do comprovante achado no extrato", line: lineView(claimedExact), suggestionLineIds: [] };
+  }
+  if (claimedLines[0]) {
+    // O valor do pedido mudou depois que o comprovante casou com o Pix.
+    return {
+      status: "divergente",
+      reason: `Pix do comprovante com valor diferente do pedido (${brl(claimedLines[0].amountCents)})`,
+      line: lineView(claimedLines[0]),
+      suggestionLineIds: [],
+    };
   }
 
   // 4. Conferência do comprovante em revisão
   if (check?.status === "needs_review" && check.reason && check.reason !== "not_in_statement") {
-    return { status: "divergente", reason: REVIEW_REASON_LABEL[check.reason], line: null, suggestionLineId: null };
+    return { status: "divergente", reason: REVIEW_REASON_LABEL[check.reason], line: null, suggestionLineIds: [] };
   }
 
-  const candidates = ctx.freeLines.filter((line) => ctx.inOrderWindow(order, line));
+  const candidates = ctx.freeLines.filter((line) => !ctx.taken.has(line.id) && ctx.inOrderWindow(order, line));
 
   // 5. Pix com valor e nome do pedido, ainda sem depósito gravado
   const exact = candidates.filter((line) => line.amountCents === order.totalCents && payerNameMatches(order.clientName, line.payerName));
@@ -381,7 +395,7 @@ function classifyOrder(
         ? "Há mais de um Pix com o nome e o valor do pedido: a loja não confirma sozinha"
         : "Pix com o nome e o valor do pedido no extrato, ainda sem confirmação automática",
       line: lineView(exact[0]!),
-      suggestionLineId: exact[0]!.id,
+      suggestionLineIds: [exact[0]!.id],
     };
   }
 
@@ -390,22 +404,25 @@ function classifyOrder(
     .filter((line) => !ctx.exactNameLineIds.has(line.id) && line.amountCents !== order.totalCents
       && payerNameMatches(order.clientName, line.payerName))
     .sort((a, b) => b.amountCents - a.amountCents);
+  // Todos os Pix com o nome do cliente ficam com este pedido (nenhum vai pra "não identificado").
+  const sameNameIds = sameName.map((line) => line.id);
+  const others = sameName.length > 1 ? ` (e mais ${sameName.length - 1} Pix com o nome do cliente)` : "";
   const smaller = sameName.find((line) => line.amountCents < order.totalCents);
   if (smaller) {
     return {
       status: "parcial",
-      reason: `Pix de ${brl(smaller.amountCents)} com o nome do cliente: faltam ${brl(order.totalCents - smaller.amountCents)}`,
+      reason: `Pix de ${brl(smaller.amountCents)} com o nome do cliente: faltam ${brl(order.totalCents - smaller.amountCents)}${others}`,
       line: lineView(smaller),
-      suggestionLineId: smaller.id,
+      suggestionLineIds: sameNameIds,
     };
   }
   const bigger = sameName.find((line) => line.amountCents > order.totalCents);
   if (bigger) {
     return {
       status: "divergente",
-      reason: `Pix de ${brl(bigger.amountCents)} com o nome do cliente: valor diferente do pedido`,
+      reason: `Pix de ${brl(bigger.amountCents)} com o nome do cliente: valor diferente do pedido${others}`,
       line: lineView(bigger),
-      suggestionLineId: bigger.id,
+      suggestionLineIds: sameNameIds,
     };
   }
 
@@ -420,7 +437,7 @@ function classifyOrder(
         ? `${sameValue.length} Pix desse valor com outro nome (pode ser de terceiro)`
         : "Pix desse valor com outro nome (pode ser de terceiro)",
       line: lineView(sameValue[0]!),
-      suggestionLineId: sameValue[0]!.id,
+      suggestionLineIds: sameValue.map((line) => line.id),
     };
   }
 
@@ -430,6 +447,6 @@ function classifyOrder(
     status: "pendente",
     reason: proofWaiting ? REVIEW_REASON_LABEL.not_in_statement : "Pix ainda não achado no extrato",
     line: null,
-    suggestionLineId: null,
+    suggestionLineIds: [],
   };
 }
