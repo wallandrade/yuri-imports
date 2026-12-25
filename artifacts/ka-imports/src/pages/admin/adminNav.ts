@@ -25,6 +25,7 @@ export type TabType =
   | "extrato"
   | "depositos"
   | "conciliacao"
+  | "conciliacaoPix"
   | "webhook"
   | "configuracoes"
   | "atendimento"
@@ -184,6 +185,7 @@ export const ADMIN_NAV: AdminNavGroup[] = [
         primaryOnly: true,
         activeTabs: ["extrato", "depositos"],
       },
+      { tab: "conciliacaoPix", slug: "conciliacao-pix", label: "Conciliação PIX", icon: "Wallet", primaryOnly: true },
       { tab: "extrato", slug: "extrato", label: "Extrato", icon: "Landmark", primaryOnly: true, hidden: true },
       { tab: "depositos", slug: "depositos", label: "Depósitos", icon: "Wallet", primaryOnly: true, hidden: true },
       { tab: "webhook", slug: "webhook", label: "Webhook do PIX", icon: "Link", primaryOnly: true },
