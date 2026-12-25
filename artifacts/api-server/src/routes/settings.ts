@@ -346,7 +346,7 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           return;
         }
         storedValue = normalized;
-        if (isWhatsappGroupJoinOpenKey(key) {
+        if (isWhatsappGroupJoinOpenKey(key)) {
           storedValue = String(value ?? "").trim() === "1" ? "1" : "0";
       }
       if (key === SHOPEE_ROUTE_MESSAGE_KEY) {
