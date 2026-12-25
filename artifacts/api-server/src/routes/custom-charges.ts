@@ -20,6 +20,7 @@ import { scheduleFilmagemPaidNotice } from "../lib/order-filmagem-whatsapp";
 import { appendChargeProof, applyConfirmedDifferenceCharge } from "../lib/difference-charge-apply";
 import { adminProofDataError } from "../lib/admin-proof-data";
 import { acceptedPublicSellerCode } from "../lib/public-seller-code";
+import { resolveSellerSlug } from "../lib/seller-link-aliases";
 import { chargeStatusLeavePaidBlocked, legacyChargeCallbackMayApply, manualChargeMayMarkPaid } from "../lib/order-edit-surplus-policy";
 import { hasValidDirectToken, hasValidWebhookSecret } from "./webhooks";
 
@@ -123,10 +124,12 @@ router.post("/custom-charges", async (req, res) => {
       return;
     }
 
-    const knownSellers = sellerCode
-      ? await db.select({ slug: sellersTable.slug }).from(sellersTable).where(eq(sellersTable.slug, String(sellerCode).trim().toLowerCase())).limit(1)
+    // Link de pagamento com nome trocado (`?seller=larissa`) vira o código interno do vendedor.
+    const internalSellerCode = sellerCode ? await resolveSellerSlug(sellerCode) : null;
+    const knownSellers = internalSellerCode
+      ? await db.select({ slug: sellersTable.slug }).from(sellersTable).where(eq(sellersTable.slug, internalSellerCode)).limit(1)
       : [];
-    const publicSellerCode = acceptedPublicSellerCode(sellerCode, knownSellers.map((row) => row.slug));
+    const publicSellerCode = acceptedPublicSellerCode(internalSellerCode, knownSellers.map((row) => row.slug));
     console.log(`[CustomCharge:${requestId}] Validation OK — amount=${amount} seller=${publicSellerCode || "none"}`);
 
     const id = crypto.randomBytes(8).toString("hex");

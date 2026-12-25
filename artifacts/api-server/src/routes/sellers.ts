@@ -4,6 +4,13 @@ import { eq } from "drizzle-orm";
 import { requirePrimaryAdmin } from "./admin-auth";
 import { peekHomeRotationSeller } from "../lib/assign-checkout-seller";
 import { resolveSellerLinkSlug, sellerManualCode } from "../lib/seller-link-slug";
+import {
+  currentSellerLinkNames,
+  deleteSellerLinkNames,
+  renameSellerLink,
+  resolveSellerSlug,
+  sellerLinkNameTaken,
+} from "../lib/seller-link-aliases";
 
 const router: IRouter = Router();
 
@@ -36,11 +43,13 @@ router.get("/sellers/home-next", async (_req, res) => {
 /** GET /api/sellers/:slug — public, returns single seller or 404 */
 router.get("/sellers/:slug", async (req, res) => {
   try {
-    const slug = String(req.params.slug);
+    // Aceita o código interno ou qualquer nome de link (atual ou antigo). Devolve sempre o código interno.
+    const slug = await resolveSellerSlug(String(req.params.slug));
+    if (!slug) { res.status(404).json({ error: "NOT_FOUND" }); return; }
     const rows = await db.select({
       slug:     sellersTable.slug,
       whatsapp: sellersTable.whatsapp,
-    }).from(sellersTable).where(eq(sellersTable.slug, slug.toLowerCase()));
+    }).from(sellersTable).where(eq(sellersTable.slug, slug));
     if (!rows[0]) { res.status(404).json({ error: "NOT_FOUND" }); return; }
     res.json(rows[0]);
   } catch {
@@ -54,12 +63,14 @@ function toAdminSeller(row: {
   whatsapp: string;
   hasCommission: boolean | null;
   commissionRate: string | number | null;
-}) {
+}, linkSlug: string | null = null) {
   const displayName = String(row.displayName ?? "");
   return {
     slug: row.slug,
     displayName,
     manualCode: sellerManualCode(row.slug, displayName),
+    /** Nome no fim do link, quando foi trocado. Sem ele, o link é o próprio slug. */
+    linkSlug: linkSlug && linkSlug !== row.slug ? linkSlug : null,
     whatsapp: row.whatsapp,
     hasCommission: row.hasCommission,
     commissionRate: Number(row.commissionRate ?? 0),
@@ -76,8 +87,9 @@ router.get("/admin/sellers", requirePrimaryAdmin, async (_req, res) => {
       hasCommission: sellersTable.hasCommission,
       commissionRate: sellersTable.commissionRate,
     }).from(sellersTable);
+    const linkNames = await currentSellerLinkNames();
     res.json({
-      sellers: rows.map((s) => toAdminSeller(s)),
+      sellers: rows.map((s) => toAdminSeller(s, linkNames.get(String(s.slug).toLowerCase()) ?? null)),
     });
   } catch {
     res.status(500).json({ error: "INTERNAL_ERROR" });
@@ -109,7 +121,7 @@ router.post("/admin/sellers", requirePrimaryAdmin, async (req, res) => {
       const [existing] = await db.select({
         slug: sellersTable.slug,
       }).from(sellersTable).where(eq(sellersTable.slug, resolved.slug)).limit(1);
-      if (existing) {
+      if (existing || (await sellerLinkNameTaken(resolved.slug))) {
         res.status(409).json({ error: "SLUG_TAKEN" });
         return;
       }
@@ -140,6 +152,11 @@ router.post("/admin/sellers", requirePrimaryAdmin, async (req, res) => {
     const [current] = await db.select({
       displayName: sellersTable.displayName,
     }).from(sellersTable).where(eq(sellersTable.slug, clean)).limit(1);
+    // Não cria vendedor novo com o nome de link de outro vendedor.
+    if (!current && (await sellerLinkNameTaken(clean))) {
+      res.status(409).json({ error: "SLUG_TAKEN" });
+      return;
+    }
     await db
       .insert(sellersTable)
       .values({
@@ -158,6 +175,7 @@ router.post("/admin/sellers", requirePrimaryAdmin, async (req, res) => {
           updatedAt: new Date(),
         },
       });
+    const linkNames = await currentSellerLinkNames();
     res.json({
       ok: true,
       seller: toAdminSeller({
@@ -166,7 +184,7 @@ router.post("/admin/sellers", requirePrimaryAdmin, async (req, res) => {
         whatsapp: wNum,
         hasCommission: hasCommissionValue,
         commissionRate: normalizedRate,
-      }),
+      }, linkNames.get(clean) ?? null),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -179,11 +197,41 @@ router.post("/admin/sellers", requirePrimaryAdmin, async (req, res) => {
   }
 });
 
+/**
+ * POST /api/admin/sellers/:slug/link — admin only. Troca o nome no fim do link.
+ * O código interno (pedidos, comissão, rodízio) não muda e os nomes antigos continuam abrindo a loja do vendedor.
+ */
+router.post("/admin/sellers/:slug/link", requirePrimaryAdmin, async (req, res) => {
+  try {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    const result = await renameSellerLink(slug, (req.body as { linkName?: unknown } | undefined)?.linkName);
+    if (!result.ok) {
+      const status = result.error === "NOT_FOUND" ? 404 : result.error === "SLUG_TAKEN" ? 409 : 400;
+      res.status(status).json({ error: result.error });
+      return;
+    }
+    const [row] = await db.select({
+      slug: sellersTable.slug,
+      displayName: sellersTable.displayName,
+      whatsapp: sellersTable.whatsapp,
+      hasCommission: sellersTable.hasCommission,
+      commissionRate: sellersTable.commissionRate,
+    }).from(sellersTable).where(eq(sellersTable.slug, result.slug)).limit(1);
+    if (!row) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+    console.log(`[Sellers] link de ${result.slug} agora é /${result.linkSlug ?? result.slug}`);
+    res.json({ ok: true, seller: toAdminSeller(row, result.linkSlug) });
+  } catch (err) {
+    console.error("[Sellers] link rename error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
 /** DELETE /api/admin/sellers/:slug — admin only */
 router.delete("/admin/sellers/:slug", requirePrimaryAdmin, async (req, res) => {
   try {
     const slug = String(req.params.slug);
     await db.delete(sellersTable).where(eq(sellersTable.slug, slug.toLowerCase()));
+    await deleteSellerLinkNames(slug);
     res.json({ ok: true });
   } catch (err) {
     console.error("[Sellers] DELETE error:", err);

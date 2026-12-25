@@ -21,7 +21,8 @@
     "test:shopee-route": "node --test --import tsx ./src/lib/shopee-route-core.test.ts ./src/lib/shopee-route-support.test.ts ./src/lib/shopee-route-send.test.ts",
     "test:whatsapp-muse": "node --test --import tsx ./src/lib/whatsapp-muse-read.test.ts",
     "test:whatsapp-proof": "node --test --import tsx ./src/lib/whatsapp-proof-group.test.ts ./src/lib/whatsapp-proof-group-ka.test.ts ./src/lib/whatsapp-proof-group-target.test.ts ./src/lib/whatsapp-statement.test.ts ./src/lib/whatsapp-statement-schema.test.ts ./src/lib/proof-hold-visibility.test.ts ./src/lib/payment-hold-dates.test.ts ./src/lib/group-statement-deposits.test.ts ./src/lib/banco-mcp-pix.test.ts ./src/lib/banco-mcp-sync.test.ts ./src/lib/pix-chave.test.ts ./src/lib/pix-reconciliation.test.ts",
-    "test:insurance": "node --test --import tsx ./src/lib/insurance-claims.test.ts ./src/lib/insurance-claim-customer-gate.test.ts"
+    "test:insurance": "node --test --import tsx ./src/lib/insurance-claims.test.ts ./src/lib/insurance-claim-customer-gate.test.ts",
+    "test:seller-link": "node --test --import tsx ./src/lib/seller-link-name.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.916.0",

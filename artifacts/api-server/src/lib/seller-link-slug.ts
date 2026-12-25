@@ -42,3 +42,62 @@ export function sellerManualCode(slug: string, displayName: string | null | unde
   if (!cleanSlug || cleanSlug === fromName) return null;
   return cleanSlug;
 }
+
+/**
+ * Rotas da loja na raiz do site. Um vendedor com esse nome no link nunca abriria a loja dele.
+ * Mesma lista do front (`RESERVED_ROOT_SEGMENTS`), mais rotas que o front pega antes de `/:seller`.
+ */
+export const RESERVED_SELLER_LINK_NAMES: ReadonlySet<string> = new Set([
+  "admin",
+  "login",
+  "produto",
+  "checkout",
+  "ofertas",
+  "categoria",
+  "pix",
+  "success",
+  "r",
+  "pagamento",
+  "payment-link",
+  "kyc",
+  "suporte",
+  "rifas",
+  "grupo2",
+  "minha-conta",
+  "motoboy",
+  "frete",
+  "catalogo",
+  "redefinir-senha",
+  "corrigir-entrega",
+  "api",
+  "assets",
+  "public",
+  "static",
+  "webhook",
+  "webhooks",
+]);
+
+export const SELLER_LINK_NAME_MAX = 60;
+
+export type SellerLinkNameCheck =
+  | { ok: true; name: string }
+  | { ok: false; error: "INVALID_LINK_NAME" | "RESERVED_LINK_NAME" };
+
+/**
+ * Nome novo para o fim do link. Tira acento, minúsculo, espaço vira hífen, só a-z, 0-9 e hífen.
+ * Hífen repetido vira um, e some das pontas. Precisa de 2 a 60 caracteres e não pode ser rota da loja.
+ */
+export function checkSellerLinkName(raw: unknown): SellerLinkNameCheck {
+  const name = String(raw ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (name.length < 2 || name.length > SELLER_LINK_NAME_MAX) return { ok: false, error: "INVALID_LINK_NAME" };
+  if (RESERVED_SELLER_LINK_NAMES.has(name)) return { ok: false, error: "RESERVED_LINK_NAME" };
+  return { ok: true, name };
+}

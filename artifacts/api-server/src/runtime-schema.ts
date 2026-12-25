@@ -556,6 +556,21 @@ async function ensureSellersColumns(databaseName: string): Promise<void> {
   }
 }
 
+async function ensureSellerLinkAliasesTable(databaseName: string): Promise<void> {
+  if (await tableExists("seller_link_aliases", databaseName)) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS seller_link_aliases (
+      alias VARCHAR(255) NOT NULL PRIMARY KEY,
+      seller_slug VARCHAR(255) NOT NULL,
+      is_current TINYINT(1) NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY seller_link_aliases_seller_slug_idx (seller_slug)
+    )
+  `);
+  console.log("[RuntimeSchema] Created table seller_link_aliases");
+}
+
 async function ensureCouponsColumns(databaseName: string): Promise<void> {
   if (!(await tableExists("coupons", databaseName))) return;
 
@@ -1949,6 +1964,7 @@ export async function ensureRuntimeSchema(): Promise<void> {
     await ensureProductsColumns(databaseName);
     await ensureProductStockReservationsTable(databaseName);
     await ensureSellersColumns(databaseName);
+    await ensureSellerLinkAliasesTable(databaseName);
     await ensureCouponsColumns(databaseName);
     await ensureOrderBumpsColumns(databaseName);
     await ensureCustomerUsersTable(databaseName);

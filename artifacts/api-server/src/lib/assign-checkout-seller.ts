@@ -1,5 +1,6 @@
 import { db, pool, sellersTable, siteSettingsTable } from "@workspace/db";
 import { eq, inArray } from "drizzle-orm";
+import { resolveSellerSlugs } from "./seller-link-aliases";
 import {
   HOME_SELLER_ROTATION_COUNTER_KEY,
   HOME_SELLER_ROTATION_SLUGS,
@@ -46,7 +47,11 @@ function toResolved(seller: SellerRow, assignedByRotation: boolean): ResolvedChe
 }
 
 async function loadSellersBySlug(slugs: string[]): Promise<SellerRow[]> {
-  const unique = [...new Set(slugs.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  const requested = [...new Set(slugs.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  if (requested.length === 0) return [];
+  // Link com nome trocado (`/larissa` para o código `123`) cai no código interno. O pedido guarda o interno.
+  const resolved = await resolveSellerSlugs(requested);
+  const unique = [...new Set(requested.map((s) => resolved.get(s)).filter((s): s is string => Boolean(s)))];
   if (unique.length === 0) return [];
   return db
     .select({
