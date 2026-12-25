@@ -1,17 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isGroupPageHost, safeGroupInviteHref } from "./group-page";
+import { GROUP_SLOTS, matchGroupPagePath, safeGroupInviteHref } from "./group-page";
 
-test("só o subdomínio grupo abre a página do grupo", () => {
-  assert.equal(isGroupPageHost("grupo.compras-yu.com"), true);
-  assert.equal(isGroupPageHost("GRUPO.compras-yu.com."), true);
-  assert.equal(isGroupPageHost("grupo.localhost"), true);
-  assert.equal(isGroupPageHost("compras-yu.com"), false);
-  assert.equal(isGroupPageHost("www.compras-yu.com"), false);
-  assert.equal(isGroupPageHost("grupo2.compras-yu.com"), false);
-  assert.equal(isGroupPageHost("meugrupo.compras-yu.com"), false);
-  assert.equal(isGroupPageHost("grupo"), false);
-  assert.equal(isGroupPageHost(""), false);
+test("só /grupos (e /geupos) abre a página do grupo", () => {
+  assert.equal(matchGroupPagePath("/grupos"), "page");
+  assert.equal(matchGroupPagePath("/grupos/"), "page");
+  assert.equal(matchGroupPagePath("/GRUPOS?utm=1"), "page");
+  assert.equal(matchGroupPagePath("/geupos"), "typo");
+  assert.equal(matchGroupPagePath("/grupo2"), null);
+  assert.equal(matchGroupPagePath("/grupo"), null);
+  assert.equal(matchGroupPagePath("/"), null);
+  assert.equal(matchGroupPagePath("/grupos/outra"), null);
+  assert.equal(matchGroupPagePath("/vendedor/grupos"), null);
 });
 
 test("o botão só leva para convite do WhatsApp", () => {
@@ -21,4 +21,10 @@ test("o botão só leva para convite do WhatsApp", () => {
   assert.equal(safeGroupInviteHref("javascript:alert(1)"), null);
   assert.equal(safeGroupInviteHref("https://evil.com/EiJB9AGZGmt44gsJSqEVMk"), null);
   assert.equal(safeGroupInviteHref("http://chat.whatsapp.com/EiJB9AGZGmt44gsJSqEVMk"), null);
+});
+
+test("8 grupos, do Grupo 1 ao Grupo 8, com as mesmas chaves da API", () => {
+  assert.equal(GROUP_SLOTS.length, 8);
+  assert.deepEqual(GROUP_SLOTS[0], { number: 1, name: "Grupo 1", settingKey: "whatsapp_group_invite_url_1" });
+  assert.deepEqual(GROUP_SLOTS[7], { number: 8, name: "Grupo 8", settingKey: "whatsapp_group_invite_url_8" });
 });

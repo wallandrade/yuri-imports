@@ -189,6 +189,8 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
     "suporte",
     "rifas",
     "grupo2",
+    "grupos",
+    "geupos",
     "minha-conta",
     "frete",
     "catalogo",

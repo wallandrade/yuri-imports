@@ -1,10 +1,27 @@
-/** Chave do link do grupo nas configurações públicas da loja. */
-export const GROUP_INVITE_SETTING_KEY = "whatsapp_group_invite_url";
+/** Grupos da página /grupos: Grupo 1 a Grupo 8, cada um com sua chave nas configurações públicas. */
+export const GROUP_COUNT = 8;
 
-/** grupo.compras-yu.com (ou grupo.<qualquer domínio da loja>) abre só a página do grupo. */
-export function isGroupPageHost(hostname: string): boolean {
-  const labels = String(hostname || "").trim().toLowerCase().replace(/\.$/, "").split(".");
-  return labels.length >= 2 && labels[0] === "grupo" && labels.slice(1).every(Boolean);
+export type GroupSlot = { number: number; name: string; settingKey: string };
+
+export const GROUP_SLOTS: readonly GroupSlot[] = Array.from({ length: GROUP_COUNT }, (_, i) => ({
+  number: i + 1,
+  name: `Grupo ${i + 1}`,
+  settingKey: `whatsapp_group_invite_url_${i + 1}`,
+}));
+
+/** Endereço da página do grupo: compras-yu.com/grupos. */
+export const GROUP_PAGE_PATH = "/grupos";
+
+/** "/geupos" (erro de digitação comum) também abre e troca o endereço para /grupos. */
+const GROUP_PAGE_TYPO_PATHS = new Set(["/geupos"]);
+
+export type GroupPageMatch = "page" | "typo" | null;
+
+export function matchGroupPagePath(pathname: string): GroupPageMatch {
+  const path = (String(pathname || "").split(/[?#]/)[0].replace(/\/+$/, "") || "/").toLowerCase();
+  if (path === GROUP_PAGE_PATH) return "page";
+  if (GROUP_PAGE_TYPO_PATHS.has(path)) return "typo";
+  return null;
 }
 
 const INVITE_CODE = /^[A-Za-z0-9]{10,40}$/;

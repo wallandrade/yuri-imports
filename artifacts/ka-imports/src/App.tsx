@@ -14,7 +14,7 @@ import { captureReferralFromCurrentUrl } from "@/lib/affiliate";
 import { shouldShowMaintenancePage } from "@/lib/maintenance";
 import { applyStoreThemeAttribute, useStoreTheme } from "@/lib/store-theme";
 import { reportClientError } from "@/lib/client-error-reporting";
-import { isGroupPageHost } from "@/lib/group-page";
+import { GROUP_PAGE_PATH, matchGroupPagePath } from "@/lib/group-page";
 import Home from "@/pages/Home";
 import { MaintenancePage } from "@/pages/MaintenancePage";
 import CategoryPage from "@/pages/CategoryPage";
@@ -269,8 +269,25 @@ function AppInner() {
   );
 }
 
+function GroupPageRoute({ typo }: { typo: boolean }) {
+  const [, setLocation] = useLocation();
+  useEffect(() => {
+    if (typo) setLocation(GROUP_PAGE_PATH, { replace: true });
+  }, [typo, setLocation]);
+  return (
+    <Suspense fallback={<PageLoader />}>
+      <GrupoWhatsApp />
+    </Suspense>
+  );
+}
+
 function AppOrMaintenance() {
   const [location] = useLocation();
+  // compras-yu.com/grupos: só a página do grupo do WhatsApp, sem senha do site, manutenção ou avisos da loja.
+  const groupPage = matchGroupPagePath(location);
+  if (groupPage) {
+    return <GroupPageRoute typo={groupPage === "typo"} />;
+  }
   if (shouldShowMaintenancePage(location)) {
     return <MaintenancePage />;
   }
@@ -285,14 +302,6 @@ function AppOrMaintenance() {
 }
 
 function App() {
-  // grupo.compras-yu.com: só a página do grupo do WhatsApp, sem loja, senha ou widgets.
-  if (typeof window !== "undefined" && isGroupPageHost(window.location.hostname)) {
-    return (
-      <Suspense fallback={<PageLoader />}>
-        <GrupoWhatsApp />
-      </Suspense>
-    );
-  }
   return (
     <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
       <AppOrMaintenance />

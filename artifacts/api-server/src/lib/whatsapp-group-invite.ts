@@ -1,8 +1,17 @@
 /**
- * Link de convite do grupo do WhatsApp mostrado em grupo.compras-yu.com.
+ * Links de convite dos grupos do WhatsApp mostrados em compras-yu.com/grupos (Grupo 1 a Grupo 8).
  * Só aceita https://chat.whatsapp.com/<código>. Sai sem query, sem usuário e sem porta.
  */
-export const WHATSAPP_GROUP_INVITE_URL_KEY = "whatsapp_group_invite_url";
+export const WHATSAPP_GROUP_COUNT = 8;
+
+export const WHATSAPP_GROUP_INVITE_URL_KEYS: readonly string[] = Array.from(
+  { length: WHATSAPP_GROUP_COUNT },
+  (_, i) => `whatsapp_group_invite_url_${i + 1}`,
+);
+
+export function isWhatsappGroupInviteKey(key: string): boolean {
+  return WHATSAPP_GROUP_INVITE_URL_KEYS.includes(key);
+}
 
 const INVITE_CODE = /^[A-Za-z0-9]{10,40}$/;
 

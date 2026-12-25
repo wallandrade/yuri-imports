@@ -63,6 +63,8 @@ export const RESERVED_SELLER_LINK_NAMES: ReadonlySet<string> = new Set([
   "suporte",
   "rifas",
   "grupo2",
+  "grupos",
+  "geupos",
   "minha-conta",
   "motoboy",
   "frete",
