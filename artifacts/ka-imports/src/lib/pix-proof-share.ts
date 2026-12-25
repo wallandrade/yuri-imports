@@ -12,6 +12,8 @@
  * O pagamento continua marcado como pago à mão pelo vendedor.
  */
 
+import { checkoutDeliveryDaysLabel, checkoutSellerNameText } from "./checkout-whatsapp-extra";
+
 export const PROOF_MAX_BYTES = 10 * 1024 * 1024;
 
 export type ProofFileInfo = { type: string; size: number };
@@ -64,7 +66,27 @@ export type PixPaidOrder = {
   total: number;
   /** Ajuste de identificação do Pix em centavos, com sinal: negativo é desconto (−71), positivo foi somado (primeiros pedidos). */
   pixUniqueCents?: number;
+  /** Nome do vendedor do pedido (o que o checkout recebeu do servidor). */
+  sellerName?: string | null;
+  /** Prazo da transportadora que o checkout mostrou, em dias úteis. Motoboy fica sem. */
+  deliveryDays?: number | null;
 };
+
+/**
+ * WhatsApp do vendedor que o servidor deu para este pedido, só com números.
+ * Vazio se não houver ou se não parecer um número de telefone.
+ */
+export function orderSellerWhatsApp(raw: unknown): string {
+  const digits = String(raw ?? "").replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 15 ? digits : "";
+}
+
+/** Linhas "Prazo de entrega" e "Vendedor", como na mensagem do checkout. O que faltar não entra. */
+export function pixPaidExtraLines(order: Pick<PixPaidOrder, "sellerName" | "deliveryDays">): string {
+  const prazo = checkoutDeliveryDaysLabel(order.deliveryDays);
+  const seller = checkoutSellerNameText(order.sellerName);
+  return (prazo ? `*Prazo de entrega:* ${prazo}\n` : "") + (seller ? `*Vendedor:* ${seller}\n` : "");
+}
 
 /** Linha do ajuste de identificação na mensagem: "Desconto de identificação do Pix: -R$ 0,71". */
 export function pixAdjustmentLine(cents: number | null | undefined, formatCurrency: (value: number) => string): string {
@@ -132,7 +154,9 @@ export function pixPaidMessage(
       ? `*Desconto${order.couponCode ? ` (${order.couponCode})` : ""}:* -${formatCurrency(order.discountAmount)}\n`
       : "") +
     pixAdjustmentLine(order.pixUniqueCents, formatCurrency) +
-    `*Total Pago:* ${formatCurrency(order.total)}\n\n` +
+    `*Total Pago:* ${formatCurrency(order.total)}\n` +
+    pixPaidExtraLines(order) +
+    `\n` +
     closing
   );
 }

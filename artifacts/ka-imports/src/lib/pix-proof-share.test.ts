@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PROOF_MAX_BYTES, orderDisplayRef, pixAdjustmentLine, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder } from "./pix-proof-share";
+import { PROOF_MAX_BYTES, orderDisplayRef, orderSellerWhatsApp, pixAdjustmentLine, pixPaidExtraLines, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder } from "./pix-proof-share";
 
 const brl = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 
@@ -87,4 +87,23 @@ test("linha do ajuste: desconto com menos, primeiros pedidos com mais", () => {
   assert.equal(pixAdjustmentLine(0, brl), "");
   assert.equal(pixAdjustmentLine(undefined, brl), "");
   assert.equal(pixAdjustmentLine(-150, brl), "");
+});
+
+test("mensagem do pedido: prazo e vendedor depois do total, como no checkout", () => {
+  const msg = pixPaidMessage({ ...order, sellerName: "Poly", deliveryDays: 5 }, "3756", brl, proofMessageTail("chat"));
+  assert.match(msg, /\*Total Pago:\* R\$ 84,29\n\*Prazo de entrega:\* 5 dias úteis\n\*Vendedor:\* Poly\n\nVou enviar o comprovante/);
+});
+
+test("mensagem do pedido: sem prazo (motoboy) e sem vendedor, nada a mais", () => {
+  const msg = pixPaidMessage({ ...order, sellerName: null, deliveryDays: null }, "3756", brl, proofMessageTail("share"));
+  assert.doesNotMatch(msg, /Prazo de entrega|Vendedor/);
+  assert.match(msg, /\*Total Pago:\* R\$ 84,29\n\nSegue o comprovante/);
+  assert.equal(pixPaidExtraLines({ deliveryDays: 1, sellerName: " *Ana*  Lima " }), "*Prazo de entrega:* 1 dia útil\n*Vendedor:* Ana Lima\n");
+});
+
+test("WhatsApp do vendedor do pedido: só número de telefone", () => {
+  assert.equal(orderSellerWhatsApp("+55 (35) 99999-0000"), "5535999990000");
+  assert.equal(orderSellerWhatsApp(null), "");
+  assert.equal(orderSellerWhatsApp("123"), "");
+  assert.equal(orderSellerWhatsApp("1".repeat(16)), "");
 });
