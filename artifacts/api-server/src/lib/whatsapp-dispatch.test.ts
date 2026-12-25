@@ -68,8 +68,8 @@ test("n8n sem URL não dispara e com URL manda o corpo", async () => {
   assert.deepEqual(body, { phone: PHONE, message: "pago" });
 });
 
-test("na hora manda a resposta sem entrar na fila", async () => {
-  const settings = new Map<string, string>([["zapi_support_delivery", "na_hora"]]);
+test("resposta do atendimento sai na hora, mesmo com fila salva", async () => {
+  const settings = new Map<string, string>([["zapi_support_delivery", "fila"]]);
   let sentNow = 0;
   let queued = 0;
   const deps = {
@@ -102,4 +102,33 @@ test("na hora manda a resposta sem entrar na fila", async () => {
   assert.equal(sentNow, 1);
   assert.equal(notice.queued, true);
   assert.equal(queued, 1);
+});
+
+test("menu do atendimento também sai na hora", async () => {
+  let sentNow = 0;
+  let queued = 0;
+  const deps = {
+    readSetting: async () => "",
+    enqueue: async () => {
+      queued += 1;
+      return { ok: true };
+    },
+    sendNow: async () => {
+      sentNow += 1;
+      return { ok: true };
+    },
+    postJson: async () => ({ ok: true }),
+  };
+  const menu = await dispatchWhatsappNotice({
+    origin: "atendimento_menu",
+    instance: "main",
+    phone: PHONE,
+    kind: "option_list",
+    message: "Olá!",
+    optionList: { title: "Menu", buttonLabel: "Ver opções", options: [] },
+  }, deps);
+  assert.equal(menu.ok, true);
+  assert.equal(menu.queued, undefined);
+  assert.equal(sentNow, 1);
+  assert.equal(queued, 0);
 });

@@ -61,7 +61,6 @@ export default function WhatsappDispatchCard({
   loading: Record<string, boolean>;
   onSave: (_key: string, _value: string) => void;
 }) {
-  const delivery = settings.zapi_support_delivery === "na_hora" ? "na_hora" : "fila";
   const [queue, setQueue] = useState<QueueView | null>(null);
   const [queueError, setQueueError] = useState("");
 
@@ -103,21 +102,9 @@ export default function WhatsappDispatchCard({
           </label>
         ))}
       </div>
-      <label className="block text-xs">
-        <span className="font-medium">Respostas do atendimento</span>
-        <select
-          value={delivery}
-          disabled={!!loading.zapi_support_delivery}
-          onChange={(event) => onSave("zapi_support_delivery", event.target.value)}
-          className="mt-1 w-full h-10 px-3 rounded-xl border-2 border-border bg-background text-sm"
-        >
-          <option value="fila">fila</option>
-          <option value="na_hora">na hora</option>
-        </select>
-        <span className="mt-1 block text-muted-foreground">
-          Fila é o padrão: a resposta espera a mesma fila dos avisos. Na hora, quem mandou mensagem recebe na hora e só o aviso de pedido fica na fila.
-        </span>
-      </label>
+      <p className="text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">Respostas do atendimento</span> saem na hora para quem mandou mensagem e não entram na trava de 6 minutos dos avisos.
+      </p>
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-semibold text-sm">Fila</h3>

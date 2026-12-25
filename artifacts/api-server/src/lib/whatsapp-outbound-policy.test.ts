@@ -4,6 +4,7 @@ import {
   CELL_TECH_ZAPI_GROUP_ID,
   WHATSAPP_HOURLY_CAP,
   cellTechZapiGroupId,
+  isWhatsappSupportOrigin,
   maskWhatsappPhone,
   parseSupportDelivery,
   parseWhatsappChannel,
@@ -102,4 +103,12 @@ test("Cell Tech fala com o grupo do fluxo", () => {
   assert.equal(cellTechZapiGroupId("120363012345678901@g.us"), "120363012345678901@g.us");
   assert.throws(() => cellTechZapiGroupId("123"), /inválido/);
   assert.equal(maskWhatsappPhone("5500000000000"), "••••0000");
+});
+
+test("só resposta do atendimento fica fora da trava dos avisos", () => {
+  assert.equal(isWhatsappSupportOrigin("atendimento"), true);
+  assert.equal(isWhatsappSupportOrigin("atendimento_menu"), true);
+  assert.equal(isWhatsappSupportOrigin("pedido_pago"), false);
+  assert.equal(isWhatsappSupportOrigin("rastreio"), false);
+  assert.equal(isWhatsappSupportOrigin(""), false);
 });

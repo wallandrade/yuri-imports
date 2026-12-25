@@ -6,6 +6,7 @@ import {
   WHATSAPP_MAX_ATTEMPTS,
   WHATSAPP_PAID_MAX_WAIT_MS,
   WHATSAPP_PAID_ORIGIN,
+  WHATSAPP_SUPPORT_ORIGINS,
   WHATSAPP_TICK_MS,
   WHATSAPP_ZAPI_INSTANCES,
   maskWhatsappPhone,
@@ -188,12 +189,19 @@ export async function whatsappImmediatePace(instance: WhatsappZapiInstance): Pro
   });
 }
 
+/** Quantas respostas do atendimento a fila ainda entrega por ciclo, se sobrou alguma de antes. */
+const SUPPORT_BACKLOG_PER_TICK = 5;
+/** Resposta do atendimento parada na fila há mais que isso não sai mais. O cliente já seguiu a conversa. */
+const SUPPORT_BACKLOG_MAX_AGE_MIN = 30;
+
 async function paceSnapshot(instance: WhatsappZapiInstance): Promise<{ sentInLastHour: number; gapBlocked: boolean }> {
   const pool = await database();
+  // Resposta do atendimento não conta: sem isso, um dia de muito cliente travava o aviso de pedido pago.
   const [rows] = await pool.query(
     `SELECT
        (SELECT COUNT(*) FROM whatsapp_outbound_queue
          WHERE instance = ?
+           AND origin NOT IN (?, ?)
            AND (
              (sent_at IS NOT NULL AND sent_at >= CURRENT_TIMESTAMP - INTERVAL 1 HOUR)
              OR (attempts > 0 AND updated_at >= CURRENT_TIMESTAMP - INTERVAL 1 HOUR
@@ -201,12 +209,13 @@ async function paceSnapshot(instance: WhatsappZapiInstance): Promise<{ sentInLas
            )) AS sent_hour,
        (SELECT COUNT(*) FROM whatsapp_outbound_queue
          WHERE instance = ?
+           AND origin NOT IN (?, ?)
            AND (
              (sent_at IS NOT NULL AND sent_at >= CURRENT_TIMESTAMP - INTERVAL 6 MINUTE)
              OR (attempts > 0 AND updated_at >= CURRENT_TIMESTAMP - INTERVAL 6 MINUTE)
              OR (status = 'sending' AND updated_at >= CURRENT_TIMESTAMP - INTERVAL 6 MINUTE)
            )) AS sent_gap`,
-    [instance, instance],
+    [instance, ...WHATSAPP_SUPPORT_ORIGINS, instance, ...WHATSAPP_SUPPORT_ORIGINS],
   );
   const row = Array.isArray(rows) ? rows[0] as { sent_hour?: number; sent_gap?: number } : {};
   return {
@@ -236,15 +245,24 @@ async function oldestReadyPaidAgeMs(instance: WhatsappZapiInstance): Promise<num
 
 async function claimNext(
   instance: WhatsappZapiInstance,
-  target: "paid" | "other",
+  target: "paid" | "other" | "support",
   minAgeSeconds: number,
 ): Promise<QueueRow | null> {
   const pool = await database();
-  const paid = target === "paid";
+  const originSql = target === "paid"
+    ? "origin = ?"
+    : target === "support"
+      ? "origin IN (?, ?)"
+      : "origin <> ? AND origin NOT IN (?, ?)";
+  const originParams: string[] = target === "paid"
+    ? [WHATSAPP_PAID_ORIGIN]
+    : target === "support"
+      ? [...WHATSAPP_SUPPORT_ORIGINS]
+      : [WHATSAPP_PAID_ORIGIN, ...WHATSAPP_SUPPORT_ORIGINS];
   const [found] = await pool.query(
     `SELECT id FROM whatsapp_outbound_queue
      WHERE instance = ?
-       AND origin ${paid ? "=" : "<>"} ?
+       AND ${originSql}
        AND (
          (status = 'sending' AND updated_at <= CURRENT_TIMESTAMP - INTERVAL 15 MINUTE)
          OR (
@@ -255,7 +273,7 @@ async function claimNext(
        )
      ORDER BY created_at ASC
      LIMIT 1`,
-    [instance, WHATSAPP_PAID_ORIGIN, minAgeSeconds],
+    [instance, ...originParams, minAgeSeconds],
   );
   const id = Array.isArray(found) ? String((found[0] as { id?: string } | undefined)?.id || "") : "";
   if (!id) return null;
@@ -392,8 +410,29 @@ async function cellTechMaySend(instance: WhatsappZapiInstance): Promise<boolean>
   });
 }
 
+/** Resposta do atendimento que ficou na fila de antes sai no próximo ciclo, fora da trava. Velha demais não sai. */
+async function drainSupportBacklog(instance: WhatsappZapiInstance): Promise<void> {
+  const pool = await database();
+  await pool.query(
+    `UPDATE whatsapp_outbound_queue
+     SET status = 'failed', last_error = 'resposta do atendimento passou do tempo', next_attempt_at = NULL,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE instance = ?
+       AND origin IN (?, ?)
+       AND status = 'pending'
+       AND created_at < CURRENT_TIMESTAMP - INTERVAL ? MINUTE`,
+    [instance, ...WHATSAPP_SUPPORT_ORIGINS, SUPPORT_BACKLOG_MAX_AGE_MIN],
+  );
+  for (let sent = 0; sent < SUPPORT_BACKLOG_PER_TICK; sent += 1) {
+    const row = await claimNext(instance, "support", 0);
+    if (!row) return;
+    await deliver(instance, row);
+  }
+}
+
 async function sendNextForInstance(instance: WhatsappZapiInstance): Promise<void> {
   if (!(await cellTechMaySend(instance))) return;
+  await drainSupportBacklog(instance);
   const pace = await paceSnapshot(instance);
   const paidAgeMs = await oldestReadyPaidAgeMs(instance);
   const choice = whatsappTickChoice({
