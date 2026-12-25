@@ -144,24 +144,34 @@ test("QR vira imagem SVG pronta para a tela do Pix", () => {
 
 // ── Centavos únicos ────────────────────────────────────────────────────────
 
-test("centavos: nunca repete o valor final de outro pedido", () => {
-  const taken = [22001, 22002, 22003];
+test("desconto de identificação: nunca repete o valor final de outro pedido", () => {
+  const taken = [21999, 21998, 21997];
   for (let i = 0; i < 200; i++) {
-    const c = pickUniqueCents(22000, taken)!;
-    assert.ok(c >= 1 && c <= 99);
-    assert.ok(!taken.includes(22000 + c));
+    const d = pickUniqueCents(22000, taken)!;
+    assert.ok(d >= 1 && d <= 99);
+    assert.ok(!taken.includes(22000 - d), "valor final é base menos o desconto");
   }
 });
 
-test("centavos: sem nenhum livre, sai sem centavos (null)", () => {
-  const all = Array.from({ length: 99 }, (_, i) => 22001 + i);
+test("desconto de identificação: sem nenhum livre, sai sem desconto (null)", () => {
+  const all = Array.from({ length: 99 }, (_, i) => 21999 - i);
   assert.equal(pickUniqueCents(22000, all), null);
   assert.equal(pickUniqueCents(22000, all.slice(1)), 1);
   assert.equal(pickUniqueCents(0, []), null);
 });
 
-test("centavos: sorteio usa só os livres", () => {
-  assert.equal(pickUniqueCents(10000, [10001], () => 0), 2);
+test("desconto de identificação: pedido abaixo de R$ 1 nunca fica em zero", () => {
+  assert.equal(pickUniqueCents(1, []), null, "R$ 0,01: sem desconto");
+  assert.equal(pickUniqueCents(2, [], () => 0), 1, "R$ 0,02 vira R$ 0,01");
+  for (let i = 0; i < 200; i++) {
+    const d = pickUniqueCents(50, [])!;
+    assert.ok(d >= 1 && d <= 49, "R$ 0,50: no máximo 49 centavos de desconto");
+  }
+  assert.equal(pickUniqueCents(50, Array.from({ length: 49 }, (_, i) => 49 - i)), null);
+});
+
+test("desconto de identificação: sorteio usa só os livres", () => {
+  assert.equal(pickUniqueCents(10000, [9999], () => 0), 2);
   assert.equal(pickUniqueCents(10000, [], () => 98), 99);
   assert.equal(centsToMoneyString(22037), "220.37");
   assert.equal(centsToMoneyString(5), "0.05");
@@ -173,9 +183,11 @@ test("pedido de Pix pela chave: transactionId e leitura dos centavos", () => {
   assert.ok(isPixChaveTransactionId(tx));
   assert.equal(isPixChaveTransactionId("dep_123"), false);
   assert.equal(isPixChaveTransactionId(null), false);
-  assert.equal(orderPixUniqueCents({ pixUniqueCents: 37 }), 37);
+  assert.equal(orderPixUniqueCents({ pixUniqueCents: -71 }), -71, "desconto");
+  assert.equal(orderPixUniqueCents({ pixUniqueCents: 37 }), 37, "primeiros pedidos (somados)");
   assert.equal(orderPixUniqueCents({ pixUniqueCents: 0 }), 0);
   assert.equal(orderPixUniqueCents({ pixUniqueCents: 100 }), 0);
+  assert.equal(orderPixUniqueCents({ pixUniqueCents: -100 }), 0);
   assert.equal(orderPixUniqueCents({ pixUniqueCents: null }), 0);
   assert.equal(parseChaveEnabledSetting("1"), true);
   assert.equal(parseChaveEnabledSetting(""), false);
@@ -188,13 +200,16 @@ test("pedido de Pix pela chave entra na conferência com o extrato; gateway não
   assert.equal(isManualInterDepositOrder({ paymentMethod: "pix", transactionId: null }), true);
 });
 
-test("preço bruto inclui os centavos do Pix (edição não gera sobra de centavos)", () => {
-  const base = { subtotal: 200, shippingCost: 20, insuranceAmount: 0, discountAmount: 0, total: 220.37 };
-  assert.equal(grossOrderPrice({ ...base, pixUniqueCents: 37 }), 220.37);
-  assert.equal(grossOrderPrice({ ...base, total: 220 }), 220);
+test("preço bruto inclui o ajuste do Pix (edição não gera sobra de centavos)", () => {
+  const base = { subtotal: 70, shippingCost: 15, insuranceAmount: 0, discountAmount: 0, total: 84.29 };
+  assert.equal(grossOrderPrice({ ...base, pixUniqueCents: -71 }), 84.29, "desconto de identificação");
+  assert.equal(grossOrderPrice({ ...base, total: 85.37, pixUniqueCents: 37 }), 85.37, "primeiros pedidos, somados");
+  assert.equal(grossOrderPrice({ ...base, total: 85 }), 85);
+  assert.equal(pixUniqueCentsAmount(-71), -0.71);
   assert.equal(pixUniqueCentsAmount(37), 0.37);
   assert.equal(pixUniqueCentsAmount(0), 0);
-  assert.equal(pixUniqueCentsAmount("12"), 0.12);
+  assert.equal(pixUniqueCentsAmount("-12"), -0.12);
+  assert.equal(pixUniqueCentsAmount(-100), 0);
 });
 
 // ── Banco MCP acha o pedido pelo valor ─────────────────────────────────────
@@ -214,7 +229,7 @@ function order(id: string, cents: number, extra: Partial<UniqueAmountOrder> = {}
     totalCents: cents,
     createdAt: "2026-12-24T15:00:00.000Z",
     status: "awaiting_payment",
-    pixUniqueCents: 37,
+    pixUniqueCents: -71,
     ...extra,
   };
 }
@@ -254,6 +269,12 @@ test("linha recém-chegada espera 20 min (comprovante da Ka pode reservar antes)
 
 test("dois pedidos com o mesmo valor: não grava (fica pro admin)", () => {
   assert.equal(run([credit(BMCP, 22037, "Outro")], [order("o1", 22037), order("o2", 22037, { pixUniqueCents: null })]).length, 0);
+});
+
+test("pedido dos primeiros (centavos somados, positivo) continua casando pelo valor", () => {
+  const matches = run([credit(BMCP, 8537, "Parente Que Pagou")], [order("old", 8537, { pixUniqueCents: 37 })]);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0]!.orderId, "old");
 });
 
 test("pedido sem centavos únicos (não é Pix pela chave) não casa só pelo valor", () => {
@@ -329,26 +350,37 @@ test("GET_LOCK com 1 é lido como lock pego, nos dois formatos", () => {
   assert.equal(namedLockAcquired([[{ got: null }], []]), false);
 });
 
-test("pedido de R$ 85,00 ganha centavos (o caso do pedido de teste)", async () => {
+test("pedido de R$ 85,00 ganha desconto de identificação (o caso do pedido de teste)", async () => {
   const { conn, calls } = fakeConn();
-  const issued = await issueChavePixWithConn(conn, { ...ISSUE, random: () => 36 });
+  const issued = await issueChavePixWithConn(conn, { ...ISSUE, random: () => 70 });
   assert.equal(issued.locked, true);
-  assert.equal(issued.uniqueCents, 37);
-  assert.equal(issued.amountCents, 8537);
+  assert.equal(issued.uniqueCents, -71);
+  assert.equal(issued.amountCents, 8429);
   const fields = Object.fromEntries(parseBrCode(issued.pixCode).map((f) => [f.id, f.value]));
-  assert.equal(fields["54"], "85.37");
+  assert.equal(fields["54"], "84.29");
   assert.equal(fields["62"], "0503***");
   assert.ok(brCodeCrcOk(issued.pixCode));
+  const taken = calls.find((c) => c.sql.includes("SELECT ROUND(total * 100)"))!;
+  assert.deepEqual(taken.params?.slice(2), [8401, 8499], "procura valores de R$ 84,01 a R$ 84,99");
   const update = calls.find((c) => c.sql.includes("UPDATE orders"))!;
-  assert.deepEqual(update.params?.slice(0, 2), ["85.37", 37]);
+  assert.deepEqual(update.params?.slice(0, 2), ["84.29", -71]);
   assert.equal(calls[calls.length - 1]!.sql.includes("RELEASE_LOCK"), true);
 });
 
-test("centavos já usados por outro pedido não se repetem", async () => {
-  const { conn } = fakeConn({ takenCents: [8501, 8502] });
+test("desconto já usado por outro pedido não se repete", async () => {
+  const { conn } = fakeConn({ takenCents: [8499, 8498] });
   const issued = await issueChavePixWithConn(conn, { ...ISSUE, random: () => 0 });
-  assert.equal(issued.uniqueCents, 3);
-  assert.equal(issued.amountCents, 8503);
+  assert.equal(issued.uniqueCents, -3);
+  assert.equal(issued.amountCents, 8497);
+});
+
+test("pedido de R$ 0,50: desconto de no máximo 49 centavos, nunca zero", async () => {
+  const { conn, calls } = fakeConn();
+  const issued = await issueChavePixWithConn(conn, { ...ISSUE, baseCents: 50, random: (n) => n - 1 });
+  assert.equal(issued.uniqueCents, -49);
+  assert.equal(issued.amountCents, 1);
+  const taken = calls.find((c) => c.sql.includes("SELECT ROUND(total * 100)"))!;
+  assert.deepEqual(taken.params?.slice(2), [1, 49]);
 });
 
 test("sem o lock, sai sem centavos e ainda assim solta o lock", async () => {

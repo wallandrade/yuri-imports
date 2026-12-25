@@ -7,7 +7,7 @@ import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
 import { useGetPixStatus, useGeneratePix } from "@workspace/api-client-react";
 import { pixPaymentView } from "@/lib/pix-payment-view";
-import { pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder, type ProofSendMode } from "@/lib/pix-proof-share";
+import { orderDisplayRef, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder, type ProofSendMode } from "@/lib/pix-proof-share";
 import { checkoutPathForSlug, fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -20,9 +20,12 @@ interface StoredPix {
   pixCode: string;
   pixBase64: string;
   pixImage?: string;
-  /** Pix pela chave da loja: valor exato (com os centavos que identificam o pedido). */
+  /** Pix pela chave da loja: valor exato (com o desconto de centavos que identifica o pedido). */
   pixAmount?: number;
   orderId: string;
+  /** Número do pedido que aparece no admin. */
+  orderNumber?: number | null;
+  orderRef?: string | null;
 }
 
 interface PixOrderData {
@@ -210,7 +213,7 @@ export default function PixPayment() {
   const paidMessage = (closing?: string) =>
     pixPaidMessage(
       storedPaidOrder(localStorage.getItem("successOrder"), storedPix?.orderId),
-      storedPix?.orderId,
+      orderDisplayRef(storedPix),
       formatCurrency,
       closing,
     );

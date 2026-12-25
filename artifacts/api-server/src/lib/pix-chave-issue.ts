@@ -56,7 +56,7 @@ async function takenTotalsNear(conn: ChaveConn, orderId: string, baseCents: numb
        AND ROUND(total * 100) BETWEEN ? AND ?
        AND (transaction_id IS NULL OR transaction_id = '' OR transaction_id LIKE 'chave\\_%' OR payment_method = 'whatsapp_pix')
        AND (bank_deposit_match_status IS NULL OR bank_deposit_match_status NOT IN ('ok', 'confirmed_100'))`,
-    [orderId, since, baseCents, baseCents + PIX_UNIQUE_CENTS_MAX],
+    [orderId, since, Math.max(1, baseCents - PIX_UNIQUE_CENTS_MAX), Math.max(1, baseCents - 1)],
   );
   return mysqlRows(result).map((row) => Number(row.cents)).filter((n) => Number.isFinite(n));
 }
@@ -87,10 +87,12 @@ export async function issueChavePixWithConn(
       await conn.query(`SELECT GET_LOCK(?, ?) AS got`, [UNIQUE_CENTS_LOCK, UNIQUE_CENTS_LOCK_WAIT_SECONDS]),
     );
 
+    // Ajuste com sinal gravado no pedido: −d (desconto de identificação pago pela loja).
     let uniqueCents: number | null = null;
     if (locked) {
       const taken = await takenTotalsNear(conn, params.orderId, baseCents, params.now ?? new Date());
-      uniqueCents = pickUniqueCents(baseCents, taken, params.random);
+      const discount = pickUniqueCents(baseCents, taken, params.random);
+      uniqueCents = discount == null ? null : -discount;
     }
     if (uniqueCents == null) {
       chaveLog({ result: locked ? "no_free_cents" : "lock_busy", orderId: params.orderId, baseCents });

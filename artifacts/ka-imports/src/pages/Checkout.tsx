@@ -1846,7 +1846,7 @@ export default function Checkout() {
           subtotal,
           discountAmount:  discountAmount > 0 ? discountAmount : 0,
           couponCode:      appliedCoupon?.code || "",
-          // Pix pela chave da loja: o valor final já vem com os centavos únicos.
+          // Pix pela chave da loja: o valor final já vem com o desconto de identificação (centavos únicos, com sinal).
           total:           typeof result.pixAmount === "number" ? result.pixAmount : total,
           pixUniqueCents:  typeof result.pixUniqueCents === "number" ? result.pixUniqueCents : 0,
         })

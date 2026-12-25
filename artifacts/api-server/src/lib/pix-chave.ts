@@ -4,8 +4,9 @@ import crypto from "crypto";
  * Pix pela chave da própria loja (Inter), sem gateway. Só a parte sem banco.
  *
  * - O checkout gera um "copia e cola" e um QR com o valor exato do pedido.
- * - Cada pedido ganha de 1 a 99 centavos a mais, escolhidos para que nenhum
- *   outro pedido em aberto (candidato a conferência com o extrato) tenha o
+ * - Cada pedido ganha um desconto de identificação de 1 a 99 centavos (pago
+ *   pela loja; os primeiros pedidos, de 24/12, tiveram os centavos somados),
+ *   escolhido para que nenhum outro pedido em aberto (candidato a conferência com o extrato) tenha o
  *   mesmo valor final. Assim o Pix que chega no Inter, lido pelo Banco MCP,
  *   acha o pedido só pelo valor, mesmo quando outra pessoa paga.
  * - O pedido fica com transactionId "chave_<hex>": a tela do Pix funciona
@@ -36,23 +37,27 @@ export function parseChaveEnabledSetting(value: string | null | undefined): bool
 }
 
 /**
- * Centavos para somar a `baseCents`: o valor final (base + c) não pode ser
- * igual a nenhum de `takenTotalsCents`. Sorteia entre os livres. Sem nenhum
- * livre, null (o pedido sai sem centavos e não vale o casamento só pelo valor).
+ * Desconto de identificação (1 a 99 centavos, pago pela loja) para tirar de
+ * `baseCents`: o valor final (base − d) não pode ser igual a nenhum de
+ * `takenTotalsCents` e fica sempre em pelo menos R$ 0,01 (pedido abaixo de
+ * R$ 1 ganha no máximo base − 1 centavos). Sorteia entre os livres. Sem
+ * nenhum livre, null (o pedido sai sem desconto e não vale o casamento só
+ * pelo valor). Devolve o desconto positivo; o pedido grava −d.
  */
 export function pickUniqueCents(
   baseCents: number,
   takenTotalsCents: Iterable<number>,
   random: (n: number) => number = (n) => crypto.randomInt(n),
 ): number | null {
-  if (!Number.isSafeInteger(baseCents) || baseCents <= 0) return null;
+  if (!Number.isSafeInteger(baseCents) || baseCents <= PIX_UNIQUE_CENTS_MIN) return null;
   const taken = new Set<number>();
   for (const value of takenTotalsCents) {
     if (Number.isFinite(value)) taken.add(Math.round(value));
   }
+  const maxDiscount = Math.min(PIX_UNIQUE_CENTS_MAX, baseCents - 1);
   const free: number[] = [];
-  for (let c = PIX_UNIQUE_CENTS_MIN; c <= PIX_UNIQUE_CENTS_MAX; c++) {
-    if (!taken.has(baseCents + c)) free.push(c);
+  for (let c = PIX_UNIQUE_CENTS_MIN; c <= maxDiscount; c++) {
+    if (!taken.has(baseCents - c)) free.push(c);
   }
   if (free.length === 0) return null;
   const index = random(free.length);
@@ -64,10 +69,17 @@ export function centsToMoneyString(cents: number): string {
   return `${Math.floor(value / 100)}.${String(value % 100).padStart(2, "0")}`;
 }
 
-/** Centavos gravados no pedido, só quando é pedido de Pix pela chave (1–99). */
+/**
+ * Ajuste de identificação gravado no pedido de Pix pela chave, em centavos e
+ * com sinal: negativo é desconto (pedidos a partir de agora, ex.: −71), e
+ * positivo são os centavos somados dos primeiros pedidos (24/12). Fora de
+ * 1 a 99 (em módulo), 0.
+ */
 export function orderPixUniqueCents(row: { pixUniqueCents?: number | string | null }): number {
   const n = Number(row.pixUniqueCents);
-  if (!Number.isInteger(n) || n < PIX_UNIQUE_CENTS_MIN || n > PIX_UNIQUE_CENTS_MAX) return 0;
+  if (!Number.isInteger(n)) return 0;
+  const abs = Math.abs(n);
+  if (abs < PIX_UNIQUE_CENTS_MIN || abs > PIX_UNIQUE_CENTS_MAX) return 0;
   return n;
 }
 
