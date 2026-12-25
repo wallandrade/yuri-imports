@@ -30,6 +30,15 @@ export const PIX_UNIQUE_CENTS_MAX = 99;
  */
 export const PIX_UNIQUE_DISCOUNT_MAX = 9;
 
+/**
+ * A Ka usa o Pix pela chave na MESMA conta Inter e gera sempre valor final
+ * com centavos ÍMPARES. A Yuri fica com os PARES, para um Pix de uma loja
+ * nunca casar só pelo valor com um pedido da outra.
+ */
+export function isYuriPixAmountCents(cents: number): boolean {
+  return Number.isSafeInteger(cents) && cents > 0 && cents % 2 === 0;
+}
+
 export function isPixChaveTransactionId(transactionId: string | null | undefined): boolean {
   return String(transactionId || "").startsWith(PIX_CHAVE_TX_PREFIX);
 }
@@ -45,7 +54,8 @@ export function parseChaveEnabledSetting(value: string | null | undefined): bool
 
 /**
  * Desconto de identificação (1 a 9 centavos, pago pela loja) para tirar de
- * `baseCents`: o valor final (base − d) não pode ser igual a nenhum de
+ * `baseCents`: o valor final (base − d) tem centavos PARES (os ímpares são
+ * da Ka, na mesma conta Inter), não pode ser igual a nenhum de
  * `takenTotalsCents` e fica sempre em pelo menos R$ 0,01 (pedido abaixo de
  * R$ 0,10 ganha no máximo base − 1 centavos). Sorteia entre os livres. Sem
  * nenhum livre, null (o pedido sai sem desconto e não vale o casamento só
@@ -64,7 +74,9 @@ export function pickUniqueCents(
   const maxDiscount = Math.min(PIX_UNIQUE_DISCOUNT_MAX, baseCents - 1);
   const free: number[] = [];
   for (let c = PIX_UNIQUE_CENTS_MIN; c <= maxDiscount; c++) {
-    if (!taken.has(baseCents - c)) free.push(c);
+    const finalCents = baseCents - c;
+    if (!isYuriPixAmountCents(finalCents)) continue;
+    if (!taken.has(finalCents)) free.push(c);
   }
   if (free.length === 0) return null;
   const index = random(free.length);
