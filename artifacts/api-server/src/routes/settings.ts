@@ -20,6 +20,7 @@ import {
   SHIPPING_QUEUE_MANUAL_HOURS_KEY,
 } from "../lib/shipping-queue-deadline";
 import { MOTOBOY_SLOT_HOURS_KEY, motoboySlotHoursSaveError } from "../lib/motoboy-slot-window";
+import { normalizeWhatsappGroupInviteUrl, WHATSAPP_GROUP_INVITE_URL_ERROR, WHATSAPP_GROUP_INVITE_URL_KEY } from "../lib/whatsapp-group-invite";
 import { supportMenuSaveError, WHATSAPP_SUPPORT_MENU_SETTING } from "../lib/whatsapp-support-menu";
 import { N8N_POLY_INSTANCE_SETTING, POLY_N8N_SETTING_KEYS, polyInstanceIdSaveError } from "../lib/whatsapp-line";
 import {
@@ -88,6 +89,8 @@ const PUBLIC_KEYS  = [
   "flash_force_first_visit",
   "store_theme_preset",
   "store_theme_color",
+  // Página grupo.compras-yu.com (botão do grupo do WhatsApp)
+  WHATSAPP_GROUP_INVITE_URL_KEY,
 ];
 const ALLOWED_KEYS = [
   ...PUBLIC_KEYS,
@@ -323,6 +326,14 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
         const normalized = normalizeShopeeProductUrl(value);
         if (!normalized) {
           res.status(400).json({ error: "INVALID_VALUE", message: "O link da Shopee precisa ser https, sem usuário na URL." });
+          return;
+        }
+        storedValue = normalized;
+      }
+      if (key === WHATSAPP_GROUP_INVITE_URL_KEY) {
+        const normalized = normalizeWhatsappGroupInviteUrl(value);
+        if (!normalized) {
+          res.status(400).json({ error: "INVALID_VALUE", message: WHATSAPP_GROUP_INVITE_URL_ERROR });
           return;
         }
         storedValue = normalized;

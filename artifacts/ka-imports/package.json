@@ -11,6 +11,7 @@
     "test:site-password": "node --test --import tsx ./src/lib/site-password-status.test.ts ./src/lib/site-widget-access.test.ts ./src/lib/catalog-grant-cache.test.ts",
     "test:motoboy-coverage": "node --test --import tsx ./src/lib/motoboy-coverage.test.ts",
     "test:pix-payment-view": "node --test --import tsx ./src/lib/pix-payment-view.test.ts ./src/lib/pix-proof-share.test.ts",
+    "test:group-page": "node --test --import tsx ./src/lib/group-page.test.ts",
     "lint": "eslint --ext .ts,.tsx src"
   },
   "devDependencies": {

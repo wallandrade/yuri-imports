@@ -14,6 +14,7 @@ import { captureReferralFromCurrentUrl } from "@/lib/affiliate";
 import { shouldShowMaintenancePage } from "@/lib/maintenance";
 import { applyStoreThemeAttribute, useStoreTheme } from "@/lib/store-theme";
 import { reportClientError } from "@/lib/client-error-reporting";
+import { isGroupPageHost } from "@/lib/group-page";
 import Home from "@/pages/Home";
 import { MaintenancePage } from "@/pages/MaintenancePage";
 import CategoryPage from "@/pages/CategoryPage";
@@ -130,6 +131,7 @@ const RafflePix           = lazy(() => import("@/pages/RafflePix"));
 const RaffleConsulta      = lazy(() => import("@/pages/RaffleConsulta"));
 const NotFound            = lazy(() => import("@/pages/not-found"));
 const WhatsAppGroup2      = lazy(() => import("@/pages/WhatsAppGroup2"));
+const GrupoWhatsApp       = lazy(() => import("@/pages/GrupoWhatsApp"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -283,6 +285,14 @@ function AppOrMaintenance() {
 }
 
 function App() {
+  // grupo.compras-yu.com: só a página do grupo do WhatsApp, sem loja, senha ou widgets.
+  if (typeof window !== "undefined" && isGroupPageHost(window.location.hostname)) {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <GrupoWhatsApp />
+      </Suspense>
+    );
+  }
   return (
     <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
       <AppOrMaintenance />

@@ -997,6 +997,7 @@ import WhatsAppSupportAiCard from "@/components/admin/WhatsAppSupportAiCard";
 import WhatsAppSupportMenuCard from "@/components/admin/WhatsAppSupportMenuCard";
 import WhatsappDispatchCard from "@/components/admin/WhatsappDispatchCard";
 import { ShopeeRouteBadge, ShopeeRouteOrderControls, ShopeeRouteSettingsCard } from "@/components/admin/ShopeeRouteAdmin";
+import { GroupInviteSettingsCard } from "@/components/admin/GroupInviteSettingsCard";
 import { ShopeeRouteButton } from "@/components/admin/ShopeeRouteButton";
 import AdminEnvioEcomAccountsPanel, { type EnvioEcomAccountPublic } from "@/pages/AdminEnvioEcomAccountsPanel";
 import { envioecomAccountsForLabelPicker } from "@/lib/envioecom-label-accounts";
@@ -21722,6 +21723,7 @@ function ConfiguracoesPanel({ sections, settings, loading, products, productsLoa
             );
           })}
         </div>
+        <GroupInviteSettingsCard settings={settings} loading={loading} onSave={onSave} onDelete={onDelete} />
         <div className="mb-5 bg-card border border-border/60 rounded-2xl p-4 shadow-sm">
           <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
             Cor do tema Farmácia Compacta
