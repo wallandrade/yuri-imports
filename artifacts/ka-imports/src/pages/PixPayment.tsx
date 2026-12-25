@@ -7,8 +7,8 @@ import { BrandLoader } from "@/components/pharma/BrandLoader";
 import { toast } from "sonner";
 import { useGetPixStatus, useGeneratePix } from "@workspace/api-client-react";
 import { pixPaymentView } from "@/lib/pix-payment-view";
-import { orderDisplayRef, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder, type ProofSendMode } from "@/lib/pix-proof-share";
-import { checkoutPathForSlug, fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency } from "@/lib/utils";
+import { orderDisplayRef, orderSellerWhatsApp, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder, type ProofSendMode } from "@/lib/pix-proof-share";
+import { checkoutPathForSlug, fetchAndCacheSellerWhatsApp, getActiveSellerCode, makeWhatsAppLink, formatCurrency, whatsAppSendUrl } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 /** Espera depois de copiar o código antes de mostrar "Aguardando pagamento". */
@@ -26,6 +26,8 @@ interface StoredPix {
   /** Número do pedido que aparece no admin. */
   orderNumber?: number | null;
   orderRef?: string | null;
+  /** WhatsApp do vendedor que o servidor deu para este pedido. */
+  sellerWhatsapp?: string | null;
 }
 
 interface PixOrderData {
@@ -190,6 +192,8 @@ export default function PixPayment() {
                 ? (response as unknown as { pixAmount: number }).pixAmount
                 : undefined,
               orderId:       orderData.orderId,
+              // Mesmo pedido: continua com o vendedor que o servidor deu.
+              sellerWhatsapp: storedPix?.orderId === orderData.orderId ? storedPix?.sellerWhatsapp ?? null : null,
             })
           );
           setIsRegenerating(false);
@@ -202,7 +206,7 @@ export default function PixPayment() {
         },
       }
     );
-  }, [checkoutHref, generatePix, setLocation]);
+  }, [checkoutHref, generatePix, setLocation, storedPix]);
 
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60);
@@ -218,8 +222,14 @@ export default function PixPayment() {
       closing,
     );
 
+  // Conversa do vendedor deste pedido; sem o número dele salvo, a regra de antes (vendedor do link ou loja).
+  const sellerChatLink = (text: string) => {
+    const orderSeller = orderSellerWhatsApp(storedPix?.sellerWhatsapp);
+    return orderSeller ? whatsAppSendUrl(orderSeller, text) : makeWhatsAppLink(text);
+  };
+
   const handleSupportClick = () => {
-    window.open(makeWhatsAppLink(paidMessage()), "_blank", "noopener,noreferrer");
+    window.open(sellerChatLink(paidMessage()), "_blank", "noopener,noreferrer");
   };
 
   const handleProofFile = (file: File | null) => {
@@ -236,7 +246,7 @@ export default function PixPayment() {
 
   // Abre a conversa do vendedor com a mensagem; o cliente anexa o comprovante lá.
   const openSellerChat = () => {
-    window.open(makeWhatsAppLink(paidMessage(proofMessageTail("chat"))), "_blank", "noopener,noreferrer");
+    window.open(sellerChatLink(paidMessage(proofMessageTail("chat"))), "_blank", "noopener,noreferrer");
     setProofSent("chat");
   };
 

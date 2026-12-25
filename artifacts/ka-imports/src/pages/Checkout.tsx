@@ -1701,6 +1701,7 @@ export default function Checkout() {
           message?: string;
           sellerCode?: string | null;
           sellerWhatsapp?: string | null;
+          sellerName?: string | null;
           items?: unknown;
         };
         return { response, body };
@@ -1797,6 +1798,8 @@ export default function Checkout() {
           orderId,
           orderNumber: result.orderNumber ?? null,
           orderRef,
+          // WhatsApp do vendedor deste pedido: o "Já fiz o pagamento" abre a conversa certa mesmo se a aba se perder.
+          sellerWhatsapp: result.sellerWhatsapp ?? null,
         })
       );
       localStorage.setItem(
@@ -1849,6 +1852,9 @@ export default function Checkout() {
           // Pix pela chave da loja: o valor final já vem com o desconto de identificação (centavos únicos, com sinal).
           total:           typeof result.pixAmount === "number" ? result.pixAmount : total,
           pixUniqueCents:  typeof result.pixUniqueCents === "number" ? result.pixUniqueCents : 0,
+          // Linhas "Prazo de entrega" e "Vendedor" da mensagem "Pagamento PIX Realizado".
+          sellerName:      result.sellerName ?? null,
+          deliveryDays:    selectedShipping?.id.startsWith("motoboy_") ? null : carrierEstimate?.deliveryTimeDays ?? null,
         })
       );
       clearCart();
