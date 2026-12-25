@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GROUP_SLOTS, matchGroupPagePath, safeGroupInviteHref } from "./group-page";
+import { GROUP_SLOTS, groupJoinOpenSettingKey, matchGroupPagePath, safeGroupInviteHref } from "./group-page";
 
 test("só /grupos (e /geupos) abre a página do grupo", () => {
   assert.equal(matchGroupPagePath("/grupos"), "page");
@@ -27,4 +27,9 @@ test("8 grupos, do Grupo 1 ao Grupo 8, com as mesmas chaves da API", () => {
   assert.equal(GROUP_SLOTS.length, 8);
   assert.deepEqual(GROUP_SLOTS[0], { number: 1, name: "Grupo 1", settingKey: "whatsapp_group_invite_url_1" });
   assert.deepEqual(GROUP_SLOTS[7], { number: 8, name: "Grupo 8", settingKey: "whatsapp_group_invite_url_8" });
+});
+
+test("chave do cadeado de cada grupo", () => {
+  assert.equal(groupJoinOpenSettingKey(1), "whatsapp_group_join_open_1");
+  assert.equal(groupJoinOpenSettingKey(8), "whatsapp_group_join_open_8");
 });
