@@ -433,7 +433,7 @@ test("caixa fechado manda os quatro números do dia", () => {
   const missing = buildCashCloseMessage("2026-11-07", "Turno da tarde", {
     sales: null, salesProfit: null, osSales: null, osProfit: null,
     daySales: null, costs: null, fees: null, expenses: null, grossProfit: null, netProfit: null,
-    feesKnown: false, expensesKnown: false,
+    feesKnown: false, expensesKnown: false, incomplete: false,
   });
   assert.match(missing, /não veio no relatório/);
   assert.equal(isLastDayOfMonth("2026-11-30"), true);

@@ -495,6 +495,7 @@ export function cellTechOrderMoney(row: Record<string, unknown>): { partsCost: n
   const listedServices = listRecords(row, SERVICE_LISTS);
   const services = listedServices.length > 0 ? listedServices : mixed.filter((item) => isServiceLine(item));
   let sawCost = false;
+  let missingCost = false;
   let cost = 0;
   let lineSaleTotal = 0;
   let sawSale = false;
@@ -503,6 +504,8 @@ export function cellTechOrderMoney(row: Record<string, unknown>): { partsCost: n
     if (itemCost != null) {
       sawCost = true;
       cost += itemCost;
+    } else {
+      missingCost = true;
     }
     const sale = lineSale(item);
     if (sale != null) {
@@ -520,14 +523,16 @@ export function cellTechOrderMoney(row: Record<string, unknown>): { partsCost: n
   const header = parseGestaoMoney(row.valor_liquido ?? row.valor_total ?? row.total);
   const revenue = header ?? (sawSale ? lineSaleTotal : null);
   const serviceHasPrice = services.some((item) => lineSale(item) != null);
-  if (!sawCost && products.length > 0) {
+  if (!sawCost && !missingCost && products.length > 0) {
     const headerCost = parseGestaoMoney(row.valor_custo ?? row.custo_total ?? row.custo);
     if (headerCost != null) {
       sawCost = true;
       cost = headerCost;
     }
   }
-  const partsCost = products.length > 0 ? (sawCost ? cost : null) : (revenue != null || serviceHasPrice ? 0 : null);
+  const partsCost = products.length > 0
+    ? (!missingCost && sawCost ? cost : null)
+    : (revenue != null || serviceHasPrice ? 0 : null);
   const profit = partsCost != null && revenue != null ? revenue - partsCost : null;
   return { partsCost, profit };
 }
@@ -1020,6 +1025,7 @@ export type CellTechCashTotals = {
   netProfit: number | null;
   feesKnown: boolean;
   expensesKnown: boolean;
+  incomplete: boolean;
 };
 
 export type CellTechCashDayInput = {
@@ -1034,6 +1040,8 @@ export type CellTechCashDayInput = {
   pagamentos?: unknown;
   recebimentosOk?: boolean;
   pagamentosOk?: boolean;
+  vendasOk?: boolean;
+  osListaOk?: boolean;
   doneSituationIds?: readonly string[];
 };
 
@@ -1129,6 +1137,7 @@ const EMPTY_CASH_TOTALS: CellTechCashTotals = {
   netProfit: null,
   feesKnown: false,
   expensesKnown: false,
+  incomplete: false,
 };
 
 /** Linhas do relatório: `data.itens`, lista solta ou o formato antigo de `unwrapRows`. */
@@ -1147,7 +1156,11 @@ export function reportItems(body: unknown): Record<string, unknown>[] {
 }
 
 function saleTipo(row: Record<string, unknown>): string {
-  return String(row.tipo ?? row.tipo_pedido ?? "").trim().toUpperCase();
+  return String(row.tipo ?? row.tipo_pedido ?? "")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9]/gi, "")
+    .toUpperCase();
 }
 
 function isOsSale(row: Record<string, unknown>): boolean {
@@ -1171,7 +1184,7 @@ function osLooksCancelled(row: Record<string, unknown>): boolean {
 }
 
 function osLooksClosed(row: Record<string, unknown>, doneSituationIds: readonly string[] = []): boolean {
-  if (osLooksCancelled(row)) return false;
+  if (osLooksCancelled(row) || situationIsNoRepair(osSituationName(row))) return false;
   const situationId = nestedName(row, "situacao", ["situacao_id"], ["nome_situacao", "situacao_nome"]).id;
   if (situationId && doneSituationIds.includes(situationId)) return true;
   if (DONE_NAME.test(osSituationName(row))) return true;
@@ -1304,8 +1317,8 @@ function osListExitOnDay(row: Record<string, unknown>, dayKey: string, doneSitua
 }
 
 /** Recebimento de hoje só puxa a OS se a saída não for de outro dia. Parcela atrasada não soma a OS de novo. */
-function osPaidOnCloseDay(row: Record<string, unknown>, dayKey: string): boolean {
-  if (osLooksCancelled(row)) return false;
+function osPaidOnCloseDay(row: Record<string, unknown>, dayKey: string, doneSituationIds: readonly string[]): boolean {
+  if (!osLooksClosed(row, doneSituationIds)) return false;
   const exit = osExitDay(row);
   return !exit || !dayKey || exit === dayKey;
 }
@@ -1356,52 +1369,63 @@ function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
     || input.recebimentos != null || input.pagamentos != null;
   if (!hasSplitSource) return null;
 
-  const osFromSales = vendasItems.filter((row) => isOsSale(row) || (!typed && osCodesHint.has(osIdentity(row))));
+  const osFromSales = vendasItems.filter((row) => (
+    isOsSale(row) || ((!typed || !saleTipo(row)) && osCodesHint.has(osIdentity(row)))
+  ));
   const counter = typed || osFromSales.length > 0
     ? vendasItems.filter((row) => !osFromSales.includes(row))
     : [];
   const osFromReport = osReportItems.filter((row) => {
     const code = osIdentity(row);
-    if (code && paidOsCodes.has(code)) return osPaidOnCloseDay(row, dayKey);
+    if (code && paidOsCodes.has(code)) return osPaidOnCloseDay(row, dayKey, doneSituationIds);
     return osReportClosedOnDay(row, dayKey, doneSituationIds);
   });
   const osFromList = osListItems.filter((row) => {
     const code = osIdentity(row);
-    if (code && paidOsCodes.has(code)) return osPaidOnCloseDay(row, dayKey);
+    if (code && paidOsCodes.has(code)) return osPaidOnCloseDay(row, dayKey, doneSituationIds);
     return osListExitOnDay(row, dayKey, doneSituationIds);
   });
   const osRows = applyOsDetails(mergeOsRows([osFromSales, osFromReport, osFromList]), input.osDetalhes);
 
+  const vendasComplete = input.vendas != null && input.vendasOk !== false;
+  const osListComplete = input.osListaOk !== false;
+  const incomplete = !vendasComplete || !osListComplete;
   const splitSales = typed || osFromSales.length > 0;
-  const salesSum = splitSales
-    ? (vendasItems.length > 0
-      ? sumKnown(counter.map(saleAmount))
-      : { total: input.vendas == null ? null : 0, complete: input.vendas != null })
-    : { total: moneyFrom(totalsBucket(input.vendas), SALES_KEYS), complete: true };
+  const salesSum = !vendasComplete
+    ? { total: null, complete: false }
+    : splitSales
+      ? (vendasItems.length > 0
+        ? sumKnown(counter.map(saleAmount))
+        : { total: 0, complete: true })
+      : { total: moneyFrom(totalsBucket(input.vendas), SALES_KEYS), complete: true };
   const osSum = sumKnown(osRows.map(saleAmount));
   const sales = salesSum.total;
   const osSales = osRows.length > 0 ? osSum.total : (typed ? 0 : moneyFrom(totalsBucket(input.os), SALES_KEYS));
-  const daySales = addMoney(sales, osSales);
+  const daySales = incomplete ? null : addMoney(sales, osSales);
 
-  const counterCosts = splitSales
-    ? (counter.length > 0 ? sumKnown(counter.map(saleCost)) : { total: 0, complete: true })
-    : { total: costOf(totalsBucket(input.produtos)), complete: true };
+  const counterCosts = !vendasComplete
+    ? { total: null, complete: false }
+    : splitSales
+      ? (counter.length > 0 ? sumKnown(counter.map(saleCost)) : { total: 0, complete: true })
+      : { total: costOf(totalsBucket(input.produtos)), complete: true };
   const osCosts = sumKnown(osRows.map((row) => saleCost(row)));
   const counterCost = counterCosts.complete ? counterCosts.total : null;
   const osCost = osRows.length > 0
     ? (osCosts.complete ? osCosts.total : null)
     : costOf(totalsBucket(input.os));
-  const costs = counterCost != null && (osRows.length === 0 || osCost != null)
-    ? addMoney(counterCost, osRows.length > 0 ? osCost : (osCost ?? 0))
-    : null;
+  const costs = incomplete || counterCost == null || (osRows.length > 0 && osCost == null)
+    ? null
+    : addMoney(counterCost, osRows.length > 0 ? osCost : (osCost ?? 0));
 
   const feesKnown = input.recebimentosOk !== false && input.recebimentos != null;
   const expensesKnown = input.pagamentosOk !== false && input.pagamentos != null;
   const fees = feesKnown ? feesOf(receipts) : null;
   const expenses = expensesKnown ? (payments.length === 0 ? 0 : sumKnown(payments.map(paidAmount)).total) : null;
-  const salesProfit = sales != null && counterCosts.total != null && counterCosts.complete
-    ? roundMoney(sales - counterCosts.total)
-    : profitOf(totalsBucket(input.produtos), sales);
+  const salesProfit = !vendasComplete
+    ? null
+    : sales != null && counterCosts.total != null && counterCosts.complete
+      ? roundMoney(sales - counterCosts.total)
+      : profitOf(totalsBucket(input.produtos), sales);
   const osProfit = osSales != null && osCosts.total != null && (osRows.length === 0 || osCosts.complete)
     ? roundMoney(osSales - osCosts.total)
     : profitOf(totalsBucket(input.os), osSales);
@@ -1423,6 +1447,7 @@ function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
     netProfit,
     feesKnown: feesKnown && fees != null,
     expensesKnown: expensesKnown && expenses != null,
+    incomplete,
   };
 }
 
@@ -1907,11 +1932,14 @@ export function buildCashCloseMessage(dayKey: string, caixaName: string, totals:
   else lines.push("Taxas de cartão e banco: não vieram no relatório");
   if (totals.expensesKnown) lines.push(moneyLine("Despesas pagas do dia", totals.expenses));
   else lines.push("Despesas pagas do dia: não vieram no relatório");
-  if (totals.netProfit != null && totals.feesKnown && totals.expensesKnown) {
+  if (totals.netProfit != null && totals.feesKnown && totals.expensesKnown && !totals.incomplete) {
     lines.push(moneyLine("Lucro líquido do dia", totals.netProfit));
+  } else if (totals.incomplete) {
+    lines.push("Lucro líquido do dia: não apurado (relatório incompleto)");
   } else {
     lines.push("Lucro líquido do dia: não apurado (faltou taxa ou despesa)");
   }
+  if (totals.incomplete) lines.push("O relatório do dia veio incompleto.");
   return lines.join("\n");
 }
 

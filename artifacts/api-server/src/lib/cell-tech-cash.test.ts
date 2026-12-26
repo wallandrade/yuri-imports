@@ -525,7 +525,12 @@ test("página seguinte de vendas que falha mantém a primeira e detalhe de outra
   const reports = await loadCashDayReports(creds, "2026-12-26", fetchImpl);
   assert.equal(reportItemsCount(reports.vendas), 100);
   const totals = cashDayClose(reports);
-  assert.equal(totals.sales, 100);
+  assert.equal(reports.vendasOk, false);
+  assert.equal(totals.sales, null);
+  assert.equal(totals.daySales, null);
+  assert.equal(totals.grossProfit, null);
+  assert.equal(totals.netProfit, null);
+  assert.equal(totals.incomplete, true);
   assert.equal(totals.osSales, 0);
 
   const unmatched = cashDayClose(day26({
@@ -533,6 +538,149 @@ test("página seguinte de vendas que falha mantém a primeira e detalhe de outra
   }));
   assert.equal(unmatched.osSales, 780);
   assert.equal(unmatched.daySales, 1129.8);
+});
+
+test("página seguinte da lista de OS que falha mantém as OS já lidas", async () => {
+  const pageOne = Array.from({ length: 99 }, (_, index) => ({
+    id: String(7000 + index),
+    codigo: String(12000 + index),
+    data_saida: "2026-12-01",
+    nome_situacao: "CONCRETIZADO O.S",
+    valor_total: "10.00",
+    valor_custo: "1.00",
+  }));
+  pageOne.push({
+    id: "422149099",
+    codigo: "13890",
+    data_saida: "2026-12-26",
+    nome_situacao: "CONCRETIZADO O.S",
+    valor_total: "70.00",
+    valor_custo: "20.00",
+  });
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace("/api/", "");
+    const page = url.searchParams.get("pagina") || "1";
+    if (path === "relatorios/vendas") return jsonResponse({ data: { itens: PV_26 } });
+    if (path === "relatorios/produtos_vendidos") return jsonResponse({ data: { itens: [] } });
+    if (path === "relatorios/ordens_servicos" || path === "relatorios/ordens_de_servico") {
+      return jsonResponse({ data: { itens: [] } });
+    }
+    if (path === "ordens_servicos") {
+      if (page === "1") return jsonResponse({ meta: { total_paginas: 2 }, data: pageOne });
+      throw new Error("os pagina 2 fora");
+    }
+    if (path === "recebimentos" || path === "pagamentos") return jsonResponse({ data: [] });
+    return jsonResponse({ data: [] });
+  };
+  const reports = await loadCashDayReports(creds, "2026-12-26", fetchImpl);
+  assert.equal(reports.osLista.some((row) => String(row.codigo) === "13890"), true);
+  assert.equal(reports.osLista.some((row) => String(row.codigo) === "12000"), false);
+  const totals = cashDayClose(reports);
+  assert.equal(reports.osListaOk, false);
+  assert.equal(totals.osSales, 70);
+  assert.equal(totals.sales, 349.8);
+  assert.equal(totals.daySales, null);
+  assert.equal(totals.grossProfit, null);
+  assert.equal(totals.netProfit, null);
+  assert.equal(totals.incomplete, true);
+  assert.match(buildCashCloseMessage("2026-12-26", "Caixa", totals), /relatório do dia veio incompleto/);
+});
+
+test("falha de vendas não fecha balcão, total nem líquido", () => {
+  const totals = cashDayClose(day26({
+    vendas: null,
+    vendasOk: false,
+    produtos: { data: { totais: { lucro: "486.02", custo_total: "100.00" }, itens: [] } },
+  }));
+  assert.equal(totals.sales, null);
+  assert.equal(totals.salesProfit, null);
+  assert.equal(totals.osSales, 780);
+  assert.equal(totals.daySales, null);
+  assert.equal(totals.costs, null);
+  assert.equal(totals.grossProfit, null);
+  assert.equal(totals.netProfit, null);
+  const message = buildCashCloseMessage("2026-12-26", "Caixa", totals);
+  assert.match(message, /Vendas de balcão do dia: não veio/);
+  assert.match(message, /Lucro bruto de balcão do dia: não veio/);
+  assert.match(message, /Vendas de OS do dia: R\$\s*780,00/);
+  assert.match(message, /Total bruto do dia: não veio/);
+  assert.match(message, /Lucro bruto do dia: não veio/);
+  assert.match(message, /Lucro líquido do dia: não apurado \(relatório incompleto\)/);
+  assert.doesNotMatch(message, /Lucro bruto de balcão do dia: R\$/);
+  assert.doesNotMatch(message, /Lucro líquido do dia: R\$/);
+});
+
+test("OS aberta com sinal não entra no fechamento e SEM REPARO também não", () => {
+  const openDeposit = cashDayClose(day26({
+    osLista: [
+      OS_13844,
+      { id: "40", codigo: "13940", nome_situacao: "Em andamento", valor_total: "400.00", valor_custo: "80.00" },
+    ],
+    recebimentos: [
+      ...RECEBIMENTOS_26,
+      { descricao: "Ordem de serviço de nº 13940", valor: "100.00", taxa_operadora: "0.00", taxa_banco: "0.00", valor_total: "100.00", liquidado: "1", data_liquidacao: "2026-12-26" },
+    ],
+  }));
+  assert.equal(openDeposit.osSales, 780);
+
+  const noRepair = cashDayClose(day26({
+    osLista: [
+      OS_13844,
+      { id: "41", codigo: "13941", data_saida: "2026-12-26", nome_situacao: "SEM REPARO", valor_total: "90.00", valor_custo: "10.00" },
+    ],
+  }));
+  assert.equal(noRepair.osSales, 780);
+});
+
+test("tipo O.S. e linha sem tipo com código de OS não entram no balcão", () => {
+  const dotted = cashDayClose(day26({
+    vendas: {
+      data: {
+        itens: [
+          ...PV_26,
+          { ...OS_13851_VENDA, tipo: "O.S." },
+        ],
+      },
+    },
+  }));
+  assert.equal(dotted.sales, 349.8);
+  assert.equal(dotted.osSales, 780);
+
+  const untyped = cashDayClose(day26({
+    vendas: {
+      data: {
+        itens: [
+          ...PV_26,
+          { id: "13851", codigo: "13851", valor_total: "280.00", valor_custo: "65.00" },
+        ],
+      },
+    },
+  }));
+  assert.equal(untyped.sales, 349.8);
+  assert.equal(untyped.osSales, 780);
+  assert.equal(untyped.daySales, 1129.8);
+});
+
+test("custo parcial das peças fica sem valor", () => {
+  const partial = cellTechOrderMoney({
+    valor_total: "300.00",
+    produtos: [
+      { produto: { quantidade: "1", valor_custo: "50.00", valor_total: "100.00" } },
+      { produto: { quantidade: "1", valor_total: "200.00" } },
+    ],
+  });
+  assert.equal(partial.partsCost, null);
+  assert.equal(partial.profit, null);
+  const zeroOk = cellTechOrderMoney({
+    valor_total: "80.00",
+    produtos: [
+      { quantidade: "1", valor_custo: "0.00", valor_total: "30.00" },
+      { quantidade: "1", valor_custo: "10.00", valor_total: "50.00" },
+    ],
+  });
+  assert.equal(zeroOk.partsCost, 10);
+  assert.equal(zeroOk.profit, 70);
 });
 
 test("semana continua somando OS uma vez e o mês segue no DRE", () => {
