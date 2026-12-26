@@ -701,6 +701,7 @@ export type CellTechCashDayReports = {
   pagamentosOk: boolean;
   vendasOk: boolean;
   osListaOk: boolean;
+  osOk: boolean;
 };
 
 export async function loadCashDayReports(
@@ -760,6 +761,7 @@ export async function loadCashDayReports(
     pagamentosOk: pagamentos.ok,
     vendasOk: vendasReport.ok,
     osListaOk: listed.ok,
+    osOk: osReport.ok,
   };
 }
 

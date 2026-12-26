@@ -523,10 +523,11 @@ export function cellTechOrderMoney(row: Record<string, unknown>): { partsCost: n
   const header = parseGestaoMoney(row.valor_liquido ?? row.valor_total ?? row.total);
   const revenue = header ?? (sawSale ? lineSaleTotal : null);
   const serviceHasPrice = services.some((item) => lineSale(item) != null);
-  if (!sawCost && !missingCost && products.length > 0) {
+  if (!sawCost && products.length > 0) {
     const headerCost = parseGestaoMoney(row.valor_custo ?? row.custo_total ?? row.custo);
     if (headerCost != null) {
       sawCost = true;
+      missingCost = false;
       cost = headerCost;
     }
   }
@@ -1042,6 +1043,7 @@ export type CellTechCashDayInput = {
   pagamentosOk?: boolean;
   vendasOk?: boolean;
   osListaOk?: boolean;
+  osOk?: boolean;
   doneSituationIds?: readonly string[];
 };
 
@@ -1176,7 +1178,8 @@ function rowDay(row: Record<string, unknown>, keys: string[]): string | null {
 }
 
 function osSituationName(row: Record<string, unknown>): string {
-  return pickText(row, ["nome_situacao", "situacao_nome", "situacao"]);
+  return nestedName(row, "situacao", ["situacao_id"], ["nome_situacao", "situacao_nome"]).name
+    || pickText(row, ["situacao"]);
 }
 
 function osLooksCancelled(row: Record<string, unknown>): boolean {
@@ -1189,6 +1192,24 @@ function osLooksClosed(row: Record<string, unknown>, doneSituationIds: readonly 
   if (situationId && doneSituationIds.includes(situationId)) return true;
   if (DONE_NAME.test(osSituationName(row))) return true;
   return Boolean(parseGestaoMoment(row.data_conclusao ?? row.data_finalizacao));
+}
+
+function osHasCloseSignal(row: Record<string, unknown>): boolean {
+  const situation = nestedName(row, "situacao", ["situacao_id"], ["nome_situacao", "situacao_nome"]);
+  return Boolean(
+    situation.id
+    || situation.name
+    || osSituationName(row)
+    || parseGestaoMoment(row.data_conclusao ?? row.data_finalizacao),
+  );
+}
+
+/** Linha de venda sem situação ainda entra. Com situação aberta, SEM REPARO ou saída de outro dia, fica de fora. */
+function osSaleCountsOnCloseDay(row: Record<string, unknown>, dayKey: string, doneSituationIds: readonly string[]): boolean {
+  if (osLooksCancelled(row) || situationIsNoRepair(osSituationName(row))) return false;
+  if (osHasCloseSignal(row) && !osLooksClosed(row, doneSituationIds)) return false;
+  const exit = osExitDay(row);
+  return !exit || !dayKey || exit === dayKey;
 }
 
 function osHasProductPayload(row: Record<string, unknown>): boolean {
@@ -1333,7 +1354,6 @@ function applyOsDetails(rows: Record<string, unknown>[], details: unknown): Reco
   if (extras.length === 0) return rows;
   const byKey = new Map<string, Record<string, unknown>>();
   for (const extra of extras) {
-    if (osLooksCancelled(extra)) continue;
     for (const key of [osIdentity(extra), pickId(extra, ["id", "ordem_servico_id"]), pickText(extra, ["codigo", "numero"])]) {
       if (!key) continue;
       const previous = byKey.get(key);
@@ -1369,11 +1389,12 @@ function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
     || input.recebimentos != null || input.pagamentos != null;
   if (!hasSplitSource) return null;
 
-  const osFromSales = vendasItems.filter((row) => (
+  const osSaleRows = vendasItems.filter((row) => (
     isOsSale(row) || ((!typed || !saleTipo(row)) && osCodesHint.has(osIdentity(row)))
   ));
-  const counter = typed || osFromSales.length > 0
-    ? vendasItems.filter((row) => !osFromSales.includes(row))
+  const osFromSales = osSaleRows.filter((row) => osSaleCountsOnCloseDay(row, dayKey, doneSituationIds));
+  const counter = typed || osSaleRows.length > 0
+    ? vendasItems.filter((row) => !osSaleRows.includes(row))
     : [];
   const osFromReport = osReportItems.filter((row) => {
     const code = osIdentity(row);
@@ -1385,12 +1406,16 @@ function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
     if (code && paidOsCodes.has(code)) return osPaidOnCloseDay(row, dayKey, doneSituationIds);
     return osListExitOnDay(row, dayKey, doneSituationIds);
   });
-  const osRows = applyOsDetails(mergeOsRows([osFromSales, osFromReport, osFromList]), input.osDetalhes);
+  const osRows = applyOsDetails(
+    applyOsDetails(mergeOsRows([osFromSales, osFromReport, osFromList]), [...osReportItems, ...osListItems]),
+    input.osDetalhes,
+  ).filter((row) => osSaleCountsOnCloseDay(row, dayKey, doneSituationIds));
 
   const vendasComplete = input.vendas != null && input.vendasOk !== false;
   const osListComplete = input.osListaOk !== false;
-  const incomplete = !vendasComplete || !osListComplete;
-  const splitSales = typed || osFromSales.length > 0;
+  const osComplete = input.osOk !== false;
+  const incomplete = !vendasComplete || !osListComplete || !osComplete;
+  const splitSales = typed || osSaleRows.length > 0;
   const salesSum = !vendasComplete
     ? { total: null, complete: false }
     : splitSales

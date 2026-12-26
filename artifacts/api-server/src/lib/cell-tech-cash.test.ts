@@ -631,6 +631,38 @@ test("OS aberta com sinal não entra no fechamento e SEM REPARO também não", (
     ],
   }));
   assert.equal(noRepair.osSales, 780);
+
+  const salesOpen = cashDayClose(day26({
+    vendas: {
+      data: {
+        itens: [
+          ...PV_26,
+          OS_13851_VENDA,
+          { id: "42", codigo: "13942", tipo: "OS", nome_situacao: "Em andamento", valor_total: "150.00", valor_custo: "20.00" },
+        ],
+      },
+    },
+  }));
+  assert.equal(salesOpen.sales, 349.8);
+  assert.equal(salesOpen.osSales, 780);
+
+  const salesNoRepair = cashDayClose(day26({
+    vendas: {
+      data: {
+        itens: [
+          ...PV_26,
+          OS_13851_VENDA,
+          { id: "43", codigo: "13943", tipo: "OS", valor_total: "90.00", valor_custo: "10.00" },
+        ],
+      },
+    },
+    osLista: [
+      OS_13844,
+      { id: "43", codigo: "13943", data_saida: "2026-12-26", situacao: { nome: "SEM REPARO" }, valor_total: "90.00", valor_custo: "10.00" },
+    ],
+  }));
+  assert.equal(salesNoRepair.sales, 349.8);
+  assert.equal(salesNoRepair.osSales, 780);
 });
 
 test("tipo O.S. e linha sem tipo com código de OS não entram no balcão", () => {
@@ -665,6 +697,7 @@ test("tipo O.S. e linha sem tipo com código de OS não entram no balcão", () =
 test("custo parcial das peças fica sem valor", () => {
   const partial = cellTechOrderMoney({
     valor_total: "300.00",
+    valor_custo: "90.00",
     produtos: [
       { produto: { quantidade: "1", valor_custo: "50.00", valor_total: "100.00" } },
       { produto: { quantidade: "1", valor_total: "200.00" } },
@@ -681,6 +714,71 @@ test("custo parcial das peças fica sem valor", () => {
   });
   assert.equal(zeroOk.partsCost, 10);
   assert.equal(zeroOk.profit, 70);
+});
+
+test("linhas sem custo usam o valor_custo do cabeçalho", () => {
+  const headerOnly = cellTechOrderMoney({
+    valor_total: "280.00",
+    valor_custo: "65.00",
+    produtos: [
+      { produto: { quantidade: "1", valor_total: "180.00", nome_produto: "Tela" } },
+      { produto: { quantidade: "1", valor_total: "100.00", nome_produto: "Bateria" } },
+    ],
+  });
+  assert.equal(headerOnly.partsCost, 65);
+  assert.equal(headerOnly.profit, 215);
+
+  const order = parseCellTechOrder({
+    id: "13851",
+    codigo: "13851",
+    nome_cliente: "Cliente",
+    nome_situacao: "CONCRETIZADO O.S",
+    data_conclusao: "2026-12-26",
+    valor_total: "280.00",
+    valor_custo: "65.00",
+    produtos: [{ produto: { quantidade: "1", valor_total: "280.00" } }],
+  }, flags, clock);
+  assert.equal(order?.partsCost, 65);
+  assert.equal(order?.profit, 215);
+  assert.match(buildFinishedMessage(order!), /Custo das peças: R\$\s*65,00/);
+});
+
+test("página seguinte do relatório de OS que falha não fecha o total do dia", async () => {
+  const pageOne = Array.from({ length: 100 }, (_, index) => ({
+    id: String(8000 + index),
+    codigo: String(13000 + index),
+    data_saida: "2026-12-26",
+    nome_situacao: "CONCRETIZADO O.S",
+    valor_total: "10.00",
+    valor_custo: "1.00",
+  }));
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace("/api/", "");
+    const page = url.searchParams.get("pagina") || "1";
+    if (path === "relatorios/vendas") return jsonResponse({ data: { itens: PV_26 } });
+    if (path === "relatorios/produtos_vendidos") return jsonResponse({ data: { itens: [] } });
+    if (path === "relatorios/ordens_servicos" || path === "relatorios/ordens_de_servico") {
+      if (page === "1") {
+        return jsonResponse({ meta: { total_paginas: 2 }, data: { itens: pageOne } });
+      }
+      throw new Error("os relatorio pagina 2 fora");
+    }
+    if (path === "ordens_servicos") return jsonResponse({ data: [] });
+    if (path === "recebimentos" || path === "pagamentos") return jsonResponse({ data: [] });
+    return jsonResponse({ data: [] });
+  };
+  const reports = await loadCashDayReports(creds, "2026-12-26", fetchImpl);
+  assert.equal(reports.osOk, false);
+  assert.equal(reportItemsCount(reports.os), 100);
+  const totals = cashDayClose(reports);
+  assert.equal(totals.osSales, 1000);
+  assert.equal(totals.sales, 349.8);
+  assert.equal(totals.daySales, null);
+  assert.equal(totals.grossProfit, null);
+  assert.equal(totals.netProfit, null);
+  assert.equal(totals.incomplete, true);
+  assert.match(buildCashCloseMessage("2026-12-26", "Caixa", totals), /relatório do dia veio incompleto/);
 });
 
 test("semana continua somando OS uma vez e o mês segue no DRE", () => {
