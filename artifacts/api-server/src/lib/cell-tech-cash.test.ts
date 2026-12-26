@@ -328,7 +328,7 @@ function reportItemsCount(body: unknown): number {
   return root?.data?.itens?.length ?? 0;
 }
 
-test("loadOsByCodes fica só com o código pedido e a lista de saída para se a API vazar outro dia", async () => {
+test("loadOsByCodes fica só com o código pedido e a lista de saída segue depois de página com outro dia", async () => {
   const calls: string[] = [];
   const leaked = Array.from({ length: 100 }, (_, index) => ({
     id: String(9000 + index),
@@ -361,9 +361,16 @@ test("loadOsByCodes fica só com o código pedido e a lista de saída para se a 
           ],
         });
       }
+      const page = url.searchParams.get("pagina") || "1";
+      if (page === "1") {
+        return jsonResponse({
+          meta: { total_paginas: 2, pagina: 1 },
+          data: leaked,
+        });
+      }
       return jsonResponse({
-        meta: { total_paginas: 8, pagina: 1 },
-        data: leaked,
+        meta: { total_paginas: 2, pagina: 2 },
+        data: [OS_13844],
       });
     }
     if (path.startsWith("ordens_servicos/")) {
@@ -394,7 +401,7 @@ test("loadOsByCodes fica só com o código pedido e a lista de saída para se a 
   assert.equal(reports.osLista.some((row) => String(row.codigo) === "10001"), false);
   assert.equal(reports.osLista.some((row) => String(row.codigo) === "13844"), true);
   assert.equal(reports.osLista.some((row) => String(row.codigo) === "11000"), false);
-  assert.equal(calls.filter((call) => call.includes("/ordens_servicos?") && call.includes("data_inicio_e=")).length, 1);
+  assert.equal(calls.filter((call) => call.includes("/ordens_servicos?") && call.includes("data_inicio_e=")).length, 2);
   const totals = cashDayClose(reports);
   assert.equal(totals.osSales, 780);
   assert.equal(totals.fees, 37.75);

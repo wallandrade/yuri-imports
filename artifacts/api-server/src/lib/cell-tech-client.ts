@@ -636,13 +636,7 @@ async function listOsByExitDay(
         limite: String(PAGE_LIMIT),
       }, fetchImpl);
       const chunk = unwrapRows(body);
-      const matched = chunk.filter((row) => osExitDay(row) === dayKey);
-      rows.push(...matched);
-      const leaked = chunk.some((row) => {
-        const exit = osExitDay(row);
-        return exit != null && exit !== dayKey;
-      });
-      if (chunk.length === 0 || matched.length === 0 || leaked) break;
+      rows.push(...chunk.filter((row) => osExitDay(row) === dayKey));
       const meta = reportMeta(body);
       const totalPages = Number(meta?.total_paginas ?? 0);
       if (chunk.length < PAGE_LIMIT) break;
