@@ -11,7 +11,7 @@ import {
   buildCellTechStalledMessage,
   CELL_TECH_QUEUE_SLOT,
   CELL_TECH_STALLED_SLOT,
-  cashDayTotals,
+  cashDayClose,
   cashTotalsKeyList,
   cellTechAutomaticCloses,
   deliverMonthClose,
@@ -345,8 +345,8 @@ async function sendCashCloses(settings: CellTechSettings, dayKey: string, readNo
   let sent = 0;
   if (pending.length > 0) {
     const reports = await loadCashDayReports(settings, dayKey);
-    const totals = cashDayTotals(reports.vendas, reports.produtos, reports.os);
-    if (totals.salesProfit == null || totals.osProfit == null) {
+    const totals = cashDayClose(reports);
+    if (totals.grossProfit == null || totals.netProfit == null || totals.osSales == null) {
       console.warn(
         "[Cell Tech] lucro do caixa sem campo. vendas:",
         cashTotalsKeyList(reports.vendas),

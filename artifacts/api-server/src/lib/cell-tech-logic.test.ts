@@ -423,12 +423,17 @@ test("caixa fechado manda os quatro números do dia", () => {
   assert.equal(fromCards.salesProfit, 25.5);
   const message = buildCashCloseMessage("2026-11-07", "Turno da tarde", totals);
   assert.match(message, /Caixa fechado/);
-  assert.match(message, /Vendas do dia: R\$\s*2\.000,00/);
-  assert.match(message, /Lucro líquido do dia: R\$\s*640,25/);
+  assert.match(message, /Vendas de balcão do dia: R\$\s*2\.000,00/);
+  assert.match(message, /Lucro bruto de balcão do dia: R\$\s*640,25/);
   assert.match(message, /Vendas de OS do dia: R\$\s*800,00/);
-  assert.match(message, /Lucro líquido de OS do dia: R\$\s*210,00/);
+  assert.match(message, /Lucro bruto de OS do dia: R\$\s*210,00/);
+  assert.match(message, /Lucro bruto do dia:/);
+  assert.doesNotMatch(message, /Lucro líquido do dia: R\$/);
+  assert.match(message, /Lucro líquido do dia: não apurado/);
   const missing = buildCashCloseMessage("2026-11-07", "Turno da tarde", {
     sales: null, salesProfit: null, osSales: null, osProfit: null,
+    daySales: null, costs: null, fees: null, expenses: null, grossProfit: null, netProfit: null,
+    feesKnown: false, expensesKnown: false,
   });
   assert.match(missing, /não veio no relatório/);
   assert.equal(isLastDayOfMonth("2026-11-30"), true);

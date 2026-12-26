@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { cellTechGestaoFailureCounts, recordCellTechGestao } from "./cell-tech-status";
 import {
   addDays,
+  cellTechOrderMoney,
   closedCashBoxes,
   monthBounds,
+  osCodeFromRecebimento,
   parseCellTechOrder,
+  reportItems,
   saoPauloClock,
   unwrapRows,
   type CellTechCashBox,
@@ -306,13 +309,16 @@ async function firstReport(
   from: string,
   to: string,
   fetchImpl: typeof fetch,
+  extra: Record<string, string> = {},
+  limite = "1",
 ): Promise<unknown | null> {
   for (const slug of slugs) {
     try {
       return await gestaoGet(creds, `relatorios/${slug}`, {
         data_inicio: from,
         data_fim: to,
-        limite: "1",
+        limite,
+        ...extra,
       }, fetchImpl);
     } catch (error) {
       if (error instanceof GestaoClickError && error.status === 404) continue;
@@ -320,6 +326,93 @@ async function firstReport(
     }
   }
   return null;
+}
+
+function reportMeta(body: unknown): Record<string, unknown> | null {
+  const root = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  const meta = root?.meta;
+  return meta && typeof meta === "object" && !Array.isArray(meta) ? meta as Record<string, unknown> : null;
+}
+
+function mergeReportPages(pages: unknown[]): unknown {
+  if (pages.length === 0) return null;
+  const first = pages[0];
+  const itens = pages.flatMap((page) => reportItems(page));
+  const root = first && typeof first === "object" && !Array.isArray(first) ? { ...(first as Record<string, unknown>) } : { data: {} };
+  const data = root.data && typeof root.data === "object" && !Array.isArray(root.data)
+    ? { ...(root.data as Record<string, unknown>), itens }
+    : { itens };
+  return { ...root, data };
+}
+
+async function pagedReport(
+  creds: CellTechCredentials,
+  slugs: string[],
+  query: Record<string, string>,
+  fetchImpl: typeof fetch,
+): Promise<unknown | null> {
+  for (const slug of slugs) {
+    try {
+      const pages: unknown[] = [];
+      for (let page = 1; page <= MAX_PAGES; page += 1) {
+        const body = await gestaoGet(creds, `relatorios/${slug}`, {
+          ...query,
+          pagina: String(page),
+          limite: String(PAGE_LIMIT),
+        }, fetchImpl);
+        pages.push(body);
+        const chunk = reportItems(body);
+        const meta = reportMeta(body);
+        const totalPages = Number(meta?.total_paginas ?? 0);
+        if (chunk.length < PAGE_LIMIT) break;
+        if (totalPages > 0 && page >= totalPages) break;
+      }
+      return mergeReportPages(pages);
+    } catch (error) {
+      if (error instanceof GestaoClickError && error.status === 404) continue;
+      throw error;
+    }
+  }
+  return null;
+}
+
+async function pagedList(
+  creds: CellTechCredentials,
+  path: string,
+  query: Record<string, string>,
+  fetchImpl: typeof fetch,
+): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const body = await gestaoGet(creds, path, {
+      ...query,
+      pagina: String(page),
+      limite: String(PAGE_LIMIT),
+    }, fetchImpl);
+    const chunk = unwrapRows(body);
+    rows.push(...chunk);
+    const meta = reportMeta(body);
+    const totalPages = Number(meta?.total_paginas ?? 0);
+    if (chunk.length < PAGE_LIMIT) break;
+    if (totalPages > 0 && page >= totalPages) break;
+  }
+  return rows;
+}
+
+function lookbackStart(dayKey: string): string {
+  return addDays(dayKey, -360);
+}
+
+function osRowId(row: Record<string, unknown>): string {
+  return String(row.id ?? row.ordem_servico_id ?? "").trim();
+}
+
+function osRowCode(row: Record<string, unknown>): string {
+  return String(row.codigo ?? row.numero ?? "").trim();
+}
+
+function osHasCost(row: Record<string, unknown>): boolean {
+  return cellTechOrderMoney(row).partsCost != null;
 }
 
 function unwrapCashRows(body: unknown): Record<string, unknown>[] {
@@ -418,15 +511,157 @@ async function reportOrEmpty(
   }
 }
 
+async function reportPagesOrEmpty(
+  creds: CellTechCredentials,
+  slugs: string[],
+  query: Record<string, string>,
+  fetchImpl: typeof fetch,
+  label: string,
+): Promise<unknown | null> {
+  try {
+    return await pagedReport(creds, slugs, query, fetchImpl);
+  } catch (error) {
+    console.error(`[Cell Tech] ${label}:`, error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+async function listOrEmpty(
+  creds: CellTechCredentials,
+  path: string,
+  query: Record<string, string>,
+  fetchImpl: typeof fetch,
+  label: string,
+): Promise<{ rows: Record<string, unknown>[]; ok: boolean }> {
+  try {
+    return { rows: await pagedList(creds, path, query, fetchImpl), ok: true };
+  } catch (error) {
+    console.error(`[Cell Tech] ${label}:`, error instanceof Error ? error.message : error);
+    return { rows: [], ok: false };
+  }
+}
+
+async function loadOsDetailsForCost(
+  creds: CellTechCredentials,
+  rows: Record<string, unknown>[],
+  fetchImpl: typeof fetch,
+): Promise<Record<string, unknown>[]> {
+  const details: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (osHasCost(row)) continue;
+    const id = osRowId(row);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    try {
+      const detail = await loadGestaoOrderDetail(creds, id, fetchImpl);
+      if (detail) details.push(detail);
+    } catch (error) {
+      console.error("[Cell Tech] custo da OS no caixa:", error instanceof Error ? error.message : error);
+    }
+  }
+  return details;
+}
+
+async function loadOsByCodes(
+  creds: CellTechCredentials,
+  codes: string[],
+  known: Record<string, unknown>[],
+  fetchImpl: typeof fetch,
+): Promise<Record<string, unknown>[]> {
+  const have = new Set(known.map(osRowCode).filter(Boolean));
+  const found: Record<string, unknown>[] = [];
+  for (const code of codes) {
+    if (!code || have.has(code)) continue;
+    have.add(code);
+    try {
+      const rows = await pagedList(creds, "ordens_servicos", { codigo: code }, fetchImpl);
+      found.push(...rows);
+    } catch (error) {
+      console.error("[Cell Tech] OS liquidada no caixa:", error instanceof Error ? error.message : error);
+    }
+  }
+  return found;
+}
+
+export type CellTechCashDayReports = {
+  dayKey: string;
+  vendas: unknown;
+  produtos: unknown;
+  os: unknown;
+  osSaida: unknown;
+  osLista: Record<string, unknown>[];
+  osDetalhes: Record<string, unknown>[];
+  recebimentos: Record<string, unknown>[];
+  pagamentos: Record<string, unknown>[];
+  recebimentosOk: boolean;
+  pagamentosOk: boolean;
+};
+
 export async function loadCashDayReports(
   creds: CellTechCredentials,
   dayKey: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ vendas: unknown; produtos: unknown; os: unknown }> {
-  const vendas = await reportOrEmpty(creds, SALES_REPORTS, dayKey, dayKey, fetchImpl);
-  const produtos = await reportOrEmpty(creds, PRODUCT_REPORTS, dayKey, dayKey, fetchImpl);
-  const os = await reportOrEmpty(creds, OS_REPORTS, dayKey, dayKey, fetchImpl);
-  return { vendas, produtos, os };
+): Promise<CellTechCashDayReports> {
+  const vendas = await reportPagesOrEmpty(creds, SALES_REPORTS, {
+    data_inicio: dayKey,
+    data_fim: dayKey,
+  }, fetchImpl, "relatório de vendas do caixa");
+  const produtos = await reportPagesOrEmpty(creds, PRODUCT_REPORTS, {
+    data_inicio: dayKey,
+    data_fim: dayKey,
+  }, fetchImpl, "relatório de produtos do caixa");
+  const os = await reportPagesOrEmpty(creds, OS_REPORTS, {
+    data_inicio: dayKey,
+    data_fim: dayKey,
+  }, fetchImpl, "relatório de OS do caixa");
+  const lookback = lookbackStart(dayKey);
+  const osSaida = await reportPagesOrEmpty(creds, OS_REPORTS, {
+    data_inicio: lookback,
+    data_fim: dayKey,
+    saida_inicio: dayKey,
+    saida_fim: dayKey,
+  }, fetchImpl, "relatório de OS com saída no dia");
+  const listed = await listOrEmpty(creds, "ordens_servicos", {
+    data_inicio_e: dayKey,
+    data_fim_e: dayKey,
+  }, fetchImpl, "lista de OS com saída no dia");
+  const recebimentos = await listOrEmpty(creds, "recebimentos", {
+    data_inicio: dayKey,
+    data_fim: dayKey,
+    liquidado: "pg",
+  }, fetchImpl, "recebimentos do caixa");
+  const pagamentos = await listOrEmpty(creds, "pagamentos", {
+    data_inicio: dayKey,
+    data_fim: dayKey,
+    liquidado: "pg",
+  }, fetchImpl, "pagamentos do caixa");
+  const paidCodes = recebimentos.rows.map(osCodeFromRecebimento).filter(Boolean);
+  const fromCodes = await loadOsByCodes(
+    creds,
+    paidCodes,
+    [...reportItems(os), ...reportItems(osSaida), ...listed.rows],
+    fetchImpl,
+  );
+  const osLista = [...listed.rows, ...fromCodes];
+  const osDetalhes = await loadOsDetailsForCost(
+    creds,
+    [...reportItems(os), ...reportItems(osSaida), ...osLista, ...reportItems(vendas).filter((row) => String(row.tipo ?? "").toUpperCase() === "OS")],
+    fetchImpl,
+  );
+  return {
+    dayKey,
+    vendas,
+    produtos,
+    os,
+    osSaida,
+    osLista,
+    osDetalhes,
+    recebimentos: recebimentos.rows,
+    pagamentos: pagamentos.rows,
+    recebimentosOk: recebimentos.ok,
+    pagamentosOk: pagamentos.ok,
+  };
 }
 
 export async function loadCashMonthReports(
