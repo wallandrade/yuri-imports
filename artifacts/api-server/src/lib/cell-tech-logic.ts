@@ -1271,12 +1271,22 @@ function mergeOsRows(groups: Record<string, unknown>[][]): Record<string, unknow
   return [...byKey.values()];
 }
 
-function osClosedOnDay(row: Record<string, unknown>, dayKey: string): boolean {
-  if (!dayKey) return osLooksClosed(row);
-  const exit = rowDay(row, ["data_saida", "data_conclusao", "data_finalizacao"]);
-  if (exit && exit !== dayKey) return false;
-  if (exit === dayKey) return osLooksClosed(row);
-  return osLooksClosed(row);
+function osExitDay(row: Record<string, unknown>): string | null {
+  return rowDay(row, ["data_saida", "data_conclusao", "data_finalizacao"]);
+}
+
+/** Relatório de OS do próprio dia: sem data de saída ainda vale, se a OS estiver fechada. */
+function osReportClosedOnDay(row: Record<string, unknown>, dayKey: string): boolean {
+  if (!osLooksClosed(row)) return false;
+  if (!dayKey) return true;
+  const exit = osExitDay(row);
+  return exit == null || exit === dayKey;
+}
+
+/** Lista de OS: só entra com data de saída igual ao dia. Sem data, fica de fora. */
+function osListExitOnDay(row: Record<string, unknown>, dayKey: string): boolean {
+  if (!dayKey || !osLooksClosed(row)) return false;
+  return osExitDay(row) === dayKey;
 }
 
 function detailRows(body: unknown): Record<string, unknown>[] {
@@ -1287,7 +1297,18 @@ function detailRows(body: unknown): Record<string, unknown>[] {
 function applyOsDetails(rows: Record<string, unknown>[], details: unknown): Record<string, unknown>[] {
   const extras = detailRows(details);
   if (extras.length === 0) return rows;
-  return mergeOsRows([rows, extras]);
+  const byKey = new Map<string, Record<string, unknown>>();
+  for (const extra of extras) {
+    if (osLooksCancelled(extra)) continue;
+    const key = osIdentity(extra);
+    if (!key) continue;
+    const previous = byKey.get(key);
+    byKey.set(key, previous ? { ...previous, ...extra } : extra);
+  }
+  return rows.map((row) => {
+    const extra = byKey.get(osIdentity(row));
+    return extra ? { ...row, ...extra } : row;
+  });
 }
 
 function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
@@ -1295,15 +1316,14 @@ function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
   const vendasItems = reportItems(input.vendas);
   const typed = vendasItems.some((row) => saleTipo(row) !== "");
   const osReportItems = reportItems(input.os);
-  const osExitItems = reportItems(input.osSaida);
   const osListItems = Array.isArray(input.osLista) ? detailRows(input.osLista) : reportItems(input.osLista);
   const receipts = financeRows(input.recebimentos).filter((row) => financeLiquidated(row) && financeOnDay(row, dayKey));
   const payments = financeRows(input.pagamentos).filter((row) => financeLiquidated(row) && financeOnDay(row, dayKey));
   const paidOsCodes = new Set(receipts.map(osCodeFromRecebimento).filter(Boolean));
   const osCodesHint = new Set(
-    [...osReportItems, ...osExitItems, ...osListItems].map(osIdentity).filter(Boolean),
+    [...osReportItems, ...osListItems].map(osIdentity).filter(Boolean),
   );
-  const hasSplitSource = typed || osExitItems.length > 0 || osListItems.length > 0 || paidOsCodes.size > 0
+  const hasSplitSource = typed || osListItems.length > 0 || paidOsCodes.size > 0
     || input.recebimentos != null || input.pagamentos != null;
   if (!hasSplitSource) return null;
 
@@ -1311,12 +1331,17 @@ function cashFromItems(input: CellTechCashDayInput): CellTechCashTotals | null {
   const counter = typed || osFromSales.length > 0
     ? vendasItems.filter((row) => !osFromSales.includes(row))
     : [];
-  const osFromExit = [...osReportItems, ...osExitItems, ...osListItems].filter((row) => {
+  const osFromReport = osReportItems.filter((row) => {
     const code = osIdentity(row);
     if (code && paidOsCodes.has(code)) return !osLooksCancelled(row);
-    return osClosedOnDay(row, dayKey);
+    return osReportClosedOnDay(row, dayKey);
   });
-  const osRows = applyOsDetails(mergeOsRows([osFromSales, osFromExit]), input.osDetalhes);
+  const osFromList = osListItems.filter((row) => {
+    const code = osIdentity(row);
+    if (code && paidOsCodes.has(code)) return !osLooksCancelled(row);
+    return osListExitOnDay(row, dayKey);
+  });
+  const osRows = applyOsDetails(mergeOsRows([osFromSales, osFromReport, osFromList]), input.osDetalhes);
 
   const splitSales = typed || osFromSales.length > 0;
   const salesSum = splitSales

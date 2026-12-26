@@ -70,8 +70,7 @@ function day26(extra: Partial<CellTechCashDayInput> = {}): CellTechCashDayInput 
       },
     },
     produtos: { data: { totais: { custo_total: "78.78" }, itens: [] } },
-    os: { data: { totais: { total: "280.00", custo: "65.00" }, itens: [{ ...OS_13851_VENDA, data_entrada: "2026-12-26", data_saida: "2026-12-26", nome_situacao: "CONCRETIZADO O.S" }] } },
-    osSaida: { data: { itens: [OS_13844] } },
+    os: { data: { totais: { total: "280.00", custo: "65.00" }, itens: [{ ...OS_13851_VENDA, data_entrada: "2026-12-26", nome_situacao: "CONCRETIZADO O.S" }] } },
     osLista: [OS_13844],
     osDetalhes: [OS_13844],
     recebimentos: RECEBIMENTOS_26,
@@ -188,18 +187,56 @@ test("despesa paga no dia entra no líquido e falha parcial não chama bruto de 
 
 test("OS aberta com saída prevista hoje não entra no caixa", () => {
   const totals = cashDayClose(day26({
-    osSaida: {
-      data: {
-        itens: [
-          OS_13844,
-          { id: "9", codigo: "13999", data_saida: "2026-12-26", nome_situacao: "Em andamento", valor_total: "90.00", valor_custo: "10.00" },
-        ],
-      },
-    },
-    osLista: [OS_13844],
+    osLista: [
+      OS_13844,
+      { id: "9", codigo: "13999", data_saida: "2026-12-26", nome_situacao: "Em andamento", valor_total: "90.00", valor_custo: "10.00" },
+    ],
   }));
   assert.equal(totals.osSales, 780);
   assert.equal(totals.daySales, 1129.8);
+});
+
+test("osDetalhes não adiciona OS de outro dia e osLista sem saída de hoje fica de fora", () => {
+  const oldClosed = {
+    id: "1",
+    codigo: "13000",
+    data_entrada: "2026-11-01",
+    nome_situacao: "CONCRETIZADO O.S",
+    valor_total: "999.00",
+    valor_custo: "10.00",
+  };
+  const otherDay = {
+    id: "2",
+    codigo: "13001",
+    data_saida: "2026-12-20",
+    nome_situacao: "CONCRETIZADO O.S",
+    valor_total: "150.00",
+    valor_custo: "20.00",
+  };
+  const totals = cashDayClose(day26({
+    osLista: [OS_13844, oldClosed, otherDay],
+    osDetalhes: [OS_13844, oldClosed, otherDay],
+    osSaida: { data: { itens: [oldClosed, otherDay] } },
+  }));
+  assert.equal(totals.osSales, 780);
+  assert.equal(totals.daySales, 1129.8);
+  assert.equal(totals.costs, 343.78);
+});
+
+test("lançamento não liquidado não entra nas taxas nem nas despesas", () => {
+  const totals = cashDayClose(day26({
+    recebimentos: [
+      ...RECEBIMENTOS_26,
+      { descricao: "Venda pendente", valor: "80.00", taxa_operadora: "9.99", taxa_banco: "0.00", valor_total: "70.01", liquidado: "0", data_liquidacao: "2026-12-26" },
+    ],
+    pagamentos: [
+      { descricao: "Aluguel", valor: "40.00", valor_total: "40.00", liquidado: "1", data_liquidacao: "2026-12-26" },
+      { descricao: "Conta aberta", valor: "70.00", valor_total: "70.00", liquidado: "0", data_liquidacao: "2026-12-26" },
+    ],
+  }));
+  assert.equal(totals.fees, 37.75);
+  assert.equal(totals.expenses, 40);
+  assert.equal(totals.netProfit, 708.27);
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -237,23 +274,27 @@ test("loadCashDayReports pagina vendas, busca OS pela saída e não quebra com f
       return jsonResponse({ data: { totais: { custo_total: "78.78" }, itens: [] } });
     }
     if (path === "relatorios/ordens_servicos" || path === "relatorios/ordens_de_servico") {
-      if (url.searchParams.get("saida_inicio") === "2026-12-26") {
-        assert.equal(url.searchParams.get("data_inicio"), "2025-12-31");
-        return jsonResponse({ data: { itens: [OS_13844] } });
-      }
-      return jsonResponse({ data: { itens: [{ ...OS_13851_VENDA, nome_situacao: "CONCRETIZADO O.S", data_saida: "2026-12-26" }] } });
+      assert.equal(url.searchParams.has("saida_inicio"), false);
+      assert.equal(url.searchParams.get("data_inicio"), "2026-12-26");
+      return jsonResponse({ data: { itens: [{ ...OS_13851_VENDA, nome_situacao: "CONCRETIZADO O.S" }] } });
     }
     if (path === "ordens_servicos") {
-      if (url.searchParams.get("codigo") === "13844") return jsonResponse({ data: [OS_13844] });
+      if (url.searchParams.get("codigo") === "13844") {
+        assert.equal(url.searchParams.get("limite"), "20");
+        assert.equal(url.searchParams.get("pagina"), "1");
+        return jsonResponse({ data: [OS_13844] });
+      }
       return jsonResponse({ data: [OS_13844] });
     }
     if (path === "ordens_servicos/13851" || path === "ordens_servicos/422149011") {
       return jsonResponse({ data: path.endsWith("13851") ? { ...OS_13851_VENDA, produtos: [{ produto: { quantidade: "1", valor_custo: "65.00", valor_total: "280.00" } }] } : OS_13844 });
     }
     if (path === "recebimentos") {
+      assert.equal(url.searchParams.has("liquidado"), false);
       return jsonResponse({ data: RECEBIMENTOS_26, meta: { total_paginas: 1 } });
     }
     if (path === "pagamentos") {
+      assert.equal(url.searchParams.has("liquidado"), false);
       throw new Error("pagamentos fora");
     }
     return jsonResponse({ data: [] });
@@ -264,8 +305,10 @@ test("loadCashDayReports pagina vendas, busca OS pela saída e não quebra com f
   assert.equal(reports.pagamentosOk, false);
   assert.equal(reports.recebimentosOk, true);
   assert.ok(calls.some((call) => call.includes("relatorios/vendas") && call.includes("pagina=2") && call.includes("limite=100")));
-  assert.ok(calls.some((call) => call.includes("saida_inicio=2026-12-26") && call.includes("saida_fim=2026-12-26")));
+  assert.equal(calls.some((call) => call.includes("saida_inicio=")), false);
   assert.ok(calls.some((call) => call.includes("/recebimentos")));
+  assert.ok(calls.some((call) => call.includes("/pagamentos")));
+  assert.equal(calls.some((call) => call.includes("liquidado=")), false);
   assert.equal(calls.some((call) => call.includes("limite=1&") || call.endsWith("limite=1")), false);
 
   const totals = cashDayClose(reports);
@@ -283,6 +326,80 @@ function reportItemsCount(body: unknown): number {
   const root = body && typeof body === "object" ? body as { data?: { itens?: unknown[] } } : null;
   return root?.data?.itens?.length ?? 0;
 }
+
+test("loadOsByCodes fica só com o código pedido e a lista de saída para se a API vazar outro dia", async () => {
+  const calls: string[] = [];
+  const leaked = Array.from({ length: 100 }, (_, index) => ({
+    id: String(9000 + index),
+    codigo: String(11000 + index),
+    data_saida: "2026-12-01",
+    nome_situacao: "CONCRETIZADO O.S",
+    valor_total: "10.00",
+    valor_custo: "1.00",
+  }));
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    calls.push(`${url.pathname}?${url.searchParams.toString()}`);
+    const path = url.pathname.replace("/api/", "");
+    if (path === "relatorios/vendas") {
+      return jsonResponse({ data: { itens: [...PV_26, OS_13851_VENDA] } });
+    }
+    if (path === "relatorios/produtos_vendidos") {
+      return jsonResponse({ data: { totais: { custo_total: "78.78" }, itens: [] } });
+    }
+    if (path === "relatorios/ordens_servicos" || path === "relatorios/ordens_de_servico") {
+      return jsonResponse({ data: { itens: [{ ...OS_13851_VENDA, nome_situacao: "CONCRETIZADO O.S" }] } });
+    }
+    if (path === "ordens_servicos") {
+      if (url.searchParams.get("codigo")) {
+        assert.equal(url.searchParams.get("limite"), "20");
+        return jsonResponse({
+          data: [
+            { id: "8", codigo: "10001", data_saida: "2026-12-26", nome_situacao: "CONCRETIZADO O.S", valor_total: "999.00", valor_custo: "1.00" },
+            OS_13844,
+          ],
+        });
+      }
+      return jsonResponse({
+        meta: { total_paginas: 8, pagina: 1 },
+        data: leaked,
+      });
+    }
+    if (path.startsWith("ordens_servicos/")) {
+      return jsonResponse({ data: OS_13844 });
+    }
+    if (path === "recebimentos") {
+      assert.equal(url.searchParams.has("liquidado"), false);
+      return jsonResponse({
+        data: [
+          ...RECEBIMENTOS_26,
+          { descricao: "Venda aberta", valor: "15.00", taxa_operadora: "1.00", valor_total: "14.00", liquidado: "0", data_liquidacao: "2026-12-26" },
+        ],
+      });
+    }
+    if (path === "pagamentos") {
+      assert.equal(url.searchParams.has("liquidado"), false);
+      return jsonResponse({
+        data: [
+          { descricao: "Pago", valor: "12.00", valor_total: "12.00", liquidado: "1", data_liquidacao: "2026-12-26" },
+          { descricao: "Aberto", valor: "90.00", valor_total: "90.00", liquidado: "0", data_liquidacao: "2026-12-26" },
+        ],
+      });
+    }
+    return jsonResponse({ data: [] });
+  };
+
+  const reports = await loadCashDayReports(creds, "2026-12-26", fetchImpl);
+  assert.equal(reports.osLista.some((row) => String(row.codigo) === "10001"), false);
+  assert.equal(reports.osLista.some((row) => String(row.codigo) === "13844"), true);
+  assert.equal(reports.osLista.some((row) => String(row.codigo) === "11000"), false);
+  assert.equal(calls.filter((call) => call.includes("/ordens_servicos?") && call.includes("data_inicio_e=")).length, 1);
+  const totals = cashDayClose(reports);
+  assert.equal(totals.osSales, 780);
+  assert.equal(totals.fees, 37.75);
+  assert.equal(totals.expenses, 12);
+  assert.equal(totals.netProfit, 736.27);
+});
 
 test("semana continua somando OS uma vez e o mês segue no DRE", () => {
   const weekSales = cashDayTotals(

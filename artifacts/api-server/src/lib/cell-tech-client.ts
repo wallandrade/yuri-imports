@@ -7,6 +7,7 @@ import {
   monthBounds,
   osCodeFromRecebimento,
   parseCellTechOrder,
+  parseGestaoMoment,
   reportItems,
   saoPauloClock,
   unwrapRows,
@@ -399,10 +400,6 @@ async function pagedList(
   return rows;
 }
 
-function lookbackStart(dayKey: string): string {
-  return addDays(dayKey, -360);
-}
-
 function osRowId(row: Record<string, unknown>): string {
   return String(row.id ?? row.ordem_servico_id ?? "").trim();
 }
@@ -413,6 +410,29 @@ function osRowCode(row: Record<string, unknown>): string {
 
 function osHasCost(row: Record<string, unknown>): boolean {
   return cellTechOrderMoney(row).partsCost != null;
+}
+
+function osDay(row: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const moment = parseGestaoMoment(row[key]);
+    if (moment) return moment.dayKey;
+  }
+  return null;
+}
+
+function osExitDay(row: Record<string, unknown>): string | null {
+  return osDay(row, ["data_saida", "data_conclusao", "data_finalizacao"]);
+}
+
+function osEntryDay(row: Record<string, unknown>): string | null {
+  return osDay(row, ["data_entrada", "data"]);
+}
+
+function osCandidateForDay(row: Record<string, unknown>, dayKey: string, paidCodes: Set<string>): boolean {
+  const code = osRowCode(row);
+  if (code && paidCodes.has(code)) return true;
+  if (osExitDay(row) === dayKey) return true;
+  return osEntryDay(row) === dayKey;
 }
 
 function unwrapCashRows(body: unknown): Record<string, unknown>[] {
@@ -563,6 +583,40 @@ async function loadOsDetailsForCost(
   return details;
 }
 
+async function listOsByExitDay(
+  creds: CellTechCredentials,
+  dayKey: string,
+  fetchImpl: typeof fetch,
+): Promise<{ rows: Record<string, unknown>[]; ok: boolean }> {
+  try {
+    const rows: Record<string, unknown>[] = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const body = await gestaoGet(creds, "ordens_servicos", {
+        data_inicio_e: dayKey,
+        data_fim_e: dayKey,
+        pagina: String(page),
+        limite: String(PAGE_LIMIT),
+      }, fetchImpl);
+      const chunk = unwrapRows(body);
+      const matched = chunk.filter((row) => osExitDay(row) === dayKey);
+      rows.push(...matched);
+      const leaked = chunk.some((row) => {
+        const exit = osExitDay(row);
+        return exit != null && exit !== dayKey;
+      });
+      if (chunk.length === 0 || matched.length === 0 || leaked) break;
+      const meta = reportMeta(body);
+      const totalPages = Number(meta?.total_paginas ?? 0);
+      if (chunk.length < PAGE_LIMIT) break;
+      if (totalPages > 0 && page >= totalPages) break;
+    }
+    return { rows, ok: true };
+  } catch (error) {
+    console.error("[Cell Tech] lista de OS com saída no dia:", error instanceof Error ? error.message : error);
+    return { rows: [], ok: false };
+  }
+}
+
 async function loadOsByCodes(
   creds: CellTechCredentials,
   codes: string[],
@@ -575,8 +629,12 @@ async function loadOsByCodes(
     if (!code || have.has(code)) continue;
     have.add(code);
     try {
-      const rows = await pagedList(creds, "ordens_servicos", { codigo: code }, fetchImpl);
-      found.push(...rows);
+      const body = await gestaoGet(creds, "ordens_servicos", {
+        codigo: code,
+        pagina: "1",
+        limite: "20",
+      }, fetchImpl);
+      found.push(...unwrapRows(body).filter((row) => osRowCode(row) === code));
     } catch (error) {
       console.error("[Cell Tech] OS liquidada no caixa:", error instanceof Error ? error.message : error);
     }
@@ -589,7 +647,6 @@ export type CellTechCashDayReports = {
   vendas: unknown;
   produtos: unknown;
   os: unknown;
-  osSaida: unknown;
   osLista: Record<string, unknown>[];
   osDetalhes: Record<string, unknown>[];
   recebimentos: Record<string, unknown>[];
@@ -615,46 +672,35 @@ export async function loadCashDayReports(
     data_inicio: dayKey,
     data_fim: dayKey,
   }, fetchImpl, "relatório de OS do caixa");
-  const lookback = lookbackStart(dayKey);
-  const osSaida = await reportPagesOrEmpty(creds, OS_REPORTS, {
-    data_inicio: lookback,
-    data_fim: dayKey,
-    saida_inicio: dayKey,
-    saida_fim: dayKey,
-  }, fetchImpl, "relatório de OS com saída no dia");
-  const listed = await listOrEmpty(creds, "ordens_servicos", {
-    data_inicio_e: dayKey,
-    data_fim_e: dayKey,
-  }, fetchImpl, "lista de OS com saída no dia");
+  const listed = await listOsByExitDay(creds, dayKey, fetchImpl);
   const recebimentos = await listOrEmpty(creds, "recebimentos", {
     data_inicio: dayKey,
     data_fim: dayKey,
-    liquidado: "pg",
   }, fetchImpl, "recebimentos do caixa");
   const pagamentos = await listOrEmpty(creds, "pagamentos", {
     data_inicio: dayKey,
     data_fim: dayKey,
-    liquidado: "pg",
   }, fetchImpl, "pagamentos do caixa");
   const paidCodes = recebimentos.rows.map(osCodeFromRecebimento).filter(Boolean);
+  const paidSet = new Set(paidCodes);
   const fromCodes = await loadOsByCodes(
     creds,
     paidCodes,
-    [...reportItems(os), ...reportItems(osSaida), ...listed.rows],
+    [...reportItems(os), ...listed.rows],
     fetchImpl,
   );
   const osLista = [...listed.rows, ...fromCodes];
-  const osDetalhes = await loadOsDetailsForCost(
-    creds,
-    [...reportItems(os), ...reportItems(osSaida), ...osLista, ...reportItems(vendas).filter((row) => String(row.tipo ?? "").toUpperCase() === "OS")],
-    fetchImpl,
-  );
+  const detailCandidates = [
+    ...reportItems(os),
+    ...osLista,
+    ...reportItems(vendas).filter((row) => String(row.tipo ?? "").toUpperCase() === "OS"),
+  ].filter((row) => osCandidateForDay(row, dayKey, paidSet));
+  const osDetalhes = await loadOsDetailsForCost(creds, detailCandidates, fetchImpl);
   return {
     dayKey,
     vendas,
     produtos,
     os,
-    osSaida,
     osLista,
     osDetalhes,
     recebimentos: recebimentos.rows,
