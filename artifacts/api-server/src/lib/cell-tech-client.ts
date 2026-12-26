@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { cellTechGestaoFailureCounts, recordCellTechGestao } from "./cell-tech-status";
 import {
   addDays,
-  cellTechOrderMoney,
+  cellTechOsCostKnown,
   closedCashBoxes,
   monthBounds,
   osCodeFromRecebimento,
@@ -356,17 +356,25 @@ async function pagedReport(
     try {
       const pages: unknown[] = [];
       for (let page = 1; page <= MAX_PAGES; page += 1) {
-        const body = await gestaoGet(creds, `relatorios/${slug}`, {
-          ...query,
-          pagina: String(page),
-          limite: String(PAGE_LIMIT),
-        }, fetchImpl);
-        pages.push(body);
-        const chunk = reportItems(body);
-        const meta = reportMeta(body);
-        const totalPages = Number(meta?.total_paginas ?? 0);
-        if (chunk.length < PAGE_LIMIT) break;
-        if (totalPages > 0 && page >= totalPages) break;
+        try {
+          const body = await gestaoGet(creds, `relatorios/${slug}`, {
+            ...query,
+            pagina: String(page),
+            limite: String(PAGE_LIMIT),
+          }, fetchImpl);
+          pages.push(body);
+          const chunk = reportItems(body);
+          const meta = reportMeta(body);
+          const totalPages = Number(meta?.total_paginas ?? 0);
+          if (chunk.length < PAGE_LIMIT) break;
+          if (totalPages > 0 && page >= totalPages) break;
+        } catch (error) {
+          if (pages.length > 0) {
+            console.error("[Cell Tech] página seguinte do relatório ficou de fora:", error instanceof Error ? error.message : error);
+            break;
+          }
+          throw error;
+        }
       }
       return mergeReportPages(pages);
     } catch (error) {
@@ -385,17 +393,25 @@ async function pagedList(
 ): Promise<Record<string, unknown>[]> {
   const rows: Record<string, unknown>[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const body = await gestaoGet(creds, path, {
-      ...query,
-      pagina: String(page),
-      limite: String(PAGE_LIMIT),
-    }, fetchImpl);
-    const chunk = unwrapRows(body);
-    rows.push(...chunk);
-    const meta = reportMeta(body);
-    const totalPages = Number(meta?.total_paginas ?? 0);
-    if (chunk.length < PAGE_LIMIT) break;
-    if (totalPages > 0 && page >= totalPages) break;
+    try {
+      const body = await gestaoGet(creds, path, {
+        ...query,
+        pagina: String(page),
+        limite: String(PAGE_LIMIT),
+      }, fetchImpl);
+      const chunk = unwrapRows(body);
+      rows.push(...chunk);
+      const meta = reportMeta(body);
+      const totalPages = Number(meta?.total_paginas ?? 0);
+      if (chunk.length < PAGE_LIMIT) break;
+      if (totalPages > 0 && page >= totalPages) break;
+    } catch (error) {
+      if (rows.length > 0) {
+        console.error("[Cell Tech] página seguinte da lista ficou de fora:", error instanceof Error ? error.message : error);
+        break;
+      }
+      throw error;
+    }
   }
   return rows;
 }
@@ -409,7 +425,16 @@ function osRowCode(row: Record<string, unknown>): string {
 }
 
 function osHasCost(row: Record<string, unknown>): boolean {
-  return cellTechOrderMoney(row).partsCost != null;
+  return cellTechOsCostKnown(row);
+}
+
+function osDetailMatches(row: Record<string, unknown>, detail: Record<string, unknown>): boolean {
+  const rowCode = osRowCode(row);
+  const detailCode = osRowCode(detail);
+  if (rowCode && detailCode) return rowCode === detailCode;
+  const rowId = osRowId(row);
+  const detailId = osRowId(detail);
+  return Boolean(rowId && detailId && rowId === detailId);
 }
 
 function osDay(row: Record<string, unknown>, keys: string[]): string | null {
@@ -571,11 +596,24 @@ async function loadOsDetailsForCost(
   for (const row of rows) {
     if (osHasCost(row)) continue;
     const id = osRowId(row);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
+    const code = osRowCode(row);
+    const key = id || code;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
     try {
-      const detail = await loadGestaoOrderDetail(creds, id, fetchImpl);
-      if (detail) details.push(detail);
+      let detail: Record<string, unknown> | null = null;
+      if (id && id !== code) detail = await loadGestaoOrderDetail(creds, id, fetchImpl);
+      if ((!detail || !osDetailMatches(row, detail)) && code) {
+        const found = unwrapRows(await gestaoGet(creds, "ordens_servicos", {
+          codigo: code,
+          pagina: "1",
+          limite: "20",
+        }, fetchImpl)).find((item) => osRowCode(item) === code);
+        const foundId = found ? osRowId(found) : "";
+        if (foundId && foundId !== code) detail = await loadGestaoOrderDetail(creds, foundId, fetchImpl);
+        else if (found) detail = found;
+      }
+      if (detail && osDetailMatches(row, detail)) details.push(detail);
     } catch (error) {
       console.error("[Cell Tech] custo da OS no caixa:", error instanceof Error ? error.message : error);
     }

@@ -7,6 +7,7 @@ import {
   cashDayClose,
   cashDayTotals,
   cellTechOrderMoney,
+  cellTechOsCostKnown,
   parseCellTechOrder,
   type CellTechCashDayInput,
 } from "./cell-tech-logic";
@@ -399,6 +400,83 @@ test("loadOsByCodes fica só com o código pedido e a lista de saída para se a 
   assert.equal(totals.fees, 37.75);
   assert.equal(totals.expenses, 12);
   assert.equal(totals.netProfit, 736.27);
+});
+
+test("custo ausente não vira zero, parcela de outro dia não reconta a OS e situação marcada fecha", () => {
+  assert.equal(cellTechOsCostKnown({ valor_total: "500.00" }), false);
+  assert.equal(cellTechOsCostKnown({ valor_total: "90.00", produtos: [] }), true);
+
+  const missingCost = cashDayClose(day26({
+    osLista: [
+      OS_13844,
+      { id: "77", codigo: "13877", data_saida: "2026-12-26", nome_situacao: "CONCRETIZADO O.S", valor_total: "80.00" },
+    ],
+  }));
+  assert.equal(missingCost.osSales, 860);
+  assert.equal(missingCost.costs, null);
+  assert.equal(missingCost.grossProfit, null);
+  assert.equal(missingCost.netProfit, null);
+
+  const laterInstallment = cashDayClose(day26({
+    osLista: [
+      OS_13844,
+      { id: "55", codigo: "13700", data_saida: "2026-12-20", nome_situacao: "CONCRETIZADO O.S", valor_total: "400.00", valor_custo: "50.00" },
+    ],
+    recebimentos: [
+      ...RECEBIMENTOS_26,
+      { descricao: "Ordem de serviço de nº 13700", valor: "100.00", taxa_operadora: "3.00", taxa_banco: "0.00", valor_total: "97.00", liquidado: "1", data_liquidacao: "2026-12-26" },
+    ],
+  }));
+  assert.equal(laterInstallment.osSales, 780);
+  assert.equal(laterInstallment.fees, 40.75);
+
+  const marked = cashDayClose(day26({
+    doneSituationIds: ["55"],
+    osLista: [
+      OS_13844,
+      { id: "88", codigo: "13888", situacao_id: "55", data_saida: "2026-12-26", nome_situacao: "Pronto na bancada", valor_total: "50.00", valor_custo: "10.00" },
+    ],
+  }));
+  assert.equal(marked.osSales, 830);
+});
+
+test("página seguinte de vendas que falha mantém a primeira e detalhe de outra OS não entra", async () => {
+  const pageOne = Array.from({ length: 100 }, (_, index) => venda({
+    id: String(index + 1),
+    codigo: String(20000 + index),
+    tipo: "PV",
+    valor_total: "1.00",
+    valor_custo: "0.40",
+  }));
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace("/api/", "");
+    const page = url.searchParams.get("pagina") || "1";
+    if (path === "relatorios/vendas") {
+      if (page === "1") {
+        return jsonResponse({ meta: { total_paginas: 2 }, data: { itens: pageOne } });
+      }
+      throw new Error("pagina 2 fora");
+    }
+    if (path === "relatorios/produtos_vendidos") return jsonResponse({ data: { itens: [] } });
+    if (path === "relatorios/ordens_servicos" || path === "relatorios/ordens_de_servico") {
+      return jsonResponse({ data: { itens: [] } });
+    }
+    if (path === "ordens_servicos") return jsonResponse({ data: [] });
+    if (path === "recebimentos" || path === "pagamentos") return jsonResponse({ data: [] });
+    return jsonResponse({ data: [] });
+  };
+  const reports = await loadCashDayReports(creds, "2026-12-26", fetchImpl);
+  assert.equal(reportItemsCount(reports.vendas), 100);
+  const totals = cashDayClose(reports);
+  assert.equal(totals.sales, 100);
+  assert.equal(totals.osSales, 0);
+
+  const unmatched = cashDayClose(day26({
+    osDetalhes: [{ id: "999", codigo: "13000", valor_total: "999.00", valor_custo: "1.00", produtos: [] }],
+  }));
+  assert.equal(unmatched.osSales, 780);
+  assert.equal(unmatched.daySales, 1129.8);
 });
 
 test("semana continua somando OS uma vez e o mês segue no DRE", () => {

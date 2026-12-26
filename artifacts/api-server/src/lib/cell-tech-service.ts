@@ -345,7 +345,7 @@ async function sendCashCloses(settings: CellTechSettings, dayKey: string, readNo
   let sent = 0;
   if (pending.length > 0) {
     const reports = await loadCashDayReports(settings, dayKey);
-    const totals = cashDayClose(reports);
+    const totals = cashDayClose({ ...reports, doneSituationIds: settings.doneSituationIds });
     if (totals.grossProfit == null || totals.netProfit == null || totals.osSales == null) {
       console.warn(
         "[Cell Tech] lucro do caixa sem campo. vendas:",
