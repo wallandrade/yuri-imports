@@ -390,7 +390,7 @@ async function pagedList(
   path: string,
   query: Record<string, string>,
   fetchImpl: typeof fetch,
-): Promise<Record<string, unknown>[]> {
+): Promise<{ rows: Record<string, unknown>[]; complete: boolean }> {
   const rows: Record<string, unknown>[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     try {
@@ -408,12 +408,12 @@ async function pagedList(
     } catch (error) {
       if (rows.length > 0) {
         console.error("[Cell Tech] página seguinte da lista ficou de fora:", error instanceof Error ? error.message : error);
-        break;
+        return { rows, complete: false };
       }
       throw error;
     }
   }
-  return rows;
+  return { rows, complete: true };
 }
 
 function osRowId(row: Record<string, unknown>): string {
@@ -579,7 +579,8 @@ async function listOrEmpty(
   label: string,
 ): Promise<{ rows: Record<string, unknown>[]; ok: boolean }> {
   try {
-    return { rows: await pagedList(creds, path, query, fetchImpl), ok: true };
+    const listed = await pagedList(creds, path, query, fetchImpl);
+    return { rows: listed.rows, ok: listed.complete };
   } catch (error) {
     console.error(`[Cell Tech] ${label}:`, error instanceof Error ? error.message : error);
     return { rows: [], ok: false };

@@ -1172,7 +1172,7 @@ function osLooksCancelled(row: Record<string, unknown>): boolean {
 
 function osLooksClosed(row: Record<string, unknown>, doneSituationIds: readonly string[] = []): boolean {
   if (osLooksCancelled(row)) return false;
-  const situationId = pickId(row, ["situacao_id"]);
+  const situationId = nestedName(row, "situacao", ["situacao_id"], ["nome_situacao", "situacao_nome"]).id;
   if (situationId && doneSituationIds.includes(situationId)) return true;
   if (DONE_NAME.test(osSituationName(row))) return true;
   return Boolean(parseGestaoMoment(row.data_conclusao ?? row.data_finalizacao));

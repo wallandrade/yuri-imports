@@ -445,6 +445,55 @@ test("custo ausente não vira zero, parcela de outro dia não reconta a OS e sit
     ],
   }));
   assert.equal(marked.osSales, 830);
+
+  const nested = cashDayClose(day26({
+    doneSituationIds: ["55"],
+    osLista: [
+      OS_13844,
+      { id: "89", codigo: "13889", situacao: { id: "55", nome: "Pronto na bancada" }, data_saida: "2026-12-26", valor_total: "40.00", valor_custo: "5.00" },
+    ],
+  }));
+  assert.equal(nested.osSales, 820);
+});
+
+test("página seguinte de recebimentos que falha não fecha o líquido", async () => {
+  const pageOne = Array.from({ length: 100 }, (_, index) => ({
+    descricao: index === 0 ? "Ordem de serviço de nº 13844" : `Venda ${index}`,
+    valor: index === 0 ? "500.00" : "1.00",
+    taxa_operadora: "0.00",
+    taxa_banco: "0.00",
+    valor_total: index === 0 ? "500.00" : "1.00",
+    liquidado: "1",
+    data_liquidacao: "2026-12-26",
+  }));
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace("/api/", "");
+    const page = url.searchParams.get("pagina") || "1";
+    if (path === "relatorios/vendas") return jsonResponse({ data: { itens: [...PV_26, OS_13851_VENDA] } });
+    if (path === "relatorios/produtos_vendidos") return jsonResponse({ data: { itens: [] } });
+    if (path === "relatorios/ordens_servicos" || path === "relatorios/ordens_de_servico") {
+      return jsonResponse({ data: { itens: [{ ...OS_13851_VENDA, nome_situacao: "CONCRETIZADO O.S" }] } });
+    }
+    if (path === "ordens_servicos") {
+      if (url.searchParams.get("codigo") === "13844") return jsonResponse({ data: [OS_13844] });
+      return jsonResponse({ data: [] });
+    }
+    if (path.startsWith("ordens_servicos/")) return jsonResponse({ data: OS_13844 });
+    if (path === "recebimentos") {
+      if (page === "1") return jsonResponse({ meta: { total_paginas: 2 }, data: pageOne });
+      throw new Error("recebimentos pagina 2 fora");
+    }
+    if (path === "pagamentos") return jsonResponse({ data: [] });
+    return jsonResponse({ data: [] });
+  };
+  const reports = await loadCashDayReports(creds, "2026-12-26", fetchImpl);
+  assert.equal(reports.recebimentosOk, false);
+  assert.equal(reports.recebimentos.length, 100);
+  const totals = cashDayClose(reports);
+  assert.equal(totals.feesKnown, false);
+  assert.equal(totals.netProfit, null);
+  assert.equal(totals.osSales, 780);
 });
 
 test("página seguinte de vendas que falha mantém a primeira e detalhe de outra OS não entra", async () => {
