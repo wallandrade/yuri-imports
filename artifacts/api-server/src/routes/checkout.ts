@@ -609,6 +609,42 @@ router.post("/checkout/pix", async (req, res) => {
       return;
     }
 
+    // ── Motoboy: Pix só da entrega — confere a taxa antes de gravar ──────
+    // A taxa vem do navegador. Com o botão ligado, a API confere com a
+    // cobertura do endereço: taxa diferente da cobertura volta 409 (o cliente
+    // escolhe o frete de novo), para o checkout nunca mostrar uma divisão que
+    // a API não faz. Cobertura sem resposta (fora do ar ou demorou): não
+    // divide e o Pix cobra o pedido inteiro.
+    let motoboyFeeConfirmed = false;
+    if (
+      freeShippingThresholds.motoboyPixDeliveryOnly
+      && isMotoboyShippingType(shippingType)
+      && computedShippingCost >= 0.01
+    ) {
+      try {
+        const coverage = await lookupMotoboyCoverage({
+          cep: address?.cep ?? null,
+          bairro: address?.neighborhood ?? null,
+          cidade: address?.city ?? null,
+        });
+        const coveragePrice = coverage.match?.price ?? null;
+        if (coveragePrice != null && !motoboyFeeMatchesCoverage(computedShippingCost, coveragePrice)) {
+          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy fee ${computedShippingCost} differs from coverage ${coveragePrice}`);
+          res.status(409).json({
+            error: "SHIPPING_CHANGED",
+            message: "O valor do Motoboy para este endereço mudou. Escolha o frete de novo e finalize.",
+          });
+          return;
+        }
+        motoboyFeeConfirmed = motoboyFeeMatchesCoverage(computedShippingCost, coveragePrice);
+        if (!motoboyFeeConfirmed) {
+          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: no coverage match`);
+        }
+      } catch (err) {
+        console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: coverage lookup failed`, err instanceof Error ? err.message : err);
+      }
+    }
+
     const assignedSeller = await resolveCheckoutSeller(sellerCode);
     const resolvedSellerCode = assignedSeller.sellerCode;
     const sellerCommissionRateSnapshot = assignedSeller.commissionRateSnapshot;
@@ -770,9 +806,9 @@ router.post("/checkout/pix", async (req, res) => {
     // O Pix cobra a taxa do motoboy; o resto fica para pagar quando o
     // motoboy chega. O total do pedido passa a ser o valor do Pix (como o
     // saldo da loja já faz) e o saldo fica em amount_due_on_delivery. A taxa
-    // tem que bater com a cobertura do endereço calculada aqui (a taxa vem
-    // do navegador). Taxa zero, cobertura que não bate ou carrinho que não
-    // passa da taxa: o Pix cobra tudo, como antes.
+    // foi conferida com a cobertura antes de gravar o pedido. Taxa zero,
+    // cobertura sem resposta ou carrinho que não passa da taxa: o Pix cobra
+    // tudo, como antes.
     let amountDueOnDelivery = 0;
     if (payableAmount > 0 && isMotoboyShippingType(shippingType) && freeShippingThresholds.motoboyPixDeliveryOnly) {
       const split = splitMotoboyPixPayment({
@@ -781,23 +817,7 @@ router.post("/checkout/pix", async (req, res) => {
         shippingCost: computedShippingCost,
         payable: payableAmount,
       });
-      let feeConfirmed = false;
-      if (split) {
-        try {
-          const coverage = await lookupMotoboyCoverage({
-            cep: address?.cep ?? null,
-            bairro: address?.neighborhood ?? null,
-            cidade: address?.city ?? null,
-          });
-          feeConfirmed = motoboyFeeMatchesCoverage(computedShippingCost, coverage.match?.price ?? null);
-          if (!feeConfirmed) {
-            console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped for order ${orderId}: fee ${computedShippingCost} vs coverage ${coverage.match?.price ?? "none"}`);
-          }
-        } catch (err) {
-          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped for order ${orderId}: coverage lookup failed`, err instanceof Error ? err.message : err);
-        }
-      }
-      if (split && feeConfirmed) {
+      if (split && motoboyFeeConfirmed) {
         const splitResult = await db
           .update(ordersTable)
           .set({

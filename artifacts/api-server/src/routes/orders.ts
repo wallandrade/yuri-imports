@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { db, pool, ordersTable, customChargesTable, productsTable, siteSettingsTable, reshipmentsTable, couponsTable, motoboyBookingsTable, customerUsersTable, orderShipmentsTable, sellersTable, sellerCommissionBatchesTable, orderActivityTable, type OrderShipment } from "@workspace/db";
 import { allocateShippingSlot, releaseShippingSlot, reallocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
-import { desc, and, gte, lte, eq, inArray, isNull, isNotNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
+import { desc, and, gte, lte, eq, inArray, isNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
 import crypto from "crypto";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin, verifyCurrentAdminPassword } from "./admin-auth";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
@@ -2034,7 +2034,7 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
     }
 
     const order = current[0];
-    if (isDeliveryBalanceOrder(order)) {
+    if (orderDueOnDelivery(order) > 0) {
       // Motoboy com Pix só da entrega: o Pix cobra só a taxa e o resto o
       // cliente paga ao motoboy. O saldo da loja não abate esse resto aqui.
       res.status(400).json({
@@ -3380,6 +3380,15 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       : null;
     const keepSplit = keptDeliveryBalance != null;
     const clearSplit = deliveryBalanceOrder && !keepSplit;
+    if (clearSplit && !isPaid) {
+      // O Pix da entrega já foi gerado com esse valor; mudar o total deixaria
+      // o QR do cliente cobrando um valor que o pedido não tem mais.
+      res.status(400).json({
+        error: "DELIVERY_BALANCE_ORDER_UNPAID",
+        message: "Pedido Motoboy com Pix só da entrega ainda sem pagamento: não dá para tirar do Motoboy nem baixar abaixo do Pix da entrega. Cancele e faça um pedido novo, ou espere o Pix ser pago.",
+      });
+      return;
+    }
 
     const updates: Partial<typeof ordersTable.$inferInsert> = {
       products: resolvedProducts,
@@ -3432,13 +3441,27 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       delete splitPatch.total;
       delete splitPatch.status;
       delete splitPatch.paidAmount;
-      const wrote = await db.update(ordersTable).set(splitPatch).where(and(
-        buildAdminOrderWhere(id, adminScope),
-        eq(ordersTable.total, String(current[0].total)),
-        eq(ordersTable.status, currentStatus),
-        isNotNull(ordersTable.amountDueOnDelivery),
-      ));
-      if (mysqlAffectedRows(wrote) !== 1) {
+      // Trava a linha e confere antes de gravar (o MySQL conta só linhas que
+      // mudaram, então uma edição sem mudança não pode virar conflito).
+      const splitWrite = await db.transaction(async (tx) => {
+        await lockOrderForWallet(tx, id);
+        const [locked] = await tx.select({
+          total: ordersTable.total,
+          status: ordersTable.status,
+          amountDueOnDelivery: ordersTable.amountDueOnDelivery,
+        }).from(ordersTable).where(buildAdminOrderWhere(id, adminScope)).limit(1);
+        if (
+          !locked
+          || Math.round(Number(locked.total) * 100) !== Math.round(currentTotal * 100)
+          || locked.status !== currentStatus
+          || !isDeliveryBalanceOrder(locked)
+        ) {
+          return "changed" as const;
+        }
+        await tx.update(ordersTable).set(splitPatch).where(buildAdminOrderWhere(id, adminScope));
+        return "ok" as const;
+      });
+      if (splitWrite !== "ok") {
         res.status(409).json({
           error: "ORDER_CHANGED",
           message: "O pedido mudou enquanto você editava. Abra de novo e tente outra vez.",
