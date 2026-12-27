@@ -81,8 +81,9 @@ export function int(value: number | bigint): Fraction {
   return { num: BigInt(value), den: 1n };
 }
 
-/** Arredonda para `decimals` casas, metade para cima (valores positivos). Devolve o inteiro escalado. */
+/** Arredonda para `decimals` casas, metade para longe do zero. Devolve o inteiro escalado. */
 export function roundScaled(value: Fraction, decimals: number): bigint {
+  if (value.num < 0n) return -roundScaled({ num: -value.num, den: value.den }, decimals);
   const factor = 10n ** BigInt(decimals);
   const scaled = value.num * factor;
   const q = scaled / value.den;
@@ -92,6 +93,16 @@ export function roundScaled(value: Fraction, decimals: number): bigint {
 
 export function floorInt(value: Fraction): bigint {
   return value.num / value.den;
+}
+
+/**
+ * "1.000", "2.500", "250.000": ponto seguido de 3 dígitos pode ser ponto de milhar (1000) ou
+ * decimal (1,0). Como a diferença é de 1000 vezes, a calculadora não aceita e pede para reescrever.
+ * "0.250" não é ambíguo (ninguém escreve milhar começando com 0).
+ */
+export function isAmbiguousDot(raw: string): boolean {
+  const text = raw.trim().replace(/\s+/g, "");
+  return /^[1-9]\d{0,2}(\.\d{3})+$/.test(text);
 }
 
 /**
@@ -135,6 +146,7 @@ export type DoseInput = {
 };
 
 export type DoseError =
+  | "ambiguous_dot"
   | "vial_invalid"
   | "vial_too_big"
   | "diluent_invalid"
@@ -144,6 +156,7 @@ export type DoseError =
   | "dose_above_vial";
 
 export const DOSE_ERROR_TEXT: Record<DoseError, string> = {
+  ambiguous_dot: "Use vírgula para as casas decimais (ex.: 2,5) e não use ponto de milhar (escreva 1000, não 1.000).",
   vial_invalid: "Digite quanto tem no frasco (número maior que zero, até 4 casas decimais).",
   vial_too_big: "O frasco passou do limite da calculadora (1000 mg ou 1000 UI).",
   diluent_invalid: "Digite os mL de diluente (número maior que zero, até 4 casas decimais).",
@@ -192,6 +205,7 @@ function toBase(value: Fraction, unit: AmountUnit): Fraction {
 }
 
 export function calculateDose(input: DoseInput): { ok: true; result: DoseResult } | { ok: false; error: DoseError } {
+  if ([input.vial, input.diluentMl, input.dose].some(isAmbiguousDot)) return { ok: false, error: "ambiguous_dot" };
   const vialRaw = parseAmount(input.vial);
   if (!vialRaw) return { ok: false, error: "vial_invalid" };
   const diluent = parseAmount(input.diluentMl);
@@ -224,10 +238,13 @@ export function calculateDose(input: DoseInput): { ok: true; result: DoseResult 
   const fullDoses = floorInt(dosesExact);
   const leftover = sub(vial, mul(int(fullDoses), dose));
 
-  const fitsSyringe = compare(units, int(input.syringeUnits)) <= 0;
+  // A seringa é comparada com as unidades como aparecem na tela (2 casas), para o número
+  // mostrado e o aviso de "passa da seringa" nunca se contradizerem.
+  const shownUnits = frac(roundScaled(units, 2), 100n);
+  const fitsSyringe = compare(shownUnits, int(input.syringeUnits)) <= 0;
   const biggerSyringe = fitsSyringe
     ? null
-    : (SYRINGES.find((s) => compare(units, int(s.units)) <= 0)?.units ?? null);
+    : (SYRINGES.find((s) => compare(shownUnits, int(s.units)) <= 0)?.units ?? null);
 
   return {
     ok: true,

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   calculateDose,
   formatFraction,
+  frac,
+  isAmbiguousDot,
   parseAmount,
   type DoseInput,
   type DoseResult,
@@ -158,4 +160,44 @@ test("formato brasileiro com milhar", () => {
   assert.equal(formatFraction(parseAmount("12345,6789")!, 2), "12.345,68");
   assert.equal(formatFraction(parseAmount("0,005")!, 2), "0,01");
   assert.equal(formatFraction(parseAmount("2")!, 2, true), "2,00");
+});
+
+test("ponto de milhar não vira decimal: 1.000 mcg é recusado", () => {
+  assert.equal(isAmbiguousDot("1.000"), true);
+  assert.equal(isAmbiguousDot("2.500"), true);
+  assert.equal(isAmbiguousDot("250.000"), true);
+  assert.equal(isAmbiguousDot("1.000.000"), true);
+  assert.equal(isAmbiguousDot("0.250"), false);
+  assert.equal(isAmbiguousDot("2.5"), false);
+  assert.equal(isAmbiguousDot("2.50"), false);
+  assert.equal(isAmbiguousDot("1000"), false);
+  assert.equal(isAmbiguousDot("1,000"), false);
+  const base: DoseInput = { vial: "10", vialUnit: "mg", diluentMl: "2", dose: "1.000", doseUnit: "mcg", syringeUnits: 100 };
+  const out = calculateDose(base);
+  assert.equal(out.ok, false);
+  if (!out.ok) assert.equal(out.error, "ambiguous_dot");
+  const vialOut = calculateDose({ ...base, vial: "5.000", vialUnit: "mcg", dose: "250" });
+  assert.equal(vialOut.ok, false);
+  // 1000 mcg sem ponto funciona: 1 mg em 10 mg/2 mL = 20 un
+  assert.equal(f(run({ dose: "1000", doseUnit: "mcg" }).units, 2), "20");
+});
+
+test("porcentagem negativa arredonda certo (não só corta)", () => {
+  assert.equal(formatFraction(frac(-1005n, 1000n), 2), "-1,01");
+  assert.equal(formatFraction(frac(-1004n, 1000n), 2), "-1");
+  assert.equal(formatFraction(frac(1005n, 1000n), 2), "1,01");
+  // 15 mg, 2 mL, 2,5 mg: marca 33 contra 33,333... = -1% exato
+  assert.equal(f(run({ vial: "15", diluentMl: "2", dose: "2,5" }).markDiffPercent, 2), "-1");
+});
+
+test("unidades que aparecem como 50 cabem na seringa de 50", () => {
+  // 50,004 un: 5,0004 mg em 10 mg/mL (10 mg / 1 mL), aparece 50 e cabe
+  const r = run({ vial: "10", diluentMl: "1", dose: "5,0004", syringeUnits: 50 });
+  assert.equal(f(r.units, 2), "50");
+  assert.equal(r.fitsSyringe, true);
+  // 50,01 un já passa
+  const over = run({ vial: "10", diluentMl: "1", dose: "5,001", syringeUnits: 50 });
+  assert.equal(f(over.units, 2), "50,01");
+  assert.equal(over.fitsSyringe, false);
+  assert.equal(over.biggerSyringe, 100);
 });
