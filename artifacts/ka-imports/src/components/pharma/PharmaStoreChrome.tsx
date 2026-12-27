@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { Menu, Search, ShoppingBag, User, X, Home, MessageCircle, ChevronDown, FileText } from "lucide-react";
+import { Menu, Search, ShoppingBag, User, X, Home, MessageCircle, ChevronDown, FileText, Calculator } from "lucide-react";
 import { getCustomerToken } from "@/lib/customer-auth";
 import { useCart } from "@/store/use-cart";
 import { formatCurrency, getActiveWhatsApp, getSellerSlugFromPath, whatsAppSendUrl } from "@/lib/utils";
@@ -412,6 +412,9 @@ export function PharmaStoreChrome() {
           <Link href="/catalogo" className="shrink-0 rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-800">
             Catálogo PDF
           </Link>
+          <Link href="/calculadora" className="shrink-0 rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-800">
+            Calculadora
+          </Link>
           {categories.map((category) => {
             const selected = activeCategory === category;
             return (
@@ -471,6 +474,9 @@ export function PharmaStoreChrome() {
               </Link>
               <Link href="/catalogo" className="flex items-center gap-3 rounded-xl px-3 py-3" onClick={() => setMenuOpen(false)}>
                 <FileText className="h-5 w-5" /> Catálogo em PDF
+              </Link>
+              <Link href="/calculadora" className="flex items-center gap-3 rounded-xl px-3 py-3" onClick={() => setMenuOpen(false)}>
+                <Calculator className="h-5 w-5" /> Calculadora de dose
               </Link>
               {loggedIn ? (
                 <Link href="/minha-conta/pedidos" className="flex items-center gap-3 rounded-xl px-3 py-3" onClick={() => setMenuOpen(false)}>

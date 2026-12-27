@@ -22,6 +22,7 @@ const RESERVED_FIRST_SEGMENTS = new Set([
   "produto",
   "frete",
   "catalogo",
+  "calculadora",
   "ofertas",
   "categoria",
 ]);
@@ -80,6 +81,7 @@ export function Footer() {
             <ul className="space-y-2 text-sm text-muted-foreground">
               <li><a href={sellerHomePath(getActiveSellerCode())} className="hover:text-primary transition-colors">Produtos</a></li>
               <li><Link href="/catalogo" className="hover:text-primary transition-colors">Catálogo em PDF</Link></li>
+              <li><Link href="/calculadora" className="hover:text-primary transition-colors">Calculadora de dose</Link></li>
               <li>
                 <button
                   type="button"

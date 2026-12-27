@@ -32,6 +32,7 @@ export const RESERVED_ROOT_SEGMENTS = new Set([
   "motoboy",
   "frete",
   "catalogo",
+  "calculadora",
 ]);
 
 export type SellerLinkStatus = "active" | "inactive" | "missing" | "unknown";
