@@ -627,7 +627,10 @@ router.post("/checkout/pix", async (req, res) => {
           bairro: address?.neighborhood ?? null,
           cidade: address?.city ?? null,
         });
-        const coveragePrice = coverage.match?.price ?? null;
+        // Cotação por distância que estourou o tempo pode cair na faixa de
+        // CEP com outro preço: aí não recusa (o cliente ficaria preso), só
+        // não divide e o Pix cobra tudo.
+        const coveragePrice = coverage.distanceTimedOut ? null : coverage.match?.price ?? null;
         if (coveragePrice != null && !motoboyFeeMatchesCoverage(computedShippingCost, coveragePrice)) {
           console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy fee ${computedShippingCost} differs from coverage ${coveragePrice}`);
           res.status(409).json({
@@ -638,7 +641,7 @@ router.post("/checkout/pix", async (req, res) => {
         }
         motoboyFeeConfirmed = motoboyFeeMatchesCoverage(computedShippingCost, coveragePrice);
         if (!motoboyFeeConfirmed) {
-          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: no coverage match`);
+          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: ${coverage.distanceTimedOut ? "distance quote timed out" : "no coverage match"}`);
         }
       } catch (err) {
         console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: coverage lookup failed`, err instanceof Error ? err.message : err);
