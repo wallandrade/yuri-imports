@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { Link, useLocation } from "wouter";
-import { ShoppingBag, Search, Menu, X, MessageCircle, Home, UserCircle2, FileText } from "lucide-react";
+import { ShoppingBag, Search, Menu, X, MessageCircle, Home, UserCircle2, FileText, Calculator } from "lucide-react";
 import { getCustomerToken } from "@/lib/customer-auth";
 import { useCart } from "@/store/use-cart";
 import { Button } from "@/components/ui/button";
@@ -194,6 +194,7 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
     "minha-conta",
     "frete",
     "catalogo",
+    "calculadora",
   ]);
   const sellerSlug = rootSegment && !reservedRootSegments.has(rootSegment) ? rootSegment : "";
   const sellerHomeHref = sellerSlug ? `/${encodeURIComponent(sellerSlug)}` : "/";
@@ -397,6 +398,14 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
               )}
               {!minimal && (
                 <Link
+                  href="/calculadora"
+                  className="hidden lg:inline-flex items-center h-10 px-3 rounded-full text-sm font-semibold text-primary hover:bg-primary/5"
+                >
+                  Calculadora
+                </Link>
+              )}
+              {!minimal && (
+                <Link
                   href={isLoggedIn ? "/minha-conta/pedidos" : "/login"}
                   className="hidden md:inline-flex items-center gap-2 h-10 md:h-11 px-3 md:px-4 rounded-full border border-primary/20 hover:border-primary text-primary font-semibold text-sm transition-colors"
                 >
@@ -488,6 +497,14 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
               >
                 <FileText className="w-5 h-5 text-primary" />
                 Catálogo em PDF
+              </Link>
+              <Link
+                href="/calculadora"
+                className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-primary/5 text-foreground font-medium transition-colors"
+                onClick={() => setMenuOpen(false)}
+              >
+                <Calculator className="w-5 h-5 text-primary" />
+                Calculadora de dose
               </Link>
 
               <Link

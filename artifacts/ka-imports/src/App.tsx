@@ -132,6 +132,7 @@ const RaffleConsulta      = lazy(() => import("@/pages/RaffleConsulta"));
 const NotFound            = lazy(() => import("@/pages/not-found"));
 const WhatsAppGroup2      = lazy(() => import("@/pages/WhatsAppGroup2"));
 const GrupoWhatsApp       = lazy(() => import("@/pages/GrupoWhatsApp"));
+const DoseCalculatorPage  = lazy(() => import("@/pages/DoseCalculatorPage"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -198,6 +199,7 @@ function Router() {
         <Route path="/categoria/:categoryName" component={CategoryPage} />
         <Route path="/checkout"         component={Checkout} />
         <Route path="/frete"            component={FreightLookup} />
+        <Route path="/calculadora"      component={DoseCalculatorPage} />
         <Route path="/pix/:id"          component={PixPayment} />
         <Route path="/success"          component={Success} />
         <Route path="/admin/login"      component={AdminLogin} />

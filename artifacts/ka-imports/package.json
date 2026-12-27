@@ -12,6 +12,7 @@
     "test:motoboy-coverage": "node --test --import tsx ./src/lib/motoboy-coverage.test.ts ./src/lib/motoboy-pix-split.test.ts",
     "test:pix-payment-view": "node --test --import tsx ./src/lib/pix-payment-view.test.ts ./src/lib/pix-proof-share.test.ts",
     "test:group-page": "node --test --import tsx ./src/lib/group-page.test.ts",
+    "test:dose-calculator": "node --test --import tsx ./src/lib/dose-calculator.test.ts",
     "lint": "eslint --ext .ts,.tsx src"
   },
   "devDependencies": {

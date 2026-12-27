@@ -37,6 +37,7 @@ import { BrandLoader } from "@/components/pharma/BrandLoader";
 import PeptideToolsMenu from "@/components/PeptideToolsMenu";
 import PeptideIndividualsGrid from "@/components/PeptideIndividualsGrid";
 import PeptideFinderQuiz from "@/components/PeptideFinderQuiz";
+import PeptideDoseCalculator from "@/components/PeptideDoseCalculator";
 import { PEPTIDE_TOOL_ITEMS } from "@/lib/peptide-tools-menu";
 import { toast } from "sonner";
 import { isStoreObservationUnread, markStoreObservationRead } from "@/lib/store-observation-notice";
@@ -667,6 +668,11 @@ export default function CustomerOrders() {
                 />
               ) : peptideTool === "find" ? (
                 <PeptideFinderQuiz
+                  contentOpen={peptideContentOpen}
+                  onRequireSubscription={() => setPeptideSubscribeRequest((current) => current + 1)}
+                />
+              ) : peptideTool === "calculator" ? (
+                <PeptideDoseCalculator
                   contentOpen={peptideContentOpen}
                   onRequireSubscription={() => setPeptideSubscribeRequest((current) => current + 1)}
                 />
