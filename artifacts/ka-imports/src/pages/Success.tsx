@@ -31,6 +31,8 @@ interface OrderInfo {
   discountAmount?: number;
   couponCode?: string;
   total?: number;
+  /** Motoboy com Pix só da entrega: o cliente paga isto quando o motoboy chegar. */
+  amountDueOnDelivery?: number;
 }
 
 function buildTrackingMessage(info: OrderInfo): string {
@@ -84,6 +86,10 @@ function buildTrackingMessage(info: OrderInfo): string {
     lines.push(`  Desconto${couponLabel}: -${formatCurrency(info.discountAmount)}`);
   }
   if (info.total != null) lines.push(`  *Total Pago: ${formatCurrency(info.total)}*`);
+  const dueOnDelivery = Number(info.amountDueOnDelivery);
+  if (Number.isFinite(dueOnDelivery) && dueOnDelivery >= 0.01) {
+    lines.push(`  *A pagar na entrega (motoboy): ${formatCurrency(dueOnDelivery)}*`);
+  }
 
   lines.push(``);
   lines.push(`Quero acompanhar meu pedido. Obrigado!`);
@@ -152,6 +158,13 @@ export default function Success() {
           <p className="text-muted-foreground mb-8 leading-relaxed">
             Seu pedido já está sendo processado e em breve entraremos em contato.
           </p>
+
+          {orderInfo && Number(orderInfo.amountDueOnDelivery) >= 0.01 && (
+            <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 mb-6 text-sm">
+              Você pagou a entrega no Pix. Quando o motoboy chegar, falta pagar{" "}
+              <span className="font-bold">{formatCurrency(Number(orderInfo.amountDueOnDelivery))}</span>.
+            </p>
+          )}
 
           <div className="space-y-4">
             <Button

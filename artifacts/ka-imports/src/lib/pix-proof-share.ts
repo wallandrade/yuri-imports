@@ -66,6 +66,8 @@ export type PixPaidOrder = {
   total: number;
   /** Ajuste de identificação do Pix em centavos, com sinal: negativo é desconto (−71), positivo foi somado (primeiros pedidos). */
   pixUniqueCents?: number;
+  /** Motoboy com Pix só da entrega: o cliente paga isto quando o motoboy chegar. */
+  amountDueOnDelivery?: number;
   /** Nome do vendedor do pedido (o que o checkout recebeu do servidor). */
   sellerName?: string | null;
   /** Prazo da transportadora que o checkout mostrou, em dias úteis. Motoboy fica sem. */
@@ -155,10 +157,18 @@ export function pixPaidMessage(
       : "") +
     pixAdjustmentLine(order.pixUniqueCents, formatCurrency) +
     `*Total Pago:* ${formatCurrency(order.total)}\n` +
+    deliveryBalanceLine(order.amountDueOnDelivery, formatCurrency) +
     pixPaidExtraLines(order) +
     `\n` +
     closing
   );
+}
+
+/** Motoboy com Pix só da entrega: a linha do saldo que fica para a chegada. */
+export function deliveryBalanceLine(value: unknown, formatCurrency: (value: number) => string): string {
+  const due = Number(value);
+  if (!Number.isFinite(due) || due < 0.01) return "";
+  return `*A pagar na entrega (motoboy):* ${formatCurrency(due)}\n`;
 }
 
 /** Lê o pedido salvo no aparelho no checkout; null se não houver ou se for de outro pedido. */

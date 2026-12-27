@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { orderSaleValue } from "./motoboy-pix-split";
 import {
   affiliateCreditUsesTable,
   affiliateCommissionsTable,
@@ -149,6 +150,7 @@ export async function ensureOrderCommission(orderId: string): Promise<boolean> {
       id: ordersTable.id,
       status: ordersTable.status,
       total: ordersTable.total,
+      amountDueOnDelivery: ordersTable.amountDueOnDelivery,
       products: ordersTable.products,
       userId: ordersTable.userId,
       clientEmail: ordersTable.clientEmail,
@@ -198,7 +200,8 @@ export async function ensureOrderCommission(orderId: string): Promise<boolean> {
     return false;
   }
 
-  const baseAmount = Number(order.total || 0);
+  // Motoboy com Pix só da entrega: comissão sobre o pedido inteiro.
+  const baseAmount = orderSaleValue(order);
   if (!Number.isFinite(baseAmount) || baseAmount <= 0) {
     return false;
   }

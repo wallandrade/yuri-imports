@@ -41,6 +41,8 @@ export const ordersTable = mysqlTable("orders", {
   insuranceCashbackGranted: boolean("insurance_cashback_granted").notNull().default(false),
   insurancePixRefundDone: boolean("insurance_pix_refund_done").notNull().default(false),
   storeCreditUsed: decimal("store_credit_used", { precision: 10, scale: 2 }),
+  /** Motoboy com Pix só da entrega: saldo que o cliente paga quando o motoboy chega. Vazio = pedido comum. */
+  amountDueOnDelivery: decimal("amount_due_on_delivery", { precision: 10, scale: 2 }),
   /** Soma ja creditada na carteira por reducao na edicao do pedido (paidAmount continua o PIX recebido). */
   storeCreditFromEdit: decimal("store_credit_from_edit", { precision: 10, scale: 2 }),
   /** Soma de reducao que o admin escolheu nao enviar a carteira. Entra no prepaid efetivo para nao creditar depois. */

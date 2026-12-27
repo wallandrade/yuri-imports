@@ -256,6 +256,8 @@ async function ensureOrdersColumns(databaseName: string): Promise<void> {
     { name: "insurance_pix_refund_done", sql: "ALTER TABLE orders ADD COLUMN insurance_pix_refund_done TINYINT(1) NOT NULL DEFAULT 0" },
     { name: "insurance_plan", sql: "ALTER TABLE orders ADD COLUMN insurance_plan VARCHAR(16) NULL" },
     { name: "store_credit_used", sql: "ALTER TABLE orders ADD COLUMN store_credit_used DECIMAL(10,2) NULL" },
+    // Motoboy com Pix só da entrega: saldo que o cliente paga quando o motoboy chega.
+    { name: "amount_due_on_delivery", sql: "ALTER TABLE orders ADD COLUMN amount_due_on_delivery DECIMAL(10,2) NULL" },
     { name: "store_credit_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_from_edit DECIMAL(10,2) NULL" },
     { name: "store_credit_withheld_from_edit", sql: "ALTER TABLE orders ADD COLUMN store_credit_withheld_from_edit DECIMAL(10,2) NULL" },
     { name: "edit_difference_open", sql: "ALTER TABLE orders ADD COLUMN edit_difference_open TINYINT(1) NOT NULL DEFAULT 0" },

@@ -62,6 +62,7 @@ import {
 import { CheckoutInsuranceOffer } from "@/components/CheckoutInsuranceOffer";
 import { coverageToShippingOption, fetchMotoboyCoverage, type MotoboyCoverageResult } from "@/lib/motoboy-coverage";
 import { listMotoboyDeliveryDays } from "@/lib/motoboy-delivery-days";
+import { MOTOBOY_PIX_DELIVERY_ONLY_KEY, dueOnDeliveryAmount, parseMotoboyPixDeliveryOnly, splitMotoboyPixPayment } from "@/lib/motoboy-pix-split";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const LANDER_GOLD_MIN_QTY = 5;
@@ -360,6 +361,7 @@ export default function Checkout() {
   const [checkoutWhatsappNumber, setCheckoutWhatsappNumber] = useState("5535999768759");
   const [freeShippingMinStandard, setFreeShippingMinStandard] = useState<number | null>(null);
   const [freeShippingMinMotoboy, setFreeShippingMinMotoboy] = useState<number | null>(null);
+  const [motoboyPixDeliveryOnly, setMotoboyPixDeliveryOnly] = useState(false);
   const [motoboyEligibleProductIds, setMotoboyEligibleProductIds] = useState<string[]>([]);
   const cartMotoboyEligibleRef = useRef(true);
   const [productCategoryById, setProductCategoryById] = useState<Map<string, string>>(new Map());
@@ -724,7 +726,10 @@ export default function Checkout() {
             setCheckoutWhatsappNumber(storeWhatsappNumber);
           }
           setFreeShippingMinStandard(parseCurrency(data["checkout_free_shipping_min_subtotal"]));
-          setFreeShippingMinMotoboy(parseCurrency(data["checkout_free_shipping_min_motoboy"]));
+          // Motoboy com Pix só da entrega: o motoboy nunca sai grátis (igual à API).
+          const pixDeliveryOnly = parseMotoboyPixDeliveryOnly(data[MOTOBOY_PIX_DELIVERY_ONLY_KEY]);
+          setFreeShippingMinMotoboy(pixDeliveryOnly ? null : parseCurrency(data["checkout_free_shipping_min_motoboy"]));
+          setMotoboyPixDeliveryOnly(pixDeliveryOnly);
           {
             const rawEligible = String(data["motoboy_eligible_product_ids"] ?? "").trim();
             let ids: string[] = [];
@@ -1162,6 +1167,14 @@ export default function Checkout() {
   const afterAffiliate = Math.max(0, total - affiliateCreditToApply);
   const storeCreditToApply = useStoreCredit ? Math.min(storeCreditAvailable, afterAffiliate) : 0;
   const payableTotal = Math.max(0, afterAffiliate - storeCreditToApply);
+  // Motoboy com Pix só da entrega: o Pix cobra a taxa; o resto na chegada.
+  // Quem decide é a API (confere a taxa com a cobertura); isto só mostra ao cliente antes de pagar.
+  const motoboyPixSplit = splitMotoboyPixPayment({
+    enabled: motoboyPixDeliveryOnly,
+    isMotoboy: isMotoboySelected,
+    shippingCost,
+    payable: payableTotal,
+  });
 
   // Card payment uses regular (non-promo) prices
   const cardSubtotal = getCardSubtotal();
@@ -1698,6 +1711,8 @@ export default function Checkout() {
           coveredByStoreCredit?: boolean;
           affiliateCreditUsed?: number;
           remainingToPay?: number;
+          /** Motoboy com Pix só da entrega: o cliente paga isto na chegada. */
+          amountDueOnDelivery?: number | null;
           message?: string;
           sellerCode?: string | null;
           sellerWhatsapp?: string | null;
@@ -1779,6 +1794,7 @@ export default function Checkout() {
 
       const orderId = result.orderId!;
       const orderRef = result.orderNumber != null ? String(result.orderNumber) : orderId;
+      const amountDueOnDelivery = dueOnDeliveryAmount(result.amountDueOnDelivery);
       rememberAssignedSeller(result.sellerCode, result.sellerWhatsapp);
       await bookMotoboySlotForOrder(orderId, {
         neighborhood: data.neighborhood,
@@ -1795,6 +1811,7 @@ export default function Checkout() {
           pixBase64:     result.pixBase64,
           pixImage:      result.pixImage,
           pixAmount:     typeof result.pixAmount === "number" ? result.pixAmount : undefined,
+          amountDueOnDelivery: amountDueOnDelivery > 0 ? amountDueOnDelivery : undefined,
           orderId,
           orderNumber: result.orderNumber ?? null,
           orderRef,
@@ -1850,7 +1867,11 @@ export default function Checkout() {
           discountAmount:  discountAmount > 0 ? discountAmount : 0,
           couponCode:      appliedCoupon?.code || "",
           // Pix pela chave da loja: o valor final já vem com o desconto de identificação (centavos únicos, com sinal).
-          total:           typeof result.pixAmount === "number" ? result.pixAmount : total,
+          total:           typeof result.pixAmount === "number"
+            ? result.pixAmount
+            : amountDueOnDelivery > 0 && typeof result.remainingToPay === "number" ? result.remainingToPay : total,
+          // Motoboy com Pix só da entrega: o cliente paga isto quando o motoboy chegar.
+          amountDueOnDelivery: amountDueOnDelivery > 0 ? amountDueOnDelivery : undefined,
           pixUniqueCents:  typeof result.pixUniqueCents === "number" ? result.pixUniqueCents : 0,
           // Linhas "Prazo de entrega" e "Vendedor" da mensagem "Pagamento PIX Realizado".
           sellerName:      result.sellerName ?? null,
@@ -3235,6 +3256,18 @@ export default function Checkout() {
                   <span className="text-3xl font-bold text-primary">{formatCurrency(payableTotal)}</span>
                 </div>
               </div>
+              {motoboyPixSplit && paymentMethods.pix && (
+                <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 space-y-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <span>No Pix agora (só a entrega do motoboy)</span>
+                    <span className="font-bold">{formatCurrency(motoboyPixSplit.pixAmount)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span>Na entrega, quando o motoboy chegar</span>
+                    <span className="font-bold">{formatCurrency(motoboyPixSplit.dueOnDelivery)}</span>
+                  </div>
+                </div>
+              )}
               {(() => {
                 const totalSavings = items.reduce((acc, item) => {
                   const reg = (item as { regularPrice?: number }).regularPrice ?? item.price;
@@ -3267,7 +3300,7 @@ export default function Checkout() {
                     ) : (
                       <span className="flex items-center gap-2">
                         <QrCode className="w-5 h-5" />
-                        Pagar com PIX
+                        {motoboyPixSplit ? `Pagar a entrega com PIX (${formatCurrency(motoboyPixSplit.pixAmount)})` : "Pagar com PIX"}
                       </span>
                     )}
                   </Button>

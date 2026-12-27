@@ -27,7 +27,19 @@ export type PaidWhatsappOrder = {
   includeInsurance?: boolean | null;
   insurancePlan?: unknown;
   insuranceAmount?: number | string | null;
+  /** Motoboy com Pix só da entrega: o cliente paga isto quando o motoboy chegar. */
+  amountDueOnDelivery?: number | string | null;
 };
+
+/** Motoboy com Pix só da entrega: lembra o saldo que o cliente paga na chegada. */
+export function deliveryBalanceLines(order: { amountDueOnDelivery?: unknown }): string[] {
+  const due = Number(order?.amountDueOnDelivery);
+  if (!Number.isFinite(due) || due < 0.01) return [];
+  return [
+    `💵 **Pagamento na entrega:** você já pagou a entrega no Pix. Quando o motoboy chegar, falta pagar **R$ ${due.toFixed(2).replace(".", ",")}**.`,
+    "",
+  ];
+}
 
 /** Celular da Z-API: só dígitos, com 55. */
 export function toWhatsappPhone(raw: string | null | undefined): string {
@@ -135,6 +147,7 @@ export function buildOrderPaidWhatsappMessage(order: PaidWhatsappOrder, deadline
     "📍 **Entrega:**",
     ...addressLines,
     "",
+    ...deliveryBalanceLines(order),
     `⏳ Pedimos que aguarde até **${hours} horas úteis** para a liberação do código de rastreio. Esse prazo é necessário para organização do envio e para conseguirmos manter um atendimento mais rápido e eficiente para todos os clientes. 🙏`,
     "",
     "Assim que o rastreio estiver disponível, você poderá acompanhar a movimentação do seu pedido. 📲",

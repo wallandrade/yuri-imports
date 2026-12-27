@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, ordersTable, productsTable, siteSettingsTable, couponsTable } from "@workspace/db";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import crypto from "crypto";
 import { broadcastNotification } from "./notifications";
 import { evaluateCouponForProducts, incrementCouponUse } from "./coupons";
@@ -21,6 +21,9 @@ import { issueChavePixForOrder, storePixChaveConfig } from "../lib/pix-chave-sto
 import { reservationClientIp } from "../lib/client-ip";
 import { lookupIpGeo } from "../lib/ip-geo";
 import { isMotoboyShippingType, parseFreeShippingMinSubtotalSetting, pickFreeShippingMinSubtotal, resolveShippingCostWithFreeThreshold } from "../lib/free-shipping";
+import { MOTOBOY_PIX_DELIVERY_ONLY_KEY, brl, motoboyFeeMatchesCoverage, parseMotoboyPixDeliveryOnly, splitMotoboyPixPayment } from "../lib/motoboy-pix-split";
+import { lookupMotoboyCoverage } from "../lib/motoboy-coverage-lookup";
+import { mysqlAffectedRows } from "../lib/mysql-affected-rows";
 import { isCartEligibleForMotoboy, parseMotoboyEligibleProductIds } from "../lib/motoboy-eligible-products";
 import { acceptSelectedVariants, buildVariantLabel, parseVariantGroups, resolveLineImage, snapshotSelectedVariants } from "../lib/variant-groups";
 import { getChannelPixGateway, isChannelPaymentMethodEnabled } from "../lib/checkout-channel-settings";
@@ -141,19 +144,22 @@ function getPurchaseIp(req: { ip?: string; headers?: Record<string, unknown> }):
   return ip ? normalizeIp(ip) : null;
 }
 
-async function getFreeShippingThresholds(): Promise<{ standardMin: number | null; motoboyMin: number | null }> {
+async function getFreeShippingThresholds(): Promise<{ standardMin: number | null; motoboyMin: number | null; motoboyPixDeliveryOnly: boolean }> {
   const rows = await db
     .select({ key: siteSettingsTable.key, value: siteSettingsTable.value })
     .from(siteSettingsTable)
     .where(inArray(siteSettingsTable.key, [
       "checkout_free_shipping_min_subtotal",
       "checkout_free_shipping_min_motoboy",
+      MOTOBOY_PIX_DELIVERY_ONLY_KEY,
     ]));
 
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   return {
     standardMin: parseFreeShippingMinSubtotalSetting(map["checkout_free_shipping_min_subtotal"] ?? ""),
     motoboyMin: parseFreeShippingMinSubtotalSetting(map["checkout_free_shipping_min_motoboy"] ?? ""),
+    // Motoboy com Pix só da entrega ligado: o motoboy nunca sai grátis.
+    motoboyPixDeliveryOnly: parseMotoboyPixDeliveryOnly(map[MOTOBOY_PIX_DELIVERY_ONLY_KEY] ?? ""),
   };
 }
 
@@ -537,6 +543,7 @@ router.post("/checkout/pix", async (req, res) => {
       shippingType,
       standardMin: freeShippingThresholds.standardMin,
       motoboyMin: freeShippingThresholds.motoboyMin,
+      motoboyNeverFree: freeShippingThresholds.motoboyPixDeliveryOnly,
     });
     const computedShippingCost = resolveShippingCostWithFreeThreshold({
       subtotal: computedSubtotal,
@@ -600,6 +607,45 @@ router.post("/checkout/pix", async (req, res) => {
       console.warn(`[CHECKOUT/PIX:${requestId}] Validation failed — invalid computed amount: ${amount}`);
       res.status(400).json({ error: "INVALID_INPUT", message: "Valor inválido. Deve ser maior que zero." });
       return;
+    }
+
+    // ── Motoboy: Pix só da entrega — confere a taxa antes de gravar ──────
+    // A taxa vem do navegador. Com o botão ligado, a API confere com a
+    // cobertura do endereço: taxa diferente da cobertura volta 409 (o cliente
+    // escolhe o frete de novo), para o checkout nunca mostrar uma divisão que
+    // a API não faz. Cobertura sem resposta (fora do ar ou demorou): não
+    // divide e o Pix cobra o pedido inteiro.
+    let motoboyFeeConfirmed = false;
+    if (
+      freeShippingThresholds.motoboyPixDeliveryOnly
+      && isMotoboyShippingType(shippingType)
+      && computedShippingCost >= 0.01
+    ) {
+      try {
+        const coverage = await lookupMotoboyCoverage({
+          cep: address?.cep ?? null,
+          bairro: address?.neighborhood ?? null,
+          cidade: address?.city ?? null,
+        });
+        // Cotação por distância que estourou o tempo pode cair na faixa de
+        // CEP com outro preço: aí não recusa (o cliente ficaria preso), só
+        // não divide e o Pix cobra tudo.
+        const coveragePrice = coverage.distanceTimedOut ? null : coverage.match?.price ?? null;
+        if (coveragePrice != null && !motoboyFeeMatchesCoverage(computedShippingCost, coveragePrice)) {
+          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy fee ${computedShippingCost} differs from coverage ${coveragePrice}`);
+          res.status(409).json({
+            error: "SHIPPING_CHANGED",
+            message: "O valor do Motoboy para este endereço mudou. Escolha o frete de novo e finalize.",
+          });
+          return;
+        }
+        motoboyFeeConfirmed = motoboyFeeMatchesCoverage(computedShippingCost, coveragePrice);
+        if (!motoboyFeeConfirmed) {
+          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: ${coverage.distanceTimedOut ? "distance quote timed out" : "no coverage match"}`);
+        }
+      } catch (err) {
+        console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split skipped: coverage lookup failed`, err instanceof Error ? err.message : err);
+      }
     }
 
     const assignedSeller = await resolveCheckoutSeller(sellerCode);
@@ -757,7 +803,52 @@ router.post("/checkout/pix", async (req, res) => {
       try { await incrementCouponUse(normalizedCouponCode); } catch { /* non-fatal */ }
     }
 
-    const payableAmount = Math.max(0, amount - affiliateCreditUsed - storeCreditUsed);
+    let payableAmount = Math.max(0, amount - affiliateCreditUsed - storeCreditUsed);
+
+    // ── Motoboy: Pix só da entrega (ligado no admin) ─────────────────────
+    // O Pix cobra a taxa do motoboy; o resto fica para pagar quando o
+    // motoboy chega. O total do pedido passa a ser o valor do Pix (como o
+    // saldo da loja já faz) e o saldo fica em amount_due_on_delivery. A taxa
+    // foi conferida com a cobertura antes de gravar o pedido. Taxa zero,
+    // cobertura sem resposta ou carrinho que não passa da taxa: o Pix cobra
+    // tudo, como antes.
+    let amountDueOnDelivery = 0;
+    if (payableAmount > 0 && isMotoboyShippingType(shippingType) && freeShippingThresholds.motoboyPixDeliveryOnly) {
+      const split = splitMotoboyPixPayment({
+        enabled: true,
+        isMotoboy: true,
+        shippingCost: computedShippingCost,
+        payable: payableAmount,
+      });
+      if (split && motoboyFeeConfirmed) {
+        const splitResult = await db
+          .update(ordersTable)
+          .set({
+            total: String(split.pixAmount),
+            amountDueOnDelivery: String(split.dueOnDelivery),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(ordersTable.id, orderId), eq(ordersTable.status, "pending")));
+        // Só cobra a taxa se o pedido foi mesmo gravado assim; senão o Pix
+        // cobra o pedido inteiro, como antes.
+        if (mysqlAffectedRows(splitResult) === 1) {
+          payableAmount = split.pixAmount;
+          amountDueOnDelivery = split.dueOnDelivery;
+          void recordOrderActivity({
+            orderId,
+            type: "motoboy_pix_split",
+            label: "Motoboy: Pix só da entrega",
+            actorType: "system",
+            actorName: "Checkout",
+            detail: `Pix de ${brl(split.pixAmount)} (entrega) · ${brl(split.dueOnDelivery)} na entrega`,
+          });
+        } else {
+          console.warn(`[CHECKOUT/PIX:${requestId}] Motoboy split not applied for order ${orderId}`);
+        }
+      }
+    }
+    const amountDueOnDeliveryField = amountDueOnDelivery > 0 ? amountDueOnDelivery : null;
+
     if (payableAmount <= 0) {
       await ensureOrderCommission(orderId);
       await consumePromoStockForPaidOrder(orderId);
@@ -842,6 +933,7 @@ router.post("/checkout/pix", async (req, res) => {
         status: "PENDING",
         affiliateCreditUsed,
         remainingToPay: chargedAmount,
+        amountDueOnDelivery: amountDueOnDeliveryField,
         pixAmount: chargedAmount,
         pixUniqueCents: issued.uniqueCents,
         pixCode: issued.pixCode,
@@ -926,6 +1018,7 @@ router.post("/checkout/pix", async (req, res) => {
       status:        gatewayData.status,
       affiliateCreditUsed,
       remainingToPay: payableAmount,
+      amountDueOnDelivery: amountDueOnDeliveryField,
       pixCode:       gatewayData.pix?.code   || "",
       pixBase64:     gatewayData.pix?.base64 || "",
       pixImage:      gatewayData.pix?.image  || "",

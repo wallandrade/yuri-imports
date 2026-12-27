@@ -12,6 +12,7 @@ import {
   summarizeReshipmentExtra,
 } from "../lib/reshipment-profit";
 import { recognizedOrderReceipt } from "../lib/order-edit-surplus-policy";
+import { orderDueOnDelivery } from "../lib/motoboy-pix-split";
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
 
 const router: IRouter = Router();
@@ -309,9 +310,10 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
 
     let totalCommission = 0;
     for (const order of orders) {
+      // Motoboy com Pix só da entrega: comissão sobre o pedido inteiro.
       const amount = isReshipmentChildOrder(order)
         ? summarizeReshipmentExtra(parseReshipmentProducts(order.products), parentQtyFor(order)).revenue
-        : recognizedOrderReceipt(order);
+        : recognizedOrderReceipt(order) + orderDueOnDelivery(order);
       let rate = 0;
 
       // Prioriza snapshot histórico (não altera pedidos que já têm taxa travada)
@@ -384,7 +386,8 @@ router.get("/admin/financial-summary", requireAdminAuth, async (req, res) => {
     const totalPaid = orders.reduce((sum, o) => sum + (
       isReshipmentChildOrder(o)
         ? summarizeReshipmentExtra(parseReshipmentProducts(o.products), parentQtyFor(o)).revenue
-        : recognizedOrderReceipt(o)
+        // Motoboy com Pix só da entrega: o saldo pago na chegada também é venda.
+        : recognizedOrderReceipt(o) + orderDueOnDelivery(o)
     ), 0);
     const realNetRevenue = totalPaid - totalCost - totalCommission - totalGatewayFees - totalWithdrawFees - totalMarketingExpenses;
     const topProducts = aggregateTopSoldProducts(

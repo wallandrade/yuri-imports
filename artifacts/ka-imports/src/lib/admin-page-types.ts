@@ -45,6 +45,8 @@ export type AdminOrder = {
   insuranceCashbackGranted?: boolean | null;
   insurancePixRefundDone?: boolean | null;
   storeCreditUsed?: number | null;
+  /** Motoboy com Pix só da entrega: o total é o Pix; isto o cliente paga na chegada. */
+  amountDueOnDelivery?: number | null;
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   surplusPendingReturn?: number | null;

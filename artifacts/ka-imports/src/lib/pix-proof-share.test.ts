@@ -107,3 +107,9 @@ test("WhatsApp do vendedor do pedido: só número de telefone", () => {
   assert.equal(orderSellerWhatsApp("123"), "");
   assert.equal(orderSellerWhatsApp("1".repeat(16)), "");
 });
+
+test("Pix pago do motoboy com Pix só da entrega: saldo da chegada abaixo do Total Pago", () => {
+  const msg = pixPaidMessage({ ...order, amountDueOnDelivery: 200.9 }, "3756", brl, proofMessageTail("chat"));
+  assert.match(msg, /\*Total Pago:\* R\$ [\d,.]+\n\*A pagar na entrega \(motoboy\):\* R\$ 200,90\n/);
+  assert.doesNotMatch(pixPaidMessage(order, "3756", brl), /A pagar na entrega/);
+});

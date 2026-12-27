@@ -1,4 +1,5 @@
 import { hasEditDifferenceMarker, recognizedOrderReceipt } from "./order-edit-surplus-policy";
+import { orderDueOnDelivery } from "./motoboy-pix-split";
 
 /** Resumo, DRE e histórico do cliente. Aguardando pagamento só entra com diferença de edição. */
 export function orderCountsInFinancialBooks(order: {
@@ -37,6 +38,8 @@ export type DreOrderInput = {
   insuranceAmount?: number | string | null;
   discountAmount?: number | string | null;
   total?: number | string | null;
+  /** Motoboy com Pix só da entrega: saldo pago ao motoboy na chegada. */
+  amountDueOnDelivery?: number | string | null;
   paidAmount?: number | string | null;
   storeCreditFromEdit?: number | string | null;
   storeCreditWithheldFromEdit?: number | string | null;
@@ -228,7 +231,10 @@ export function buildDre(input: DreInput): DreStatement {
       ? summarizeReshipmentExtra(products, parentQty, catalog)
       : null;
 
-    const recognized = extra ? extra.revenue : recognizedOrderReceipt(order);
+    // Motoboy com Pix só da entrega: o saldo pago ao motoboy também é venda
+    // (e entra na comissão), mas a taxa do gateway é só sobre o que passou no Pix.
+    const pixReceived = extra ? extra.revenue : recognizedOrderReceipt(order);
+    const recognized = extra ? pixReceived : pixReceived + orderDueOnDelivery(order);
     productRevenue += money(order.subtotal);
     shippingRevenue += money(order.shippingCost);
     insuranceRevenue += money(order.insuranceAmount);
@@ -237,7 +243,7 @@ export function buildDre(input: DreInput): DreStatement {
     merchandiseCost += extra ? extra.cost : normalMerchandiseCost(products, catalog);
 
     const feeBase = recognized;
-    const fee = gatewayFeeForAmount(feeBase, fees);
+    const fee = gatewayFeeForAmount(pixReceived, fees);
     if (fee > 0) {
       if (order.paymentMethod === "whatsapp_pix") whatsappEconomy += fee;
       else gatewayFees += fee;

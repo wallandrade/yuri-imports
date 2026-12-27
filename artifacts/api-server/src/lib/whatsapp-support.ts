@@ -93,6 +93,8 @@ export type SupportOrderView = {
   clientName?: string | null;
   status?: string | null;
   total?: string | number | null;
+  /** Motoboy com Pix só da entrega: o cliente paga isto quando o motoboy chegar. */
+  amountDueOnDelivery?: string | number | null;
   products?: unknown;
   envioecomStatus?: string | null;
   superfreteStatus?: string | null;
@@ -833,6 +835,7 @@ export function buildSupportOrderMessage(order: SupportOrderView): string {
     productLines(order.products),
     "",
     total ? `Total: ${total}` : "",
+    Number(order.amountDueOnDelivery) >= 0.01 ? `A pagar na entrega (motoboy): ${money(order.amountDueOnDelivery)}` : "",
     `Pagamento: ${supportPaymentLabel(order.status)}`,
     `Situação: ${supportSituationLabel(order)}`,
     ...trackingLines,
@@ -1229,6 +1232,7 @@ async function withPackages(rows: Array<{
   clientName: string | null;
   status: string | null;
   total: string | null;
+  amountDueOnDelivery?: string | null;
   products: unknown;
   envioecomStatus: string | null;
   superfreteStatus: string | null;
@@ -1245,6 +1249,7 @@ async function withPackages(rows: Array<{
       clientName: row.clientName as string | null,
       status: row.status as string | null,
       total: row.total as string | null,
+      amountDueOnDelivery: row.amountDueOnDelivery ?? null,
       products: row.products,
       envioecomStatus: row.envioecomStatus as string | null,
       superfreteStatus: row.superfreteStatus as string | null,
@@ -1273,6 +1278,7 @@ export async function findSupportOrders(intent: SupportIntent): Promise<{ orders
     clientName: ordersTable.clientName,
     status: ordersTable.status,
     total: ordersTable.total,
+    amountDueOnDelivery: ordersTable.amountDueOnDelivery,
     products: ordersTable.products,
     envioecomStatus: ordersTable.envioecomStatus,
     superfreteStatus: ordersTable.superfreteStatus,

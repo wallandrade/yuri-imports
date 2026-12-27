@@ -67,3 +67,23 @@ test("edicao troca Motoboy para frete normal e ignora os outros", () => {
   assert.equal(shippingTypeAfterMotoboyToNormal("Sedex", true), null);
   assert.equal(shippingTypeAfterMotoboyToNormal("Frete", true), null);
 });
+
+test("motoboy com Pix só da entrega nunca sai grátis; envio padrão segue igual", () => {
+  assert.equal(pickFreeShippingMinSubtotal({
+    shippingType: "Motoboy",
+    standardMin: 1500,
+    motoboyMin: 1650,
+    motoboyNeverFree: true,
+  }), null);
+  assert.equal(pickFreeShippingMinSubtotal({
+    shippingType: "Motoboy",
+    standardMin: 1500,
+    motoboyMin: 1650,
+  }), 1650);
+  assert.equal(pickFreeShippingMinSubtotal({
+    shippingType: "PAC",
+    standardMin: 1500,
+    motoboyMin: 1650,
+    motoboyNeverFree: true,
+  }), 1500);
+});

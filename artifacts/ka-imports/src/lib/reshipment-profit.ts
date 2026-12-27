@@ -86,6 +86,8 @@ export function estimateOrderCardProfit(params: {
   parentProducts?: ReshipmentQtyLine[] | null;
   catalogCostById?: Record<string, number> | null;
   grossAmount: number;
+  /** Motoboy com Pix só da entrega: a taxa do gateway é só sobre o Pix. Sem isto, usa o grossAmount. */
+  gatewayAmount?: number;
   commissionRate: number;
   gatewayFeePercent: number;
   gatewayFeeFixed: number;
@@ -125,7 +127,7 @@ export function estimateOrderCardProfit(params: {
     return sum + qty * (Number.isFinite(unitCost) ? unitCost : 0);
   }, 0);
   const commission = params.grossAmount * (params.commissionRate / 100);
-  const gateway = gatewayFeeForAmount(params.grossAmount, fees);
+  const gateway = gatewayFeeForAmount(params.gatewayAmount ?? params.grossAmount, fees);
   return {
     profit: params.grossAmount - orderCost - commission - gateway,
     kind: "normal",

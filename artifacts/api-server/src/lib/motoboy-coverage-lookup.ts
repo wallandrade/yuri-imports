@@ -27,6 +27,8 @@ export type MotoboyCoverageMatch = {
 export type MotoboyCoverageResult = {
   match: MotoboyCoverageMatch | null;
   consult: boolean;
+  /** A cotação por distância estourou o tempo (o resultado pode ter caído na faixa de CEP). */
+  distanceTimedOut?: boolean;
 };
 
 type DistanceSettings = {
@@ -110,6 +112,7 @@ export async function lookupMotoboyCoverage(input: {
   const bairro = String(input.bairro ?? "").trim();
   const cidade = String(input.cidade ?? "").trim();
   const settings = await loadDistanceSettings();
+  let distanceTimedOut = false;
 
   if (shouldLookupMotoboyNeighborhoods(settings.enabled) && bairro) {
     const neighborhood = await findNeighborhood(bairro, cidade);
@@ -130,6 +133,7 @@ export async function lookupMotoboyCoverage(input: {
 
   if (settings.enabled && cep.length === 8) {
     const distance = await resolveMotoboyCoverageKm({ cep, originCep: settings.originCep });
+    distanceTimedOut = distance.timedOut;
     const km = distance.timedOut ? null : distance.km;
 
     const quote = distance.timedOut
@@ -178,6 +182,7 @@ export async function lookupMotoboyCoverage(input: {
     if (range) {
       return {
         consult: false,
+        ...(distanceTimedOut ? { distanceTimedOut: true } : {}),
         match: {
           source: "cep_range",
           id: `range_${range.id}`,
@@ -190,5 +195,5 @@ export async function lookupMotoboyCoverage(input: {
     }
   }
 
-  return { match: null, consult: false };
+  return { match: null, consult: false, ...(distanceTimedOut ? { distanceTimedOut: true } : {}) };
 }

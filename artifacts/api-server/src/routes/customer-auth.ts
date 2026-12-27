@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { orderSaleValue } from "../lib/motoboy-pix-split";
 import crypto from "crypto";
 import { db, customerUsersTable, ordersTable, affiliatesTable } from "@workspace/db";
 import { eq, sql, desc, inArray, and, asc } from "drizzle-orm";
@@ -372,8 +373,9 @@ router.get("/admin/customers/recurring", requireAdminAuth, async (req, res) => {
         firstOrderAt: sql<Date>`min(${ordersTable.createdAt})`.as("first_order_at"),
         lastOrderAt: sql<Date>`max(${ordersTable.createdAt})`.as("last_order_at"),
         orderCount: sql<number>`count(*)`.as("order_count"),
-        totalSpent: sql<string>`coalesce(sum(cast(${ordersTable.total} as decimal(12,2))), 0)`.as("total_spent"),
-        averageTicket: sql<string>`coalesce(avg(cast(${ordersTable.total} as decimal(12,2))), 0)`.as("average_ticket"),
+        // Motoboy com Pix só da entrega: soma o saldo pago na chegada.
+        totalSpent: sql<string>`coalesce(sum(cast(${ordersTable.total} as decimal(12,2)) + coalesce(${ordersTable.amountDueOnDelivery}, 0)), 0)`.as("total_spent"),
+        averageTicket: sql<string>`coalesce(avg(cast(${ordersTable.total} as decimal(12,2)) + coalesce(${ordersTable.amountDueOnDelivery}, 0)), 0)`.as("average_ticket"),
       })
       .from(ordersTable)
       .where(
@@ -392,6 +394,7 @@ router.get("/admin/customers/recurring", requireAdminAuth, async (req, res) => {
         id: ordersTable.id,
         createdAt: ordersTable.createdAt,
         total: ordersTable.total,
+        amountDueOnDelivery: ordersTable.amountDueOnDelivery,
         products: ordersTable.products,
         status: ordersTable.status,
       })
@@ -410,7 +413,7 @@ router.get("/admin/customers/recurring", requireAdminAuth, async (req, res) => {
       const purchase = {
         id: String(row.id || ""),
         createdAt: row.createdAt ?? null,
-        total: Number(row.total || 0),
+        total: orderSaleValue(row),
         status: String(row.status || ""),
         products: parseProducts(row.products),
       };
