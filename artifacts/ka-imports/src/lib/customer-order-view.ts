@@ -69,6 +69,8 @@ export type CustomerOrder = {
   insuranceClaimStatus?: string | null;
   insuranceCashbackAmount?: number;
   storeCreditUsed?: number | null;
+  /** Motoboy com Pix só da entrega: pago quando o motoboy chegar. */
+  amountDueOnDelivery?: number | null;
   parentOrderId?: string | null;
   parentOrderNumber?: number | null;
   shippingType?: string;

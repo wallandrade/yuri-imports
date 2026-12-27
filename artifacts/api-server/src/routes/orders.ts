@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { db, pool, ordersTable, customChargesTable, productsTable, siteSettingsTable, reshipmentsTable, couponsTable, motoboyBookingsTable, customerUsersTable, orderShipmentsTable, sellersTable, sellerCommissionBatchesTable, orderActivityTable, type OrderShipment } from "@workspace/db";
 import { allocateShippingSlot, releaseShippingSlot, reallocateShippingSlot, isStandardShipping } from "../lib/shipping-queue-allocator";
-import { desc, and, gte, lte, eq, inArray, isNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
+import { desc, and, gte, lte, eq, inArray, isNull, isNotNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
 import crypto from "crypto";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin, verifyCurrentAdminPassword } from "./admin-auth";
 import { forbidSellerStaff } from "../lib/seller-staff-access";
@@ -101,6 +101,7 @@ import {
 import { diffEditedOrderProducts, snapshotProductImage, type OrderEditProductLine } from "../lib/order-activity-format";
 import { clampLineDiscount, lineNetAmount } from "../lib/line-discount";
 import { isMotoboyShippingType, parseFreeShippingMinSubtotalSetting, pickFreeShippingMinSubtotal, resolveShippingCostWithFreeThreshold, shippingTypeAfterMotoboyToNormal } from "../lib/free-shipping";
+import { MOTOBOY_PIX_DELIVERY_ONLY_KEY, deliveryBalanceAfterEdit, isDeliveryBalanceOrder, orderDueOnDelivery, orderSaleValue, parseMotoboyPixDeliveryOnly } from "../lib/motoboy-pix-split";
 import { reservationClientIp } from "../lib/client-ip";
 import { isCartEligibleForMotoboy, parseMotoboyEligibleProductIds } from "../lib/motoboy-eligible-products";
 import { getChannelPixGateway, isChannelPaymentMethodEnabled } from "../lib/checkout-channel-settings";
@@ -377,19 +378,22 @@ async function loadOrderPriorityMap(orderIds: string[]): Promise<Map<string, boo
   return map;
 }
 
-async function getFreeShippingThresholds(): Promise<{ standardMin: number | null; motoboyMin: number | null }> {
+async function getFreeShippingThresholds(): Promise<{ standardMin: number | null; motoboyMin: number | null; motoboyPixDeliveryOnly: boolean }> {
   const rows = await db
     .select({ key: siteSettingsTable.key, value: siteSettingsTable.value })
     .from(siteSettingsTable)
     .where(inArray(siteSettingsTable.key, [
       "checkout_free_shipping_min_subtotal",
       "checkout_free_shipping_min_motoboy",
+      MOTOBOY_PIX_DELIVERY_ONLY_KEY,
     ]));
 
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   return {
     standardMin: parseFreeShippingMinSubtotalSetting(map["checkout_free_shipping_min_subtotal"] ?? ""),
     motoboyMin: parseFreeShippingMinSubtotalSetting(map["checkout_free_shipping_min_motoboy"] ?? ""),
+    // Motoboy com Pix só da entrega ligado: o motoboy nunca sai grátis.
+    motoboyPixDeliveryOnly: parseMotoboyPixDeliveryOnly(map[MOTOBOY_PIX_DELIVERY_ONLY_KEY] ?? ""),
   };
 }
 
@@ -1425,6 +1429,7 @@ router.post("/orders", async (req, res) => {
       shippingType,
       standardMin: freeShippingThresholds.standardMin,
       motoboyMin: freeShippingThresholds.motoboyMin,
+      motoboyNeverFree: freeShippingThresholds.motoboyPixDeliveryOnly,
     });
     const computedShippingCost = resolveShippingCostWithFreeThreshold({
       subtotal: computedSubtotal,
@@ -2029,6 +2034,15 @@ router.post("/admin/orders/:id/apply-store-credit", requireAdminAuth, forbidSell
     }
 
     const order = current[0];
+    if (isDeliveryBalanceOrder(order)) {
+      // Motoboy com Pix só da entrega: o Pix cobra só a taxa e o resto o
+      // cliente paga ao motoboy. O saldo da loja não abate esse resto aqui.
+      res.status(400).json({
+        error: "DELIVERY_BALANCE_ORDER",
+        message: "Pedido Motoboy com Pix só da entrega: o restante é pago ao motoboy na chegada e o saldo da loja não abate aqui.",
+      });
+      return;
+    }
     const remaining = remainingOrderPayable(coverageInputFromOrderRow(order));
     if (remaining <= 0) {
       res.status(400).json({
@@ -2748,6 +2762,7 @@ router.patch("/admin/orders/:id/seller", requirePrimaryAdmin, async (req, res) =
               .select({
                 id: ordersTable.id,
                 total: ordersTable.total,
+                amountDueOnDelivery: ordersTable.amountDueOnDelivery,
                 rate: ordersTable.sellerCommissionRateSnapshot,
               })
               .from(ordersTable)
@@ -2757,7 +2772,8 @@ router.patch("/admin/orders/:id/seller", requirePrimaryAdmin, async (req, res) =
             removedOrderId: id,
             remainingOrders: remaining.map((row) => ({
               id: row.id,
-              total: row.total,
+              // Motoboy com Pix só da entrega: comissão sobre o pedido inteiro.
+              total: orderSaleValue(row),
               rate: row.rate,
             })),
           });
@@ -3350,6 +3366,21 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       convertMotoboyToNormal === true,
     );
 
+    // Motoboy com Pix só da entrega: o Pix já cobrado (total), o status e o
+    // valor pago não mudam; a edição mexe só no saldo que o cliente paga na
+    // chegada. Se o pedido novo fica abaixo do Pix já cobrado, ou o admin tira
+    // o pedido do Motoboy, o pedido deixa de ser dividido e segue a regra de
+    // sempre da edição (sobra para a carteira ou diferença a cobrar).
+    const deliveryBalanceOrder = isDeliveryBalanceOrder(current[0]);
+    const splitFullPayable = Math.round((total
+      - Math.max(0, Number(current[0].storeCreditUsed || 0))
+      - Math.max(0, Number(current[0].affiliateCreditUsed || 0))) * 100) / 100;
+    const keptDeliveryBalance = deliveryBalanceOrder && !convertedShippingType
+      ? deliveryBalanceAfterEdit({ fullPayable: splitFullPayable, pixPortion: currentTotal })
+      : null;
+    const keepSplit = keptDeliveryBalance != null;
+    const clearSplit = deliveryBalanceOrder && !keepSplit;
+
     const updates: Partial<typeof ordersTable.$inferInsert> = {
       products: resolvedProducts,
       subtotal: String(computedSubtotal),
@@ -3361,6 +3392,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       updatedAt: new Date(),
     };
     if (convertedShippingType) updates.shippingType = convertedShippingType;
+    if (clearSplit) updates.amountDueOnDelivery = null;
 
     if (nextAddressCep !== undefined) updates.addressCep = nextAddressCep;
     if (nextAddressStreet !== undefined) updates.addressStreet = nextAddressStreet;
@@ -3390,140 +3422,166 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     };
     let lockedPlan: ReturnType<typeof recomputeLockedOrderEdit> | null = null;
     let settledStatus = newStatus;
-    try {
-      walletCredit = await saveOrderEditWithSurplus<StoreCreditTx>({
-        transaction: (fn) => db.transaction(fn),
-        expectedCredit: () => (lockedPlan?.willCredit ? lockedPlan.surplus.walletCredit : 0),
-        writeOrder: async (tx) => {
-          await lockOrderForWallet(tx, id);
-          const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
-          if (!locked) throw new Error("ORDER_NOT_FOUND");
-          settledEmail = locked.clientEmail;
-          settledDocument = locked.clientDocument;
-          const lockedDiscount = resolveOrderEditDiscount({
-            isPrimary: isPrimaryEditor,
-            bodyDiscountPresent: discountAmount !== undefined,
-            bodyDiscount: discountAmount,
-            storedDiscount: locked.discountAmount,
-          });
-          const lockedBase = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - lockedDiscount);
-          const lockedMerchandise = lockedBase > 0
-            ? Math.max(0, Math.round((lockedBase + pixUniqueCentsAmount(locked.pixUniqueCents)) * 100) / 100)
-            : 0;
-          lockedPlan = recomputeLockedOrderEdit({
-            merchandiseTotal: lockedMerchandise,
-            skipWallet: skipWalletCredit === true,
-            actor: {
-              role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
-              isPrimary: Boolean(editorScope?.isPrimary),
-            },
-            row: {
-              status: locked.status,
-              total: Number(locked.total),
-              paidAmount: locked.paidAmount != null ? Number(locked.paidAmount) : null,
-              storeCreditUsed: locked.storeCreditUsed != null ? Number(locked.storeCreditUsed) : null,
-              storeCreditFromEdit: locked.storeCreditFromEdit != null ? Number(locked.storeCreditFromEdit) : null,
-              storeCreditWithheldFromEdit: locked.storeCreditWithheldFromEdit != null ? Number(locked.storeCreditWithheldFromEdit) : null,
-              subtotal: locked.subtotal != null ? Number(locked.subtotal) : null,
-              shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
-              insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
-              discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
-              pixUniqueCents: locked.pixUniqueCents ?? null,
-              proofUrl: locked.proofUrl,
-              proofUrls: locked.proofUrls,
-              editDifferenceOpen: locked.editDifferenceOpen,
-              shopeeWalletCreditedAt: locked.shopeeWalletCreditedAt,
-              shopeeSurplusQueuedAt: locked.shopeeSurplusQueuedAt,
-              shopeeReturnedAmount: locked.shopeeReturnedAmount != null ? Number(locked.shopeeReturnedAmount) : null,
-              surplusPendingReturn: locked.surplusPendingReturn != null ? Number(locked.surplusPendingReturn) : 0,
-            },
-          });
-          settledStatus = lockedPlan.status;
-          const pendingAfter = roundOrderMoney(lockedPlan.surplus.pendingAfter);
-          const pendingNow = roundOrderMoney(locked.surplusPendingReturn);
-          const freeze = nextSurplusCreditFreeze({
-            pendingBefore: locked.surplusPendingReturn,
-            pendingAfter,
-            frozen: {
-              userId: locked.surplusCreditUserId,
-              email: locked.surplusCreditEmail,
-              document: locked.surplusCreditDocument,
-            },
-            stored: {
-              userId: locked.userId,
-              email: locked.clientEmail,
-              document: locked.clientDocument,
-            },
-          });
-          const orderPatch = {
-            ...updates,
-            discountAmount: isPrimaryEditor ? lockedDiscount.toFixed(2) : updates.discountAmount,
-            total: String(lockedPlan.storedTotal),
-            status: lockedPlan.status,
-            surplusPendingReturn: pendingAfter.toFixed(2),
-          };
-          if (!isPrimaryEditor) delete orderPatch.discountAmount;
-          if (freeze) {
-            orderPatch.surplusCreditUserId = freeze.userId;
-            orderPatch.surplusCreditEmail = freeze.email;
-            orderPatch.surplusCreditDocument = freeze.document;
-          }
-          if (lockedPlan.recordPaidAmount != null) {
-            orderPatch.paidAmount = lockedPlan.recordPaidAmount.toFixed(2);
-          } else {
-            delete orderPatch.paidAmount;
-          }
-          orderPatch.editDifferenceOpen = lockedPlan.editDifferenceOpen;
-          const wrote = await tx.update(ordersTable).set(orderPatch).where(and(
-            buildAdminOrderWhere(id, adminScope),
-            eq(ordersTable.surplusPendingReturn, locked.surplusPendingReturn ?? "0.00"),
-          ));
-          if (mysqlAffectedRows(wrote) !== 1) throw new Error("SURPLUS_RACE");
-          if (lockedPlan.surplus.pendingConsumed > 0.01) {
-            await tx.insert(orderActivityTable).values({
-              orderId: id,
-              type: "edit",
-              label: "Consumiu sobra pendente",
-              actorType: "admin",
-              actorName: String(req.adminSession?.username || "").trim() || "admin",
-              detail: `R$ ${lockedPlan.surplus.pendingConsumed.toFixed(2)} da sobra pendente cobriu o aumento. Diferença em aberto: R$ ${lockedPlan.surplus.openDifference.toFixed(2)}`,
+    if (keepSplit) {
+      // Pedido dividido: grava só se o Pix, o status e o saldo ainda são os
+      // que foram lidos; senão volta 409 e nada muda.
+      const splitPatch: Partial<typeof ordersTable.$inferInsert> = {
+        ...updates,
+        amountDueOnDelivery: String(keptDeliveryBalance),
+      };
+      delete splitPatch.total;
+      delete splitPatch.status;
+      delete splitPatch.paidAmount;
+      const wrote = await db.update(ordersTable).set(splitPatch).where(and(
+        buildAdminOrderWhere(id, adminScope),
+        eq(ordersTable.total, String(current[0].total)),
+        eq(ordersTable.status, currentStatus),
+        isNotNull(ordersTable.amountDueOnDelivery),
+      ));
+      if (mysqlAffectedRows(wrote) !== 1) {
+        res.status(409).json({
+          error: "ORDER_CHANGED",
+          message: "O pedido mudou enquanto você editava. Abra de novo e tente outra vez.",
+        });
+        return;
+      }
+      settledStatus = currentStatus;
+    } else {
+      try {
+        walletCredit = await saveOrderEditWithSurplus<StoreCreditTx>({
+          transaction: (fn) => db.transaction(fn),
+          expectedCredit: () => (lockedPlan?.willCredit ? lockedPlan.surplus.walletCredit : 0),
+          writeOrder: async (tx) => {
+            await lockOrderForWallet(tx, id);
+            const [locked] = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
+            if (!locked) throw new Error("ORDER_NOT_FOUND");
+            settledEmail = locked.clientEmail;
+            settledDocument = locked.clientDocument;
+            const lockedDiscount = resolveOrderEditDiscount({
+              isPrimary: isPrimaryEditor,
+              bodyDiscountPresent: discountAmount !== undefined,
+              bodyDiscount: discountAmount,
+              storedDiscount: locked.discountAmount,
             });
-          }
-        },
-        creditSurplus: (tx) => {
-          const ready = lockedPlan;
-          if (!ready) throw new Error("ORDER_NOT_FOUND");
-          return creditOrderEditSurplus({
-            id,
-            userId: creditUserId,
-            clientEmail: settledEmail,
-            clientDocument: settledDocument,
-            storeCreditFromEdit: ready.storeCreditFromEdit,
-            storeCreditWithheldFromEdit: ready.storeCreditWithheldFromEdit,
-            storeCreditUsed: ready.storeCreditUsed,
-            skipWallet: skipWalletCredit === true,
-            status: ready.status,
-            plan: ready.surplus,
-            tx,
+            const lockedBase = Math.max(0, computedSubtotal + computedShippingCost + computedInsuranceAmount - lockedDiscount);
+            const lockedMerchandise = lockedBase > 0
+              ? Math.max(0, Math.round((lockedBase + pixUniqueCentsAmount(locked.pixUniqueCents)) * 100) / 100)
+              : 0;
+            lockedPlan = recomputeLockedOrderEdit({
+              merchandiseTotal: lockedMerchandise,
+              skipWallet: skipWalletCredit === true,
+              actor: {
+                role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
+                isPrimary: Boolean(editorScope?.isPrimary),
+              },
+              row: {
+                status: locked.status,
+                total: Number(locked.total),
+                paidAmount: locked.paidAmount != null ? Number(locked.paidAmount) : null,
+                storeCreditUsed: locked.storeCreditUsed != null ? Number(locked.storeCreditUsed) : null,
+                storeCreditFromEdit: locked.storeCreditFromEdit != null ? Number(locked.storeCreditFromEdit) : null,
+                storeCreditWithheldFromEdit: locked.storeCreditWithheldFromEdit != null ? Number(locked.storeCreditWithheldFromEdit) : null,
+                subtotal: locked.subtotal != null ? Number(locked.subtotal) : null,
+                shippingCost: locked.shippingCost != null ? Number(locked.shippingCost) : null,
+                insuranceAmount: locked.insuranceAmount != null ? Number(locked.insuranceAmount) : null,
+                discountAmount: locked.discountAmount != null ? Number(locked.discountAmount) : null,
+                pixUniqueCents: locked.pixUniqueCents ?? null,
+                proofUrl: locked.proofUrl,
+                proofUrls: locked.proofUrls,
+                editDifferenceOpen: locked.editDifferenceOpen,
+                shopeeWalletCreditedAt: locked.shopeeWalletCreditedAt,
+                shopeeSurplusQueuedAt: locked.shopeeSurplusQueuedAt,
+                shopeeReturnedAmount: locked.shopeeReturnedAmount != null ? Number(locked.shopeeReturnedAmount) : null,
+                surplusPendingReturn: locked.surplusPendingReturn != null ? Number(locked.surplusPendingReturn) : 0,
+              },
+            });
+            settledStatus = lockedPlan.status;
+            const pendingAfter = roundOrderMoney(lockedPlan.surplus.pendingAfter);
+            const pendingNow = roundOrderMoney(locked.surplusPendingReturn);
+            const freeze = nextSurplusCreditFreeze({
+              pendingBefore: locked.surplusPendingReturn,
+              pendingAfter,
+              frozen: {
+                userId: locked.surplusCreditUserId,
+                email: locked.surplusCreditEmail,
+                document: locked.surplusCreditDocument,
+              },
+              stored: {
+                userId: locked.userId,
+                email: locked.clientEmail,
+                document: locked.clientDocument,
+              },
+            });
+            const orderPatch = {
+              ...updates,
+              discountAmount: isPrimaryEditor ? lockedDiscount.toFixed(2) : updates.discountAmount,
+              total: String(lockedPlan.storedTotal),
+              status: lockedPlan.status,
+              surplusPendingReturn: pendingAfter.toFixed(2),
+            };
+            if (!isPrimaryEditor) delete orderPatch.discountAmount;
+            if (freeze) {
+              orderPatch.surplusCreditUserId = freeze.userId;
+              orderPatch.surplusCreditEmail = freeze.email;
+              orderPatch.surplusCreditDocument = freeze.document;
+            }
+            if (lockedPlan.recordPaidAmount != null) {
+              orderPatch.paidAmount = lockedPlan.recordPaidAmount.toFixed(2);
+            } else {
+              delete orderPatch.paidAmount;
+            }
+            orderPatch.editDifferenceOpen = lockedPlan.editDifferenceOpen;
+            const wrote = await tx.update(ordersTable).set(orderPatch).where(and(
+              buildAdminOrderWhere(id, adminScope),
+              eq(ordersTable.surplusPendingReturn, locked.surplusPendingReturn ?? "0.00"),
+            ));
+            if (mysqlAffectedRows(wrote) !== 1) throw new Error("SURPLUS_RACE");
+            if (lockedPlan.surplus.pendingConsumed > 0.01) {
+              await tx.insert(orderActivityTable).values({
+                orderId: id,
+                type: "edit",
+                label: "Consumiu sobra pendente",
+                actorType: "admin",
+                actorName: String(req.adminSession?.username || "").trim() || "admin",
+                detail: `R$ ${lockedPlan.surplus.pendingConsumed.toFixed(2)} da sobra pendente cobriu o aumento. Diferença em aberto: R$ ${lockedPlan.surplus.openDifference.toFixed(2)}`,
+              });
+            }
+          },
+          creditSurplus: (tx) => {
+            const ready = lockedPlan;
+            if (!ready) throw new Error("ORDER_NOT_FOUND");
+            return creditOrderEditSurplus({
+              id,
+              userId: creditUserId,
+              clientEmail: settledEmail,
+              clientDocument: settledDocument,
+              storeCreditFromEdit: ready.storeCreditFromEdit,
+              storeCreditWithheldFromEdit: ready.storeCreditWithheldFromEdit,
+              storeCreditUsed: ready.storeCreditUsed,
+              skipWallet: skipWalletCredit === true,
+              status: ready.status,
+              plan: ready.surplus,
+              tx,
+            });
+          },
+        });
+      } catch (err) {
+        if (err instanceof WalletCreditFailed) {
+          res.status(409).json({
+            error: "WALLET_CREDIT_FAILED",
+            message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
           });
-        },
-      });
-    } catch (err) {
-      if (err instanceof WalletCreditFailed) {
-        res.status(409).json({
-          error: "WALLET_CREDIT_FAILED",
-          message: "Não foi possível devolver o crédito na carteira. A edição não foi salva.",
-        });
-        return;
+          return;
+        }
+        if (err instanceof Error && err.message === "SURPLUS_RACE") {
+          res.status(409).json({
+            error: "SURPLUS_RACE",
+            message: "O pedido mudou. Atualize a tela e tente de novo.",
+          });
+          return;
+        }
+        throw err;
       }
-      if (err instanceof Error && err.message === "SURPLUS_RACE") {
-        res.status(409).json({
-          error: "SURPLUS_RACE",
-          message: "O pedido mudou. Atualize a tela e tente de novo.",
-        });
-        return;
-      }
-      throw err;
     }
 
     await syncPageStockReservationsToLines(id, resolvedProducts);
@@ -3587,7 +3645,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
       label: "Editou o pedido",
       actorType: "admin",
       actorName: String(req.adminSession?.username || "").trim() || "admin",
-      detail: `Total ${currentTotal.toFixed(2)} → ${Number(updated[0].total).toFixed(2)}${convertedShippingType ? " · frete Motoboy → pedido normal" : ""}${walletNote}${resolvedProducts.some((p) => Number(p.lineDiscount) > 0) ? ` · desconto item: ${resolvedProducts.filter((p) => Number(p.lineDiscount) > 0).map((p) => `${p.name} -${Number(p.lineDiscount).toFixed(2)}`).join(", ")}` : ""}`,
+      detail: `Total ${currentTotal.toFixed(2)} → ${Number(updated[0].total).toFixed(2)}${keepSplit ? ` · na entrega ${orderDueOnDelivery(current[0]).toFixed(2)} → ${orderDueOnDelivery(updated[0]).toFixed(2)}` : ""}${clearSplit ? " · deixou de ser Pix só da entrega" : ""}${convertedShippingType ? " · frete Motoboy → pedido normal" : ""}${walletNote}${resolvedProducts.some((p) => Number(p.lineDiscount) > 0) ? ` · desconto item: ${resolvedProducts.filter((p) => Number(p.lineDiscount) > 0).map((p) => `${p.name} -${Number(p.lineDiscount).toFixed(2)}`).join(", ")}` : ""}`,
       meta: changedProducts.length > 0 ? { products: changedProducts } : null,
     });
     queueReportanaOrderSync(id);
@@ -4003,6 +4061,8 @@ function mapOrder(o: typeof ordersTable.$inferSelect) {
     editDifferenceOpen: Boolean(o.editDifferenceOpen),
     surplusPendingReturn: o.surplusPendingReturn != null ? Number(o.surplusPendingReturn) : 0,
     total:               Number(o.total),
+    // Motoboy com Pix só da entrega: o total é o Pix; isto o cliente paga na chegada.
+    amountDueOnDelivery: o.amountDueOnDelivery != null ? Number(o.amountDueOnDelivery) : null,
     status:              o.status,
     paymentMethod:       o.paymentMethod || "pix",
     whatsappGroup:       o.whatsappGroup ?? null,

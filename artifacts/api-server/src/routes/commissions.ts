@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { db, ordersTable, sellerCommissionBatchesTable } from "@workspace/db";
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getAdminScope, requireAdminAuth } from "./admin-auth";
+import { orderSaleValue } from "../lib/motoboy-pix-split";
 
 const router: IRouter = Router();
 const SP_OFFSET_MS = 3 * 60 * 60 * 1000;
@@ -121,7 +122,8 @@ function resolveSellerFilterOrReject(
 }
 
 function mapPendingOrder(row: typeof ordersTable.$inferSelect): CommissionPendingOrderItem {
-  const total = Number(row.total || 0);
+  // Motoboy com Pix só da entrega: comissão sobre o pedido inteiro (Pix + saldo na entrega).
+  const total = orderSaleValue(row);
   const rate = Number(row.sellerCommissionRateSnapshot || 0);
   return {
     id: row.id,

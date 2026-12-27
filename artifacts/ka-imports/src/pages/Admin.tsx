@@ -771,6 +771,9 @@ export function orderToFullText(order: any): string {
     `Frete: ${formatCurrency(frete)}`,
     hasInsurance ? `Seguro: Sim (${formatCurrency(insuranceAmount)})` : "",
     `Total: ${formatCurrency(total)}`,
+    dueOnDeliveryAmount(order?.amountDueOnDelivery) > 0
+      ? `A pagar na entrega (motoboy): ${formatCurrency(dueOnDeliveryAmount(order?.amountDueOnDelivery))}`
+      : "",
     `Status: ${order?.status || "-"}`,
     `Pagamento: ${paymentLabel}`,
     transactionId ? `Transação: ${transactionId}` : "",
@@ -783,6 +786,16 @@ export function orderToFullText(order: any): string {
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/** Motoboy com Pix só da entrega: lembra o saldo que o cliente paga na chegada (igual ao WhatsApp de pago da API). */
+function deliveryBalanceCopyLines(value: unknown): string[] {
+  const due = dueOnDeliveryAmount(value);
+  if (due <= 0) return [];
+  return [
+    `💵 **Pagamento na entrega:** você já pagou a entrega no Pix. Quando o motoboy chegar, falta pagar **${formatCurrency(due)}**.`,
+    "",
+  ];
 }
 
 export function orderToPostPaymentText(order: any, deadlineHours: number = 48): string {
@@ -819,6 +832,7 @@ export function orderToPostPaymentText(order: any, deadlineHours: number = 48): 
     "📍 **Entrega:**",
     ...addressLines,
     "",
+    ...deliveryBalanceCopyLines(order?.amountDueOnDelivery),
     `⏳ Pedimos que aguarde até **${deadlineHours} horas úteis** para a liberação do código de rastreio. Esse prazo é necessário para organização do envio e para conseguirmos manter um atendimento mais rápido e eficiente para todos os clientes. 🙏`,
     "",
     "Assim que o rastreio estiver disponível, você poderá acompanhar a movimentação do seu pedido. 📲",
@@ -953,6 +967,7 @@ import {
   siteReleaseScheduleActive,
 } from "@/lib/site-password-status";
 import { formatCurrency, formatDateOnlyBR, sellerListTitle, sellerPublicLinkSlug, whatsAppSendUrl, type SavedSellerItem } from "@/lib/utils";
+import { MOTOBOY_PIX_DELIVERY_ONLY_KEY, dueOnDeliveryAmount, parseMotoboyPixDeliveryOnly } from "@/lib/motoboy-pix-split";
 import { clampLineDiscount, limitedLineDiscountsForEdit, lineNetAmount } from "@/lib/line-discount";
 import { cartLineKey, orderCopyItemName, orderLineNameWithVariants, parseVariantGroups, readEditorVariantGroups, readOrderVariantChoices, toggleVariantOption, variantImageFromSelection, variantSelectionError, type SelectedVariant, type VariantGroup } from "@/lib/product-variants";
 import { OrderVariantChoices } from "@/components/order/OrderVariantChoices";
@@ -1081,6 +1096,32 @@ function orderCustomerStoreCreditBalance(order: { customerStoreCreditBalance?: n
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/** Valor da venda: o Pix (total) mais o saldo pago ao motoboy na chegada (Motoboy com Pix só da entrega). */
+function orderSaleAmount(order: { total?: number | string | null; amountDueOnDelivery?: number | string | null }): number {
+  const total = Number(order.total ?? 0);
+  return Math.round(((Number.isFinite(total) ? total : 0) + dueOnDeliveryAmount(order.amountDueOnDelivery)) * 100) / 100;
+}
+
+/**
+ * Edição de pedido Motoboy com Pix só da entrega: o Pix já cobrado fica e muda
+ * só o saldo da chegada (mesma conta da API). null = não é dividido, o admin
+ * tirou do Motoboy, ou o pedido novo fica abaixo do Pix (aí vale a regra de sempre).
+ */
+function editKeptDeliveryBalance(order: {
+  total?: number | string | null;
+  amountDueOnDelivery?: number | string | null;
+  storeCreditUsed?: number | string | null;
+  affiliateCreditUsed?: number | string | null;
+}, newTotal: number, convertToNormal: boolean): number | null {
+  if (convertToNormal || order.amountDueOnDelivery == null || order.amountDueOnDelivery === "") return null;
+  const pix = Math.round((Number(order.total) || 0) * 100) / 100;
+  const full = Math.round((newTotal
+    - Math.max(0, Number(order.storeCreditUsed) || 0)
+    - Math.max(0, Number(order.affiliateCreditUsed) || 0)) * 100) / 100;
+  if (full + 0.009 < pix) return null;
+  return Math.round(Math.max(0, full - pix) * 100) / 100;
+}
+
 function remainingOrderPayableForWallet(order: {
   status?: string | null;
   total?: number | null;
@@ -1088,8 +1129,11 @@ function remainingOrderPayableForWallet(order: {
   storeCreditFromEdit?: number | null;
   storeCreditWithheldFromEdit?: number | null;
   storeCreditUsed?: number | null;
+  amountDueOnDelivery?: number | null;
 } | null | undefined): number {
   if (!order) return 0;
+  // Motoboy com Pix só da entrega: o restante é pago ao motoboy; o saldo da loja não abate aqui (a API recusa).
+  if (dueOnDeliveryAmount(order.amountDueOnDelivery) > 0) return 0;
   return remainingOrderPayable(order);
 }
 
@@ -4483,6 +4527,13 @@ export default function Admin() {
       } else {
         toast.success("Pedido editado com sucesso!");
       }
+      // Motoboy com Pix só da entrega: a diferença fica no saldo da chegada, sem PIX de diferença.
+      const savedDue = data.order?.amountDueOnDelivery;
+      if (savedDue != null && editKeptDeliveryBalance(editOrderModal, total, editConvertToNormal) != null) {
+        toast.info(`Motoboy: o Pix da entrega fica; na chegada o cliente paga ${formatCurrency(Number(savedDue) || 0)}.`);
+        setEditOrderModal(null);
+        return;
+      }
       const isPixOrder = editOrderModal.paymentMethod === "pix" || editOrderModal.paymentMethod === "whatsapp_pix";
       const settlement = previewOrderEditSettlement({
         newTotal: total,
@@ -4847,7 +4898,7 @@ export default function Admin() {
   }
 
   const paidOrders      = orders.filter((o) => o.status === "paid" || o.status === "completed");
-  const revenue         = paidOrders.reduce((s, o) => s + Number(o.total), 0);
+  const revenue         = paidOrders.reduce((s, o) => s + orderSaleAmount(o), 0);
   const chargeRevenue   = charges.filter((c) => c.status === "paid").reduce((s, c) => s + Number(c.amount), 0);
   const isActiveReshipmentOrder = (order: AdminOrder): boolean => {
     if (isCancelledOrderStatus(order.status)) return false;
@@ -5283,9 +5334,13 @@ export default function Admin() {
           (order as { motoboySlotTime?: string | null }).motoboySlotTime,
           (order as { motoboySlotIntervalHours?: number | null }).motoboySlotIntervalHours,
         );
+        // Motoboy com Pix só da entrega: o motoboy cobra este valor na chegada.
+        const dueOnDelivery = dueOnDeliveryAmount(order.amountDueOnDelivery);
         return [
           `📦 ENTREGA #${ref}`,
-          paid ? "✅ Pagamento: confirmado" : "⚠️ Pagamento: PENDENTE",
+          paid
+            ? (dueOnDelivery > 0 ? "✅ Pagamento: entrega paga no Pix (cobrar o restante na chegada)" : "✅ Pagamento: confirmado")
+            : "⚠️ Pagamento: PENDENTE",
           `🕐 Entrega: ${slotLabel}`,
           `👤 Cliente: ${order?.clientName || "-"}`,
           `📍 Endereço: ${rua}`,
@@ -5299,6 +5354,7 @@ export default function Admin() {
           `💰 Produtos: ${formatCurrency(productsSubtotal)}`,
           `🛵 Frete Motoboy: ${formatCurrency(motoboyFee)}`,
           `💵 Total (produtos + Motoboy): ${formatCurrency(productsPlusMotoboy)}`,
+          ...(dueOnDelivery > 0 ? [`💰 COBRAR NA ENTREGA: ${formatCurrency(dueOnDelivery)}`] : []),
           `━━━━━━━━━━━━━━━━━━`,
         ].join("\n");
       });
@@ -5347,7 +5403,8 @@ export default function Admin() {
   const statsLinkPaid      = statsChargesData.filter((c) => c.status === "paid");
   const statsPendingCount  = statsOrdersData.filter((o) => o.status === "awaiting_payment" || o.status === "pending").length;
 
-  const statsPixRevenue      = statsPixPaid.reduce((s, o) => s + Number(o.total), 0);
+  // Motoboy com Pix só da entrega: o saldo pago na chegada também é venda.
+  const statsPixRevenue      = statsPixPaid.reduce((s, o) => s + orderSaleAmount(o), 0);
   const statsCardRevenue     = statsCardPaid.reduce((s, o) => s + Number(o.total), 0);
   const statsLinkRevenue     = statsLinkPaid.reduce((s, c) => s + Number(c.amount), 0);
   const statsTotalRevenue    = statsPixRevenue + statsCardRevenue + statsLinkRevenue;
@@ -5368,7 +5425,7 @@ export default function Admin() {
 
   const statsOrderCommission = statsPaidOrders.reduce((sum, order) => {
     const rate = getCommissionRate(order.sellerCode, order.sellerCommissionRateSnapshot);
-    return sum + (Number(order.total) * rate) / 100;
+    return sum + (orderSaleAmount(order) * rate) / 100;
   }, 0);
   const statsLinkCommission = statsLinkPaid.reduce((sum, charge) => {
     const rate = getCommissionRate(charge.sellerCode);
@@ -5397,7 +5454,7 @@ export default function Admin() {
 
   const statsGeneratedOrders  = statsOrdersData;
   const statsGeneratedCharges = statsChargesData;
-  const statsTotalGenerated   = statsGeneratedOrders.reduce((s, o) => s + Number(o.total), 0)
+  const statsTotalGenerated   = statsGeneratedOrders.reduce((s, o) => s + orderSaleAmount(o), 0)
     + statsGeneratedCharges.reduce((s, c) => s + Number(c.amount), 0);
 
   const statsTopProductsMap = new Map<string, { name: string; quantity: number; revenue: number }>();
@@ -9347,6 +9404,26 @@ export default function Admin() {
                       insuranceAmount: editOrderModal.insuranceAmount,
                       discountAmount: editOrderModal.discountAmount,
                     });
+                    const keptDue = editKeptDeliveryBalance(editOrderModal, total, editConvertToNormal);
+                    if (keptDue != null) {
+                      return (
+                        <div className="p-3 rounded-lg bg-muted/40 border border-border/50 text-sm space-y-1">
+                          <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{formatCurrency(subtotal + productDiscount)}</span></div>
+                          {productDiscount > 0 && <div className="flex justify-between text-green-700"><span>Desconto dos produtos</span><span>-{formatCurrency(productDiscount)}</span></div>}
+                          <div className="flex justify-between"><span className="text-muted-foreground">Frete</span><span>{formatCurrency(editOrderModal.shippingCost)}</span></div>
+                          {editOrderModal.includeInsurance && <div className="flex justify-between"><span className="text-muted-foreground">Seguro</span><span>{formatCurrency(insuranceAmount)}</span></div>}
+                          {previewDiscount > 0 && <div className="flex justify-between text-green-700"><span>Desconto</span><span>-{formatCurrency(previewDiscount)}</span></div>}
+                          <div className="flex justify-between font-bold border-t border-border/50 pt-1 mt-1"><span>Novo Total do pedido</span><span>{formatCurrency(total)}</span></div>
+                          <div className="flex justify-between text-xs text-muted-foreground">
+                            <span>Pix da entrega (não muda)</span><span>{formatCurrency(editOrderModal.total)}</span>
+                          </div>
+                          <div className="flex justify-between text-xs font-bold rounded px-1.5 py-0.5 mt-1 text-amber-800 bg-amber-50">
+                            <span>Cobrar na entrega (motoboy)</span>
+                            <span>{formatCurrency(keptDue)}</span>
+                          </div>
+                        </div>
+                      );
+                    }
                     const diff = settlement.increase > 0.01
                       ? settlement.increase
                       : settlement.pendingReturn > 0.01
@@ -14302,7 +14379,10 @@ function OrdersPanel({
             parentOrderId?: string | null;
             observation?: string | null;
           });
-          const grossAmount = Number(order.cardTotalActual ?? order.total) || 0;
+          // Motoboy com Pix só da entrega: o total é o Pix; o resto o cliente paga na chegada.
+          const dueOnDelivery = dueOnDeliveryAmount(order.amountDueOnDelivery);
+          const chargedAmount = Number(order.cardTotalActual ?? order.total) || 0;
+          const grossAmount = chargedAmount + dueOnDelivery;
           const commissionRate = getCommissionRate(order.sellerCode, order.sellerCommissionRateSnapshot);
           const parentForProfit = isReshipmentChild
             ? ordersLookup.find((row) => String(row.id) === String((order as { parentOrderId?: string | null }).parentOrderId || "").trim())
@@ -14314,6 +14394,7 @@ function OrdersPanel({
             parentProducts: parentForProfit ? getOrderProducts(parentForProfit.products) : null,
             catalogCostById: productCostById,
             grossAmount,
+            gatewayAmount: chargedAmount,
             commissionRate,
             gatewayFeePercent,
             gatewayFeeFixed,
@@ -14544,6 +14625,11 @@ function OrdersPanel({
                             🏍️ Motoboy
                           </span>
                         )}
+                        {dueOnDelivery > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-xs font-bold border border-amber-200">
+                            Cobrar na entrega: {formatCurrency(dueOnDelivery)}
+                          </span>
+                        )}
                         {order.sellerCode && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 text-xs font-semibold border border-orange-200">
                             <Tag className="w-3 h-3" />{order.sellerCode}
@@ -14644,6 +14730,14 @@ function OrdersPanel({
                 </div>
                 <div className="text-right shrink-0">
                   <p className="text-2xl font-bold text-primary">{formatCurrency(order.total)}</p>
+                  {dueOnDelivery > 0 && (
+                    <p
+                      className="text-xs font-bold mt-1 text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 inline-block"
+                      title="Motoboy: o Pix cobrou só a entrega. O cliente paga este valor quando o motoboy chegar."
+                    >
+                      + {formatCurrency(dueOnDelivery)} na entrega
+                    </p>
+                  )}
                   <p
                     className={`text-xs font-semibold mt-1 ${estimatedProfit >= 0 ? "text-emerald-700" : "text-red-600"}`}
                     title={profitTitle}
@@ -15935,7 +16029,7 @@ function OrdersPanel({
                   const currentRate = getCommissionRate(order.sellerCode, order.sellerCommissionRateSnapshot);
                   const nextSeller = sellers.find((seller) => seller.slug === sellerChangeTarget);
                   const nextRate = sellerRateOf(nextSeller);
-                  const base = Number(order.total) || 0;
+                  const base = orderSaleAmount(order);
                   const paid = Boolean(order.sellerCommissionPaidAt);
                   const options = sellers.filter((seller) => seller.slug.toLowerCase() !== currentSlug);
                   return (
@@ -17121,7 +17215,7 @@ function SellerAnalyticsCard({ seller, orders, charges }: { seller: SavedSellerI
   const generatedOrders = sellerOrders.filter((o) => o.status !== "cancelled");
   const generatedCharges = sellerCharges.filter((c) => c.status !== "cancelled");
 
-  const pixRevenue      = pixPaid.reduce((s, o) => s + Number(o.total), 0);
+  const pixRevenue      = pixPaid.reduce((s, o) => s + orderSaleAmount(o), 0);
   const cardRevenue     = cardPaid.reduce((s, o) => s + Number(o.total), 0);
   const linkRevenue     = paidCharges.reduce((s, c) => s + Number(c.amount), 0);
   const totalRevenue    = pixRevenue + cardRevenue + linkRevenue;
@@ -17129,7 +17223,7 @@ function SellerAnalyticsCard({ seller, orders, charges }: { seller: SavedSellerI
   const commissionRate  = seller.hasCommission ? Number(seller.commissionRate || 0) : 0;
   const commission      = totalRevenue * (commissionRate / 100);
 
-  const generatedRevenue = generatedOrders.reduce((s, o) => s + Number(o.total), 0)
+  const generatedRevenue = generatedOrders.reduce((s, o) => s + orderSaleAmount(o), 0)
     + generatedCharges.reduce((s, c) => s + Number(c.amount), 0);
 
   return (
@@ -23390,8 +23484,31 @@ function FretePanel({
           </div>
           <p className="text-xs text-muted-foreground">
             Cada regra vale só para o frete correspondente. Pedidos com Motoboy não usam o mínimo do envio padrão e vice-versa.
+            Com "Motoboy: Pix só da entrega" ligado, o mínimo do Motoboy não vale.
           </p>
         </div>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-sm border border-border p-6">
+        <label className="flex items-center justify-between gap-4 cursor-pointer">
+          <div>
+            <h3 className="font-semibold text-base">Motoboy: Pix só da entrega</h3>
+            <p className="text-sm text-muted-foreground">
+              Ligado: quando o cliente escolhe Motoboy, o QR Pix cobra só a taxa do motoboy e o restante do pedido fica para
+              pagar quando o motoboy chegar. O pedido mostra "+ R$ … na entrega", "Cobrar na entrega" e a cópia das entregas
+              Motoboy traz o valor a cobrar. Ligado, o motoboy nunca sai grátis: o mínimo de frete grátis do Motoboy acima deixa
+              de valer. A taxa tem que bater com a cobertura do endereço; se não bater, o Pix cobra o pedido inteiro.
+              Desligado: o Pix cobra o pedido inteiro, como antes. Cartão e WhatsApp não mudam.
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={parseMotoboyPixDeliveryOnly(settings[MOTOBOY_PIX_DELIVERY_ONLY_KEY])}
+            onChange={(event) => onSaveSetting(MOTOBOY_PIX_DELIVERY_ONLY_KEY, event.target.checked ? "1" : "0")}
+            disabled={!!settingsLoading[MOTOBOY_PIX_DELIVERY_ONLY_KEY]}
+            className="w-4 h-4 shrink-0"
+          />
+        </label>
       </div>
 
       {motoboyProposals.length > 0 && (

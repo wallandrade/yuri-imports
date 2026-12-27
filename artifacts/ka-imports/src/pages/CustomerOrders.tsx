@@ -870,6 +870,9 @@ export default function CustomerOrders() {
                             <div>
                               <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">Valor Total</p>
                               <p className="text-xl font-bold text-foreground mt-1">{formatCurrency(Number(order.total || 0))}</p>
+                              {Number(order.amountDueOnDelivery) >= 0.01 && (
+                                <p className="text-xs font-medium text-amber-700 mt-0.5">+ {formatCurrency(Number(order.amountDueOnDelivery))} na entrega</p>
+                              )}
                             </div>
                             <div>
                               <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">Pagamento</p>
@@ -1281,9 +1284,17 @@ export default function CustomerOrders() {
                                     </div>
                                   )}
                                   <div className="flex justify-between text-sm font-semibold pt-2 border-t border-border/30">
-                                    <span>Total:</span>
+                                    <span>{Number(order.amountDueOnDelivery) >= 0.01
+                                      ? (order.status === "paid" || order.status === "completed" ? "Pago no Pix (entrega):" : "Pix da entrega:")
+                                      : "Total:"}</span>
                                     <span className="text-primary">{formatCurrency(Number(order.total))}</span>
                                   </div>
+                                  {Number(order.amountDueOnDelivery) >= 0.01 && (
+                                    <div className="flex justify-between text-sm font-semibold text-amber-800">
+                                      <span>A pagar quando o motoboy chegar:</span>
+                                      <span>{formatCurrency(Number(order.amountDueOnDelivery))}</span>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
