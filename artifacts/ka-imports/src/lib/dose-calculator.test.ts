@@ -201,3 +201,36 @@ test("unidades que aparecem como 50 cabem na seringa de 50", () => {
   assert.equal(over.fitsSyringe, false);
   assert.equal(over.biggerSyringe, 100);
 });
+
+test("dose que passa da seringa não mostra marca inteira além do limite", () => {
+  // 10 mg, 3 mL, 1,7 mg = 51 un na seringa de 50: só o aviso, sem "marca 51"
+  const over = run({ vial: "10", diluentMl: "3", dose: "1,7", syringeUnits: 50 });
+  assert.equal(over.fitsSyringe, false);
+  assert.equal(over.showNearestMark, false);
+  // 10 mg, 2 mL, 2,51 mg = 50,2 un na seringa de 50: a marca 50 não aparece porque não cabe
+  const near = run({ vial: "10", diluentMl: "2", dose: "2,51", syringeUnits: 50 });
+  assert.equal(f(near.units, 2), "50,2");
+  assert.equal(near.fitsSyringe, false);
+  assert.equal(near.showNearestMark, false);
+  // A mesma dose na seringa de 100 cabe e mostra a marca 50
+  const fits = run({ vial: "10", diluentMl: "2", dose: "2,51", syringeUnits: 100 });
+  assert.equal(fits.showNearestMark, true);
+  assert.equal(fits.nearestMark, 50n);
+});
+
+test("marca inteira só aparece quando a conta não cai numa marca", () => {
+  assert.equal(run({ vial: "10", diluentMl: "3", dose: "0,625" }).showNearestMark, true);
+  assert.equal(run({ vial: "5", diluentMl: "2", dose: "250", doseUnit: "mcg" }).showNearestMark, false);
+});
+
+test("aviso de menos de 1 unidade segue o número mostrado", () => {
+  // 0,995 un aparece como 1: sem aviso. 10 mg, 1 mL, 0,0995 mg = 0,995 un
+  const shown1 = run({ vial: "10", diluentMl: "1", dose: "0,0995", syringeUnits: 30 });
+  assert.equal(f(shown1.units, 2), "1");
+  assert.equal(shown1.belowOneUnit, false);
+  // 0,994 un aparece como 0,99: com aviso, e sem marca inteira
+  const shown099 = run({ vial: "10", diluentMl: "1", dose: "0,0994", syringeUnits: 30 });
+  assert.equal(f(shown099.units, 2), "0,99");
+  assert.equal(shown099.belowOneUnit, true);
+  assert.equal(shown099.showNearestMark, false);
+});
