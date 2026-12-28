@@ -195,8 +195,13 @@ export type DoseResult = {
   fitsSyringe: boolean;
   /** Menor seringa da lista em que a dose cabe, se a escolhida for pequena. */
   biggerSyringe: SyringeUnits | null;
-  /** Dose abaixo de 1 unidade: difícil de medir na seringa. */
+  /** Dose abaixo de 1 unidade (pelo número mostrado, 2 casas): difícil de medir na seringa. */
   belowOneUnit: boolean;
+  /**
+   * Mostrar a "marca inteira mais próxima": só quando a dose cabe na seringa escolhida,
+   * não fica abaixo de 1 unidade e a conta não cai exatamente numa marca.
+   */
+  showNearestMark: boolean;
 };
 
 /** Converte para a unidade base: mcg vira mg (÷1000). */
@@ -245,6 +250,8 @@ export function calculateDose(input: DoseInput): { ok: true; result: DoseResult 
   const biggerSyringe = fitsSyringe
     ? null
     : (SYRINGES.find((s) => compare(shownUnits, int(s.units)) <= 0)?.units ?? null);
+  // O aviso de "menos de 1 unidade" segue o número da tela: 0,995 aparece como 1 e não avisa.
+  const belowOneUnit = compare(shownUnits, int(1)) < 0;
 
   return {
     ok: true,
@@ -264,7 +271,8 @@ export function calculateDose(input: DoseInput): { ok: true; result: DoseResult 
       syringeUnits: input.syringeUnits,
       fitsSyringe,
       biggerSyringe,
-      belowOneUnit: compare(units, int(1)) < 0,
+      belowOneUnit,
+      showNearestMark: fitsSyringe && !belowOneUnit && markDiffPercent.num !== 0n,
     },
   };
 }
