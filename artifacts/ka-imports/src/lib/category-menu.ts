@@ -64,6 +64,11 @@ export function buildCategoryMenu(groups: CategoryGroup[], storeCategories: stri
   }
   const rest = [...real.entries()].filter(([key]) => !used.has(key)).map(([, name]) => name);
   if (sections.length === 0) return rest.length > 0 ? [{ title: null, categories: rest }] : [];
-  if (rest.length > 0) sections.push({ title: OTHER_CATEGORIES_TITLE, categories: rest });
+  if (rest.length > 0) {
+    // Se o admin já criou um grupo chamado "Outras categorias", o resto entra nele (sem cabeçalho repetido).
+    const other = sections.find((section) => keyOf(section.title ?? "") === keyOf(OTHER_CATEGORIES_TITLE));
+    if (other) other.categories.push(...rest);
+    else sections.push({ title: OTHER_CATEGORIES_TITLE, categories: rest });
+  }
   return sections;
 }

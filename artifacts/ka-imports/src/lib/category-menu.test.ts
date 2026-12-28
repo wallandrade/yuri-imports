@@ -27,6 +27,14 @@ test("grupos que não batem com nada voltam para a lista simples", () => {
   assert.deepEqual(buildCategoryMenu(groups, store), [{ title: null, categories: store }]);
 });
 
+test("grupo chamado Outras categorias recebe o resto, sem cabeçalho repetido", () => {
+  const groups = [{ title: "Cosméticos", categories: ["Skincare"] }, { title: "outras categorias", categories: ["Cabelos"] }];
+  assert.deepEqual(buildCategoryMenu(groups, store), [
+    { title: "Cosméticos", categories: ["Skincare"] },
+    { title: "outras categorias", categories: ["Cabelos", "Emagrecimento", "Acessórios"] },
+  ]);
+});
+
 test("valor salvo estranho não quebra o menu", () => {
   for (const raw of ["", "{", "{}", "null", "[1, null, {\"title\": \"\"}]", undefined]) {
     assert.deepEqual(parseCategoryGroups(raw), [], String(raw));

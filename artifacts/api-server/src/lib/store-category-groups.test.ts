@@ -31,7 +31,12 @@ test("recusa formato errado, grupo sem nome, nome repetido e grupos demais", () 
   assert.equal(parseStoreCategoryGroups(JSON.stringify(many)).ok, false);
 });
 
+test("não mexe nos espaços de dentro do nome da categoria", () => {
+  const parsed = parseStoreCategoryGroups(JSON.stringify([{ title: "G", categories: ["  Corpo  e Banho "] }]));
+  assert.deepEqual(parsed, { ok: true, groups: [{ title: "G", categories: ["Corpo  e Banho"] }] });
+});
+
 test("tira caracteres de controle", () => {
   const parsed = parseStoreCategoryGroups(JSON.stringify([{ title: "Kits\n<b>", categories: ["A\u0000B"] }]));
-  assert.deepEqual(parsed, { ok: true, groups: [{ title: "Kits <b>", categories: ["A B"] }] });
+  assert.deepEqual(parsed, { ok: true, groups: [{ title: "Kits <b>", categories: ["AB"] }] });
 });

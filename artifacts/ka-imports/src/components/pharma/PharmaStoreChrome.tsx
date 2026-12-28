@@ -135,6 +135,14 @@ function PharmaSearchField({
   );
 }
 
+/** Abre logo abaixo do botão e nunca passa do fim da tela, para dar para rolar até a última categoria. */
+function categoryMenuPosition(rect: DOMRect): { top: number; left: number; maxHeight: number } {
+  const top = rect.bottom + 8;
+  const viewport = window.innerHeight || document.documentElement.clientHeight || 640;
+  const maxHeight = Math.max(160, Math.min(viewport * 0.7, viewport - top - 12));
+  return { top, left: Math.max(12, rect.left), maxHeight: Math.round(maxHeight) };
+}
+
 export function PharmaStoreChrome() {
   const { items, setIsOpen } = useCart();
   const [location, setLocation] = useLocation();
@@ -147,7 +155,7 @@ export function PharmaStoreChrome() {
   const [catOpen, setCatOpen] = useState(false);
   const [searchValue, setSearchValue] = useState("");
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
+  const [menuPos, setMenuPos] = useState({ top: 0, left: 0, maxHeight: 400 });
   const scrollerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const catBtnRef = useRef<HTMLButtonElement>(null);
@@ -207,8 +215,7 @@ export function PharmaStoreChrome() {
     function followButton() {
       const button = catBtnRef.current;
       if (!button) return;
-      const rect = button.getBoundingClientRect();
-      setMenuPos({ top: rect.bottom + 8, left: Math.max(12, rect.left) });
+      setMenuPos(categoryMenuPosition(button.getBoundingClientRect()));
     }
     document.addEventListener("mousedown", closeOnPointer);
     window.addEventListener("scroll", followButton, { passive: true });
@@ -258,8 +265,7 @@ export function PharmaStoreChrome() {
   function openCategories() {
     const button = catBtnRef.current;
     if (!button) return;
-    const rect = button.getBoundingClientRect();
-    setMenuPos({ top: rect.bottom + 8, left: Math.max(12, rect.left) });
+    setMenuPos(categoryMenuPosition(button.getBoundingClientRect()));
     setCatOpen((open) => !open);
   }
 
@@ -475,8 +481,8 @@ export function PharmaStoreChrome() {
       {catOpen && (
         <div
           ref={catMenuRef}
-          className="fixed z-50 max-h-[70vh] w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-3xl border border-neutral-100 bg-white p-3 shadow-xl"
-          style={{ top: menuPos.top, left: menuPos.left }}
+          className="fixed z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-3xl border border-neutral-100 bg-white p-3 shadow-xl"
+          style={{ top: menuPos.top, left: menuPos.left, maxHeight: menuPos.maxHeight }}
         >
           <button
             type="button"
@@ -485,8 +491,8 @@ export function PharmaStoreChrome() {
           >
             Todos os produtos
           </button>
-          {categorySections.map((section) => (
-            <div key={section.title ?? "_lista"} className={section.title ? "mt-2" : ""}>
+          {categorySections.map((section, sectionIndex) => (
+            <div key={`secao-${sectionIndex}`} className={section.title ? "mt-2" : ""}>
               {section.title && (
                 <p className="rounded-xl bg-neutral-100 px-4 py-2.5 text-sm font-bold text-neutral-900">{section.title}</p>
               )}

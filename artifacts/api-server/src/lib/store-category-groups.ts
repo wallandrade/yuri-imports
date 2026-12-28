@@ -20,6 +20,11 @@ function cleanText(raw: unknown): string {
     .trim();
 }
 
+function cleanCategory(raw: string): string {
+  // O nome tem que continuar igual ao da loja: só tira caracteres de controle e espaço nas pontas.
+  return raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+}
+
 export type StoreCategoryGroupsParse =
   | { ok: true; groups: StoreCategoryGroup[] }
   | { ok: false; message: string };
@@ -62,7 +67,7 @@ export function parseStoreCategoryGroups(raw: unknown): StoreCategoryGroupsParse
     const categories: string[] = [];
     for (const rawCategory of rawCategories) {
       if (typeof rawCategory !== "string") continue;
-      const category = cleanText(rawCategory).slice(0, CATEGORY_NAME_MAX);
+      const category = cleanCategory(rawCategory).slice(0, CATEGORY_NAME_MAX);
       if (!category) continue;
       const categoryKey = category.toLocaleLowerCase("pt-BR");
       // Cada categoria fica em um grupo só: vale o primeiro.
