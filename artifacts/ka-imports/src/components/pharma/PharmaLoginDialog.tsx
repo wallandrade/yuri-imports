@@ -4,7 +4,6 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { saveCustomerToken } from "@/lib/customer-auth";
 import { getStoredReferralCode } from "@/lib/affiliate";
-import { makeWhatsAppLink } from "@/lib/utils";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -50,16 +49,6 @@ export function PharmaLoginDialog() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open, setOpen]);
-
-  function openPasswordHelp() {
-    const accountEmail = email.trim();
-    if (!accountEmail) {
-      toast.error("Informe o e-mail da conta.");
-      return;
-    }
-    const text = `Olá, esqueci minha senha. E-mail da conta: ${accountEmail}`;
-    window.open(makeWhatsAppLink(text), "_blank", "noopener,noreferrer");
-  }
 
   async function sendResetLink() {
     const accountEmail = email.trim();
@@ -208,13 +197,6 @@ export function PharmaLoginDialog() {
                 Criar conta
               </button>
             ) : null}
-            <button
-              type="button"
-              onClick={openPasswordHelp}
-              className="flex h-11 w-full items-center justify-center rounded-xl border border-neutral-200 bg-neutral-50 text-sm font-semibold text-neutral-800"
-            >
-              Falar no WhatsApp
-            </button>
             <button
               type="button"
               className="w-full text-sm font-medium text-neutral-600 underline-offset-2 hover:underline"
