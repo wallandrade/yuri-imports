@@ -6,6 +6,7 @@ import { useCart } from "@/store/use-cart";
 import { formatCurrency, getActiveWhatsApp, getSellerSlugFromPath, whatsAppSendUrl } from "@/lib/utils";
 import { pharmaNameSuggestions, pharmaSalePrice } from "@/lib/pharma-catalog-query";
 import { usePharmaLogin } from "@/components/pharma/PharmaLoginDialog";
+import { buildCategoryMenu, parseCategoryGroups, STORE_CATEGORY_GROUPS_KEY } from "@/lib/category-menu";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -134,6 +135,14 @@ function PharmaSearchField({
   );
 }
 
+/** Abre logo abaixo do botão e nunca passa do fim da tela, para dar para rolar até a última categoria. */
+function categoryMenuPosition(rect: DOMRect): { top: number; left: number; maxHeight: number } {
+  const top = rect.bottom + 8;
+  const viewport = window.innerHeight || document.documentElement.clientHeight || 640;
+  const maxHeight = Math.max(160, Math.min(viewport * 0.7, viewport - top - 12));
+  return { top, left: Math.max(12, rect.left), maxHeight: Math.round(maxHeight) };
+}
+
 export function PharmaStoreChrome() {
   const { items, setIsOpen } = useCart();
   const [location, setLocation] = useLocation();
@@ -146,7 +155,7 @@ export function PharmaStoreChrome() {
   const [catOpen, setCatOpen] = useState(false);
   const [searchValue, setSearchValue] = useState("");
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
+  const [menuPos, setMenuPos] = useState({ top: 0, left: 0, maxHeight: 400 });
   const scrollerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const catBtnRef = useRef<HTMLButtonElement>(null);
@@ -169,6 +178,11 @@ export function PharmaStoreChrome() {
     [products, searchValue],
   );
   const showSuggestions = suggestionsOpen && searchValue.trim().length > 0;
+  const categoryGroupsRaw = siteSettings[STORE_CATEGORY_GROUPS_KEY];
+  const categorySections = useMemo(
+    () => buildCategoryMenu(parseCategoryGroups(categoryGroupsRaw), categories),
+    [categoryGroupsRaw, categories],
+  );
 
   useEffect(() => {
     function closeSuggestions(event: MouseEvent | TouchEvent) {
@@ -197,8 +211,20 @@ export function PharmaStoreChrome() {
       if (catBtnRef.current?.contains(target) || catMenuRef.current?.contains(target)) return;
       setCatOpen(false);
     }
+    // A faixa de cima rola para fora da tela; o menu acompanha o botão Categorias.
+    function followButton() {
+      const button = catBtnRef.current;
+      if (!button) return;
+      setMenuPos(categoryMenuPosition(button.getBoundingClientRect()));
+    }
     document.addEventListener("mousedown", closeOnPointer);
-    return () => document.removeEventListener("mousedown", closeOnPointer);
+    window.addEventListener("scroll", followButton, { passive: true });
+    window.addEventListener("resize", followButton);
+    return () => {
+      document.removeEventListener("mousedown", closeOnPointer);
+      window.removeEventListener("scroll", followButton);
+      window.removeEventListener("resize", followButton);
+    };
   }, [catOpen]);
 
   function catalogPath(): string {
@@ -239,8 +265,7 @@ export function PharmaStoreChrome() {
   function openCategories() {
     const button = catBtnRef.current;
     if (!button) return;
-    const rect = button.getBoundingClientRect();
-    setMenuPos({ top: rect.bottom + 8, left: Math.max(12, rect.left) });
+    setMenuPos(categoryMenuPosition(button.getBoundingClientRect()));
     setCatOpen((open) => !open);
   }
 
@@ -289,6 +314,33 @@ export function PharmaStoreChrome() {
 
   return (
     <>
+      {/* Faixa de atalhos no alto: rola junto com a página, não fica presa no topo. */}
+      <div className="border-b border-neutral-200 bg-[#fafafa] px-3 py-2">
+        <nav aria-label="Atalhos" className="mx-auto grid max-w-xl grid-cols-3 gap-1.5">
+          <Link
+            href="/calculadora"
+            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-full bg-[var(--pharma-green)] px-1.5 py-2 text-[13px] font-semibold text-white"
+          >
+            <Calculator className="hidden h-3.5 w-3.5 shrink-0 min-[375px]:block" />
+            <span className="truncate">Calculadora</span>
+          </Link>
+          <Link
+            href="/catalogo"
+            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-neutral-200 bg-white px-1.5 py-2 text-[13px] font-semibold text-neutral-800"
+          >
+            <FileText className="hidden h-3.5 w-3.5 shrink-0 min-[375px]:block" />
+            <span className="truncate">Catálogo</span>
+          </Link>
+          <button
+            type="button"
+            onClick={() => void openSupportWhatsApp()}
+            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--pharma-green)]/30 bg-[var(--pharma-green-soft)] px-1.5 py-2 text-[13px] font-semibold text-[var(--pharma-green-ink)]"
+          >
+            <MessageCircle className="hidden h-3.5 w-3.5 shrink-0 min-[375px]:block" />
+            <span className="truncate">Suporte</span>
+          </button>
+        </nav>
+      </div>
       <header className="sticky top-0 z-40 border-b border-neutral-200 bg-white">
         <div className="h-1 bg-gradient-to-r from-[var(--pharma-green)] via-[var(--pharma-green-strong)] to-[var(--pharma-green-ink)]" />
         <div ref={searchRef} className="relative z-20">
@@ -409,12 +461,7 @@ export function PharmaStoreChrome() {
           <Link href={offersHref} className="shrink-0 rounded-full border border-[var(--pharma-green)]/30 bg-[var(--pharma-green-soft)] px-4 py-2 text-sm font-semibold text-[var(--pharma-green-ink)]">
             🔥 Promoções 🔥
           </Link>
-          <Link href="/catalogo" className="shrink-0 rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-800">
-            Catálogo PDF
-          </Link>
-          <Link href="/calculadora" className="shrink-0 rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-800">
-            Calculadora
-          </Link>
+          {categories.length > 0 && <span aria-hidden="true" className="my-1.5 w-px shrink-0 bg-neutral-200" />}
           {categories.map((category) => {
             const selected = activeCategory === category;
             return (
@@ -434,8 +481,8 @@ export function PharmaStoreChrome() {
       {catOpen && (
         <div
           ref={catMenuRef}
-          className="fixed z-50 max-h-[70vh] w-[min(18.5rem,calc(100vw-1.5rem))] overflow-y-auto rounded-3xl bg-white p-3 shadow-xl"
-          style={{ top: menuPos.top, left: menuPos.left }}
+          className="fixed z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-3xl border border-neutral-100 bg-white p-3 shadow-xl"
+          style={{ top: menuPos.top, left: menuPos.left, maxHeight: menuPos.maxHeight }}
         >
           <button
             type="button"
@@ -444,19 +491,26 @@ export function PharmaStoreChrome() {
           >
             Todos os produtos
           </button>
-          {categories.map((category) => {
-            const selected = activeCategory === category;
-            return (
-              <button
-                key={category}
-                type="button"
-                className={`mt-0.5 block w-full rounded-xl px-4 py-2.5 text-left text-sm ${selected ? "bg-[var(--pharma-green)] font-semibold text-white" : "font-medium text-neutral-800"}`}
-                onClick={() => selectCategory(category)}
-              >
-                {category}
-              </button>
-            );
-          })}
+          {categorySections.map((section, sectionIndex) => (
+            <div key={`secao-${sectionIndex}`} className={section.title ? "mt-2" : ""}>
+              {section.title && (
+                <p className="rounded-xl bg-neutral-100 px-4 py-2.5 text-sm font-bold text-neutral-900">{section.title}</p>
+              )}
+              {section.categories.map((category) => {
+                const selected = activeCategory === category;
+                return (
+                  <button
+                    key={category}
+                    type="button"
+                    className={`mt-0.5 block w-full rounded-xl py-2.5 pr-4 text-left text-sm ${section.title ? "pl-7" : "pl-4"} ${selected ? "bg-[var(--pharma-green)] font-semibold text-white" : section.title ? "font-medium text-neutral-600" : "font-medium text-neutral-800"}`}
+                    onClick={() => selectCategory(category)}
+                  >
+                    {category}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
 

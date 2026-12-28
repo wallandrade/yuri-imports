@@ -51,6 +51,7 @@ import {
   SITE_RELEASE_KEYS,
   SITE_RELEASE_MESSAGE_KEY,
 } from "../lib/site-release";
+import { parseStoreCategoryGroups, STORE_CATEGORY_GROUPS_KEY } from "../lib/store-category-groups";
 
 const router: IRouter = Router();
 
@@ -95,6 +96,8 @@ const PUBLIC_KEYS  = [
   "flash_force_first_visit",
   "store_theme_preset",
   "store_theme_color",
+  // Grupos do menu Categorias (tema Farmácia Compacta)
+  STORE_CATEGORY_GROUPS_KEY,
   // Página compras-yu.com/grupos (Grupo 1 a Grupo 8)
   ...WHATSAPP_GROUP_INVITE_URL_KEYS,
   // Contagem de membros dos grupos da página /grupos (gravada pelo job, página só lê)
@@ -388,6 +391,19 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           return;
         }
         storedValue = parsed.value;
+      }
+      if (key === STORE_CATEGORY_GROUPS_KEY) {
+        const parsed = parseStoreCategoryGroups(value);
+        if (!parsed.ok) {
+          res.status(400).json({ error: "INVALID_VALUE", message: parsed.message });
+          return;
+        }
+        if (parsed.groups.length === 0) {
+          await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+          res.json({ ok: true });
+          return;
+        }
+        storedValue = JSON.stringify(parsed.groups);
       }
       if (key === WHATSAPP_SUPPORT_MENU_SETTING) {
         const parsed = supportMenuSaveError(value);
