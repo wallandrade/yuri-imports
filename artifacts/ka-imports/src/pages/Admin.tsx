@@ -799,7 +799,7 @@ function deliveryBalanceCopyLines(value: unknown): string[] {
 }
 
 /** Bloco de uma entrega Motoboy, com emojis (mesmo formato da cópia "Motoboy" da lista de envios). */
-export function motoboyOrderCopyBlock(order: any): string {
+export function motoboyOrderCopyBlock(order: any, opts: { includeContact?: boolean } = {}): string {
   const products = productsForShippingCopy(order);
   const ref = getOrderReference(order);
   const rua = [order?.addressStreet, order?.addressNumber].filter(Boolean).join(", ") || "-";
@@ -834,7 +834,9 @@ export function motoboyOrderCopyBlock(order: any): string {
       : "⚠️ Pagamento: PENDENTE",
     `🕐 Entrega: ${slotLabel}`,
     `👤 Cliente: ${order?.clientName || "-"}`,
+    ...(opts.includeContact ? [`📞 Telefone: ${String(order?.clientPhone || "").trim() || "-"}`] : []),
     `📍 Endereço: ${rua}`,
+    ...(opts.includeContact ? [`🏢 Complemento: ${String(order?.addressComplement || "").trim() || "-"}`] : []),
     `🏘️ Bairro: ${order?.addressNeighborhood || "-"}`,
     `🏙️ Cidade: ${order?.addressCity || "-"} / ${order?.addressState || "-"}`,
     `📮 CEP: ${order?.addressCep || "-"}`,
@@ -850,9 +852,9 @@ export function motoboyOrderCopyBlock(order: any): string {
   ].join("\n");
 }
 
-/** Cópia de um único pedido Motoboy (botão "Motoboy" do Copiar pedido). */
+/** Cópia de um único pedido Motoboy (botão "Motoboy" do Copiar pedido), com telefone e complemento. */
 export function orderToMotoboyText(order: any): string {
-  return `🛵 ENTREGA MOTOBOY\n━━━━━━━━━━━━━━━━━━\n\n` + motoboyOrderCopyBlock(order);
+  return `🛵 ENTREGA MOTOBOY\n━━━━━━━━━━━━━━━━━━\n\n` + motoboyOrderCopyBlock(order, { includeContact: true });
 }
 
 export function orderToPostPaymentText(order: any, deadlineHours: number = 48): string {
