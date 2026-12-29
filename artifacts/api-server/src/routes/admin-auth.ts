@@ -1,11 +1,11 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import crypto from "crypto";
-import { db, adminUsersTable, adminSessionsTable, adminUserRolesTable } from "@workspace/db";
+import { db, adminUsersTable, adminSessionsTable, adminUserRolesTable, adminUserPermissionsTable } from "@workspace/db";
 import { lt, eq } from "drizzle-orm";
 import { adminPasswordMatches, createAdminPasswordHash, generateAdminSalt } from "../lib/admin-password";
 import { adminQueryTokenAllowed, selectAdminSessionToken } from "../lib/admin-session-token";
 import { forbidSellerStaff, isSellerStaffRole, normalizeAdminApiPath, sellerStaffMayAccess } from "../lib/seller-staff-access";
-import { isMissingSchemaError, readAdminAccess } from "../lib/admin-user-access";
+import { isMissingSchemaError, orderEditGrantFromRow, readAdminAccess, readAdminOrderEditGrant } from "../lib/admin-user-access";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 
 const router: IRouter = Router();
@@ -293,7 +293,8 @@ export async function requireAdminAuth(req: Request, res: Response, next: NextFu
 
     if (isSellerStaffRole(loaded.access.role)) {
       const path = normalizeAdminApiPath(req.originalUrl || req.path);
-      if (!sellerStaffMayAccess(req.method, path)) {
+      const canEditOrders = await readAdminOrderEditGrant(loaded.user.id);
+      if (!sellerStaffMayAccess(req.method, path, { canEditOrders })) {
         if (req.method !== "GET" && req.method !== "HEAD") {
           void writeAdminAuditFromRequest(req, {
             actorUsername: loaded.user.username,
@@ -315,6 +316,7 @@ export async function requireAdminAuth(req: Request, res: Response, next: NextFu
         hasGlobalAccess: true,
         sellerCode: null,
         role: "vendedora",
+        canEditOrders,
       };
       next();
       return;
@@ -333,8 +335,9 @@ export async function requireAdminAuth(req: Request, res: Response, next: NextFu
       return;
     }
 
+    const canEditOrders = scope.isPrimary ? true : await readAdminOrderEditGrant(loaded.user.id);
     // Anexa info da sessão para downstream
-    (req as any).adminSession = { ...sessionRows[0], ...scope, role: "admin" };
+    (req as any).adminSession = { ...sessionRows[0], ...scope, role: "admin", canEditOrders };
     if (ADMIN_AUTH_VERBOSE_LOGS) {
       console.log('[requireAdminAuth] Sessão OK', {
         username: scope.username,
@@ -370,7 +373,7 @@ export async function requirePrimaryAdmin(req: Request, res: Response, next: Nex
     return;
   }
   const scope = resolveAdminScopeFromSession({ ...sessionRows[0], isPrimary: true });
-  (req as any).adminSession = { ...sessionRows[0], ...scope, role: "admin" };
+  (req as any).adminSession = { ...sessionRows[0], ...scope, role: "admin", canEditOrders: true };
   next();
 }
 
@@ -458,7 +461,8 @@ router.post("/admin/login", async (req, res) => {
         after: { username: user.username, role },
       });
     }
-    res.json({ token, expiresIn: TOKEN_TTL_MS / 1000, isPrimary, username: user.username, sellerCode, role });
+    const canEditOrders = isPrimary ? true : await readAdminOrderEditGrant(user.id);
+    res.json({ token, expiresIn: TOKEN_TTL_MS / 1000, isPrimary, username: user.username, sellerCode, role, canEditOrders });
   } catch (err) {
     console.error("[AdminAuth] login error:", err, JSON.stringify(err, Object.getOwnPropertyNames(err)));
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao autenticar.", details: String(err) });
@@ -513,6 +517,7 @@ router.get("/admin/verify", requireAdminAuth, async (req, res) => {
       isPrimary: !!session?.isPrimary,
       username: session?.username ?? "",
       role: session?.role === "vendedora" ? "vendedora" : "admin",
+      canEditOrders: session?.canEditOrders === true,
     });
     console.log('[admin/verify] SUCESSO', { username: session?.username });
   } catch (err) {
@@ -545,12 +550,23 @@ router.get("/admin/users", requirePrimaryAdmin, async (_req, res) => {
     }
     const byUser = new Map(roleRows.map((row) => [row.userId, row]));
 
+    let permissionRows: Array<{ userId: string; canEditOrders: boolean | number | null }> = [];
+    try {
+      permissionRows = await db
+        .select({ userId: adminUserPermissionsTable.userId, canEditOrders: adminUserPermissionsTable.canEditOrders })
+        .from(adminUserPermissionsTable);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+    const grantByUser = new Map(permissionRows.map((row) => [row.userId, orderEditGrantFromRow({ can_edit_orders: row.canEditOrders })]));
+
     res.json({
       users: users.map((user) => {
         const extra = byUser.get(user.id);
         const role = extra && isSellerStaffRole(extra.role) ? "vendedora" : "admin";
         const active = extra ? extra.active !== false && extra.active !== 0 : true;
-        return { ...user, role, active };
+        const canEditOrders = user.isPrimary && role !== "vendedora" ? true : grantByUser.get(user.id) === true;
+        return { ...user, role, active, canEditOrders };
       }),
     });
   } catch (err) {
@@ -817,6 +833,60 @@ router.patch("/admin/users/:id/active", requirePrimaryAdmin, async (req, res) =>
 });
 
 // --------------------------------------------------------------------------
+// PATCH /api/admin/users/:id/order-edit  — libera editar pedido (primary admin only)
+// --------------------------------------------------------------------------
+router.patch("/admin/users/:id/order-edit", requirePrimaryAdmin, async (req, res) => {
+  const userId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const { allowed } = req.body as { allowed?: unknown };
+  if (typeof allowed !== "boolean") {
+    res.status(400).json({ error: "INVALID_INPUT", message: "allowed (boolean) é obrigatório." });
+    return;
+  }
+
+  try {
+    const existing = await db.select().from(adminUsersTable).where(eq(adminUsersTable.id, userId)).limit(1);
+    if (!existing[0]) {
+      res.status(404).json({ error: "NOT_FOUND", message: "Usuário não encontrado." });
+      return;
+    }
+    const access = await readAdminAccess(existing[0].id);
+    if (existing[0].isPrimary && !isSellerStaffRole(access.role)) {
+      res.status(400).json({ error: "INVALID_OP", message: "O admin principal já edita pedidos." });
+      return;
+    }
+    const before = await readAdminOrderEditGrant(existing[0].id);
+    const actorUsername = String((req as { adminSession?: { username?: string } }).adminSession?.username || "admin");
+    try {
+      await db.insert(adminUserPermissionsTable)
+        .values({ userId, canEditOrders: allowed, updatedBy: actorUsername, updatedAt: new Date() })
+        .onDuplicateKeyUpdate({ set: { canEditOrders: allowed, updatedBy: actorUsername, updatedAt: new Date() } });
+    } catch (err) {
+      if (isMissingSchemaError(err)) {
+        res.status(503).json({
+          error: "MIGRATION_REQUIRED",
+          message: "A tabela de liberações ainda não existe. Reinicie a API para criar.",
+        });
+        return;
+      }
+      throw err;
+    }
+    await writeAdminAuditFromRequest(req, {
+      actorUsername,
+      actorRole: "admin",
+      action: allowed ? "order_edit_grant" : "order_edit_revoke",
+      entityType: "admin_user",
+      entityId: userId,
+      before: { canEditOrders: before, username: existing[0].username },
+      after: { canEditOrders: allowed, username: existing[0].username },
+    });
+    res.json({ ok: true, id: userId, canEditOrders: allowed });
+  } catch (err) {
+    console.error("[AdminAuth] order-edit grant error");
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao alterar a liberação." });
+  }
+});
+
+// --------------------------------------------------------------------------
 // DELETE /api/admin/users/:id  — delete non-primary user (primary admin only)
 // --------------------------------------------------------------------------
 router.delete("/admin/users/:id", requirePrimaryAdmin, async (req, res) => {
@@ -842,6 +912,11 @@ router.delete("/admin/users/:id", requirePrimaryAdmin, async (req, res) => {
 
     try {
       await db.delete(adminUserRolesTable).where(eq(adminUserRolesTable.userId, userId));
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+    try {
+      await db.delete(adminUserPermissionsTable).where(eq(adminUserPermissionsTable.userId, userId));
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
     }

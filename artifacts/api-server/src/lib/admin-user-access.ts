@@ -1,5 +1,7 @@
 import { pool } from "@workspace/db";
-import { isSellerStaffRole, type AdminRoleName } from "./seller-staff-access";
+import { isSellerStaffRole, orderEditGrantFromRow, type AdminRoleName } from "./seller-staff-access";
+
+export { orderEditGrantFromRow };
 
 export type AdminAccess = {
   role: AdminRoleName;
@@ -47,5 +49,29 @@ export async function readAdminAccess(userId: string): Promise<AdminAccess> {
       return { role: "admin", active: true, schemaReady: false };
     }
     throw err;
+  }
+}
+
+/**
+ * Liberação "editar pedido" dada pelo admin principal a um login que não é o principal.
+ * Consulta separada da do papel: se a tabela ou a coluna faltar, ou o banco falhar,
+ * volta false (fica bloqueado) e nunca muda o papel nem o login.
+ */
+export async function readAdminOrderEditGrant(userId: string): Promise<boolean> {
+  const id = String(userId || "").trim();
+  if (!id) return false;
+  try {
+    const [rows] = await pool.query(
+      "SELECT can_edit_orders FROM admin_user_permissions WHERE user_id = ? LIMIT 1",
+      [id],
+    );
+    const list = Array.isArray(rows) ? rows : [];
+    const row = list[0] as { can_edit_orders?: unknown } | undefined;
+    return orderEditGrantFromRow(row);
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      console.error("[admin-access] Falha ao ler a liberação de editar pedido. Fica bloqueado.");
+    }
+    return false;
   }
 }

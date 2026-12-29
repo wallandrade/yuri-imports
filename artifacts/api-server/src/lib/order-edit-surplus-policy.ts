@@ -991,7 +991,7 @@ export type LockedEditRow = EditDifferenceOrder & {
 export function recomputeLockedOrderEdit(input: {
   merchandiseTotal: number;
   skipWallet: boolean;
-  actor: { role: "admin" | "vendedora"; isPrimary: boolean };
+  actor: SellerItemEditActor;
   row: LockedEditRow;
 }) {
   const row = input.row;
@@ -1351,6 +1351,8 @@ export function appendPaymentProof(
 export type SellerItemEditActor = {
   role: "admin" | "vendedora";
   isPrimary: boolean;
+  /** Liberação "editar pedido" do admin principal. Só conta para a vendedora aqui. */
+  canEditOrders?: boolean;
 };
 
 export type SellerItemEditPlan = {
@@ -1363,7 +1365,8 @@ export type SellerItemEditPlan = {
 
 /**
  * Vendedor limitado (admin sem acesso global) edita item com comprovantes já anexados.
- * A vendedora continua sem esta rota. Comprovante antigo não sai e não precisa ser enviado de novo.
+ * A vendedora só edita com a liberação do admin principal, e com as mesmas regras do limitado
+ * (preço do catálogo, sem mexer em desconto, e-mail ou CPF). Comprovante antigo não sai e não precisa ser enviado de novo.
  * Total maior que o pago segura o pedido. Total menor ou igual mantém o status. Concluído não muda.
  */
 export function planSellerOrderItemEdit(input: {
@@ -1382,7 +1385,7 @@ export function planSellerOrderItemEdit(input: {
   const proofUrls = listPaymentProofs(input.proofUrl, input.proofUrls);
   const proofUrl = String(input.proofUrl || "").trim() || proofUrls[0] || null;
   const status = String(input.currentStatus || "");
-  if (input.actor.role === "vendedora") {
+  if (input.actor.role === "vendedora" && input.actor.canEditOrders !== true) {
     return {
       allowed: false,
       status,

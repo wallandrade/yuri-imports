@@ -573,6 +573,20 @@ async function ensureSellerLinkAliasesTable(databaseName: string): Promise<void>
   console.log("[RuntimeSchema] Created table seller_link_aliases");
 }
 
+/** Liberação por login (editar pedido). Sem a tabela, ninguém além do admin principal edita. */
+async function ensureAdminUserPermissionsTable(databaseName: string): Promise<void> {
+  if (await tableExists("admin_user_permissions", databaseName)) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS admin_user_permissions (
+      user_id VARCHAR(255) NOT NULL PRIMARY KEY,
+      can_edit_orders TINYINT(1) NOT NULL DEFAULT 0,
+      updated_by VARCHAR(255) NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  console.log("[RuntimeSchema] Created table admin_user_permissions");
+}
+
 async function ensureCouponsColumns(databaseName: string): Promise<void> {
   if (!(await tableExists("coupons", databaseName))) return;
 
@@ -1967,6 +1981,7 @@ export async function ensureRuntimeSchema(): Promise<void> {
     await ensureProductStockReservationsTable(databaseName);
     await ensureSellersColumns(databaseName);
     await ensureSellerLinkAliasesTable(databaseName);
+    await ensureAdminUserPermissionsTable(databaseName);
     await ensureCouponsColumns(databaseName);
     await ensureOrderBumpsColumns(databaseName);
     await ensureCustomerUsersTable(databaseName);

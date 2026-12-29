@@ -4,7 +4,7 @@ import { allocateShippingSlot, releaseShippingSlot, reallocateShippingSlot, isSt
 import { desc, and, gte, lte, eq, inArray, isNull, ne, notInArray, sql, not, type SQL } from "drizzle-orm";
 import crypto from "crypto";
 import { getAdminScope, requireAdminAuth, requirePrimaryAdmin, verifyCurrentAdminPassword } from "./admin-auth";
-import { forbidSellerStaff } from "../lib/seller-staff-access";
+import { forbidSellerStaff, requireOrderEditGrant } from "../lib/seller-staff-access";
 import { broadcastNotification } from "./notifications";
 import { evaluateCouponForProducts, incrementCouponUse } from "./coupons";
 import {
@@ -3029,9 +3029,9 @@ router.patch("/admin/orders/:id/proof", requireAdminAuth, forbidSellerStaff, asy
 });
 
 // ---------------------------------------------------------------------------
-// PATCH /api/admin/orders/:id/edit  (protected, full-access only)
+// PATCH /api/admin/orders/:id/edit  (admin principal, ou login com a liberação "editar pedido")
 // ---------------------------------------------------------------------------
-router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, async (req, res) => {
+router.patch("/admin/orders/:id/edit", requireAdminAuth, requireOrderEditGrant, async (req, res) => {
   try {
     const adminScope = ensureSellerScopeOnOrderQuery(req, res);
     if (!adminScope) return;
@@ -3076,6 +3076,16 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
 
     const editorScope = getAdminScope(req);
     const isPrimaryEditor = Boolean(editorScope?.isPrimary);
+    const editActor = {
+      role: editorScope?.role === "vendedora" ? "vendedora" as const : "admin" as const,
+      isPrimary: isPrimaryEditor,
+      canEditOrders: (req as { adminSession?: { canEditOrders?: unknown } }).adminSession?.canEditOrders === true,
+    };
+    // Trocar Motoboy por pedido normal mexe no envio e libera o horário: a vendedora não faz.
+    if (editActor.role === "vendedora" && convertMotoboyToNormal === true) {
+      res.status(403).json({ error: "FORBIDDEN", message: "Só o admin troca o pedido de Motoboy para normal." });
+      return;
+    }
     const currentTotal   = Number(current[0].total);
     const currentStatus  = current[0].status;
     const paidAmount     = current[0].paidAmount ? Number(current[0].paidAmount) : null;
@@ -3262,10 +3272,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
     }
 
     const editPlan = planSellerOrderItemEdit({
-      actor: {
-        role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
-        isPrimary: Boolean(editorScope?.isPrimary),
-      },
+      actor: editActor,
       currentStatus,
       previousTotal: currentTotal,
       newTotal: total,
@@ -3493,10 +3500,7 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, forbidSellerStaff, asyn
             lockedPlan = recomputeLockedOrderEdit({
               merchandiseTotal: lockedMerchandise,
               skipWallet: skipWalletCredit === true,
-              actor: {
-                role: editorScope?.role === "vendedora" ? "vendedora" : "admin",
-                isPrimary: Boolean(editorScope?.isPrimary),
-              },
+              actor: editActor,
               row: {
                 status: locked.status,
                 total: Number(locked.total),

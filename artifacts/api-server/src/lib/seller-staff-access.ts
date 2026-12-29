@@ -34,14 +34,51 @@ export function isSellerStaffRole(role: unknown): boolean {
   return String(role || "").trim().toLowerCase() === SELLER_STAFF_ROLE;
 }
 
+/** Só com a liberação "editar pedido" dada pelo admin principal. */
+const ORDER_EDIT_WRITE = { method: "PATCH", re: /^\/admin\/orders\/[^/]+\/edit$/ };
+
+export type SellerStaffGrants = { canEditOrders?: boolean };
+
 /** true só no que a vendedora pode chamar. O resto é 403. */
-export function sellerStaffMayAccess(method: string, rawPath: string): boolean {
+export function sellerStaffMayAccess(method: string, rawPath: string, grants: SellerStaffGrants = {}): boolean {
   const verb = String(method || "").toUpperCase();
   const path = normalizeAdminApiPath(rawPath);
   if (verb === "GET" || verb === "HEAD") {
     return SELLER_STAFF_GET.some((re) => re.test(path));
   }
+  if (grants.canEditOrders === true && verb === ORDER_EDIT_WRITE.method && ORDER_EDIT_WRITE.re.test(path)) {
+    return true;
+  }
   return SELLER_STAFF_WRITES.some((rule) => rule.method === verb && rule.re.test(path));
+}
+
+/** Linha de admin_user_permissions. Só 1/true liga; linha ausente, null ou 0 fica bloqueado. */
+export function orderEditGrantFromRow(row: { can_edit_orders?: unknown } | undefined | null): boolean {
+  if (!row) return false;
+  const value = row.can_edit_orders;
+  return value === true || value === 1 || value === "1";
+}
+
+type OrderEditSession = { isPrimary?: unknown; canEditOrders?: unknown };
+
+/** Admin principal sempre edita. Os outros (limitado e vendedora) só com a liberação. */
+export function adminMayEditOrders(session: OrderEditSession | null | undefined): boolean {
+  if (!session) return false;
+  if (session.isPrimary === true || session.isPrimary === 1) return true;
+  return session.canEditOrders === true;
+}
+
+/** Rota de editar pedido. Sem a liberação: 403, com a vendedora e com o admin limitado. */
+export function requireOrderEditGrant(req: Request, res: Response, next: NextFunction): void {
+  const session = (req as Request & { adminSession?: OrderEditSession }).adminSession;
+  if (!adminMayEditOrders(session)) {
+    res.status(403).json({
+      error: "FORBIDDEN",
+      message: "Sem permissão para editar pedido. Peça ao admin principal para liberar.",
+    });
+    return;
+  }
+  next();
 }
 
 export function requestAdminRole(req: Request): string {

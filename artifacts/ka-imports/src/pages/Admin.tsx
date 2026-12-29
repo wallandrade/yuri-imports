@@ -2008,6 +2008,9 @@ export default function Admin() {
     localStorage.getItem("adminRole") === "vendedora" ? "vendedora" : "admin",
   );
   const sellerStaff = adminRole === "vendedora";
+  // Liberação "editar pedido" dada pelo admin principal. A API confere de novo em cada edição.
+  const [orderEditGranted, setOrderEditGranted] = useState(false);
+  const canEditOrders = isPrimary || orderEditGranted;
   const [currentUsername, setCurrentUsername] = useState(getAdminUsername);
   const [seedSearch, setSeedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -2082,6 +2085,7 @@ export default function Admin() {
   const [newFullAccess, setNewFullAccess] = useState(false);
   const [newUserRole, setNewUserRole] = useState<"admin" | "vendedora">("admin");
   const [userActiveUpdating, setUserActiveUpdating] = useState<string | null>(null);
+  const [userOrderEditUpdating, setUserOrderEditUpdating] = useState<string | null>(null);
   const [showNewPw, setShowNewPw] = useState(false);
   const [userCreating, setUserCreating] = useState(false);
   const [userDeleting, setUserDeleting] = useState<string | null>(null);
@@ -3768,7 +3772,7 @@ export default function Admin() {
           handleUnauthorized();
           return;
         }
-        const data = await res.json().catch(() => null) as { ok?: boolean; isPrimary?: boolean; username?: string; role?: string; message?: string } | null;
+        const data = await res.json().catch(() => null) as { ok?: boolean; isPrimary?: boolean; username?: string; role?: string; canEditOrders?: boolean; message?: string } | null;
         if (!res.ok || !data?.ok) {
           setAuthError(data?.message || "Não foi possível confirmar o acesso. A sessão continua salva.");
           return;
@@ -3778,6 +3782,7 @@ export default function Admin() {
         const primary = role === "vendedora" ? false : Boolean(data.isPrimary);
         setAdminRole(role);
         setIsPrimary(primary);
+        setOrderEditGranted(data.canEditOrders === true);
         setCurrentUsername(data.username || "");
         localStorage.setItem("adminRole", role);
         localStorage.setItem("adminIsPrimary", String(primary));
@@ -4485,7 +4490,7 @@ export default function Admin() {
             clientEmail: editContact.email,
             clientDocument: editContact.document,
           } : {}),
-          convertMotoboyToNormal: editConvertToNormal,
+          convertMotoboyToNormal: sellerStaff ? false : editConvertToNormal,
           clientPhone: editContact.phone,
           skipWalletCredit: skipEditWalletCredit,
           address: {
@@ -4553,7 +4558,10 @@ export default function Admin() {
       });
       const hasProof = !!(editOrderModal.proofUrl || (editOrderModal.proofUrls && editOrderModal.proofUrls.length > 0));
       const neverPaid = editOrderModal.status === "pending" && !hasProof && settlement.covered <= 0.01;
-      if (settlement.replacesPendingPix && isPixOrder) {
+      // A vendedora não gera Pix de diferença: fica para o admin no botão Cobrar diferença.
+      if (sellerStaff && isPixOrder && (settlement.replacesPendingPix || settlement.increase > 0.01)) {
+        toast.info("O valor subiu. O admin principal gera o Pix da diferença.");
+      } else if (settlement.replacesPendingPix && isPixOrder) {
         setDiffOrder({ order: nextOrderSnapshot, diff: settlement.amountToCollect, isPaid: false });
         setDiffPixResult(null);
       } else if (settlement.increase > 0.01 && isPixOrder) {
@@ -4656,6 +4664,27 @@ export default function Admin() {
       toast.error("Erro ao alterar a conta.");
     } finally {
       setUserActiveUpdating(null);
+    }
+  };
+
+  const setUserOrderEdit = async (id: string, username: string, allowed: boolean) => {
+    setUserOrderEditUpdating(id);
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/users/${id}/order-edit`, {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ allowed }),
+      });
+      const data = await res.json().catch(() => ({})) as { message?: string };
+      if (!res.ok) { toast.error(data.message || "Erro ao alterar a liberação."); return; }
+      toast.success(allowed
+        ? `"${username}" agora pode editar pedido e adicionar produto no pedido.`
+        : `"${username}" não edita mais pedido.`);
+      fetchUsers();
+    } catch {
+      toast.error("Erro ao alterar a liberação.");
+    } finally {
+      setUserOrderEditUpdating(null);
     }
   };
 
@@ -6175,6 +6204,7 @@ export default function Admin() {
             updateOrderObservation={updateOrderObservation}
             isPrimary={isPrimary}
             sellerStaff={sellerStaff}
+            canEditOrders={canEditOrders}
             sellers={sellers}
             onEditOrder={openEditOrder}
             onOpenDifference={(order, diff) => {
@@ -7158,6 +7188,8 @@ export default function Admin() {
             userAccessUpdating={userAccessUpdating}
             userPasswordUpdating={userPasswordUpdating}
             userActiveUpdating={userActiveUpdating}
+            userOrderEditUpdating={userOrderEditUpdating}
+            setUserOrderEdit={setUserOrderEdit}
             createUser={createUser}
             deleteUser={deleteUser}
             toggleUserAccess={toggleUserAccess}
@@ -9335,7 +9367,7 @@ export default function Admin() {
                     </div>
                   </div>
 
-                  {String(editOrderModal.shippingType || "").trim().toLowerCase().startsWith("motoboy") && (
+                  {!sellerStaff && String(editOrderModal.shippingType || "").trim().toLowerCase().startsWith("motoboy") && (
                     <label className="flex items-start gap-2 p-3 rounded-lg border border-orange-200 bg-orange-50 cursor-pointer">
                       <input
                         type="checkbox"
@@ -11842,7 +11874,7 @@ function OrdersPanel({
   gatewayFeeMin,
   orders, statusUpdating, storeCreditApplying, applyCustomerStoreCredit, expandedOrder, setExpandedOrder,
   updateOrderStatus, setProofModal, setProofViewer, openWhatsApp,
-  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, sellers, onEditOrder, onOpenDifference, onOpenKycModal,
+  onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, canEditOrders = false, sellers, onEditOrder, onOpenDifference, onOpenKycModal,
   onSetOrderEnviado, onSetOrderPatched, availableWhatsappGroups,   onSetReshipmentStatus, onRemoveOrder,
   shippingQueueMap, onRefreshInventory, onRefreshOrders,
   emptyMessage,
@@ -11880,6 +11912,8 @@ function OrdersPanel({
   updateOrderObservation: (id: string, observation: string, visibleToCustomer?: boolean) => void;
   isPrimary: boolean;
   sellerStaff?: boolean;
+  /** Admin principal, ou login com a liberação "editar pedido". */
+  canEditOrders?: boolean;
   sellers: SavedSellerItem[];
   onEditOrder: (order: AdminOrder) => void;
   onOpenDifference: (order: AdminOrder, diff: number) => void;
@@ -15500,7 +15534,7 @@ function OrdersPanel({
                   onCopyFull={() => copyOrderFull(order)}
                   onCopyPost={() => copyOrderPostPayment(order)}
                 />
-                {isPrimary && (
+                {canEditOrders && (
                   <Button size="sm" variant="outline" className="gap-1.5 text-violet-600 border-violet-200 hover:bg-violet-50"
                     onClick={() => onEditOrder(order)}>
                     <Pencil className="w-3.5 h-3.5" />Editar Pedido
@@ -18660,6 +18694,7 @@ function UsersPanel({
   users, newUsername, setNewUsername, newPassword, setNewPassword,
   newFullAccess, setNewFullAccess, newUserRole, setNewUserRole, showNewPw, setShowNewPw,
   userCreating, userDeleting, userAccessUpdating, userPasswordUpdating, userActiveUpdating,
+  userOrderEditUpdating, setUserOrderEdit,
   createUser, deleteUser, toggleUserAccess, changeUserPassword, setUserActive,
 }: {
   users: AdminUser[]; newUsername: string; setNewUsername: (v: string) => void;
@@ -18672,6 +18707,8 @@ function UsersPanel({
   toggleUserAccess: (id: string, username: string, fullAccess: boolean) => void;
   changeUserPassword: (id: string, username: string, password: string) => Promise<boolean>;
   setUserActive: (id: string, username: string, active: boolean) => void;
+  userOrderEditUpdating: string | null;
+  setUserOrderEdit: (id: string, username: string, allowed: boolean) => void;
 }) {
   const [editingPasswordUserId, setEditingPasswordUserId] = useState<string | null>(null);
   const [passwordDraft, setPasswordDraft] = useState("");
@@ -18797,6 +18834,19 @@ function UsersPanel({
               <p className="text-xs text-muted-foreground">
                 Criado em {formatDateOnlyBR(u.createdAt)}
               </p>
+              {(u.role === "vendedora" || !u.isPrimary) && (
+                <label className="mt-1.5 inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="rounded border-border"
+                    checked={u.canEditOrders === true}
+                    disabled={userOrderEditUpdating === u.id}
+                    onChange={(e) => setUserOrderEdit(u.id, u.username, e.target.checked)}
+                  />
+                  <span>Pode editar pedido e adicionar produto no pedido</span>
+                  {userOrderEditUpdating === u.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                </label>
+              )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {/* Toggle access level */}
