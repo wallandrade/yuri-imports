@@ -316,29 +316,21 @@ export function PharmaStoreChrome() {
     <>
       {/* Faixa de atalhos no alto: rola junto com a página, não fica presa no topo. */}
       <div className="border-b border-neutral-200 bg-[#fafafa] px-3 py-2">
-        <nav aria-label="Atalhos" className="mx-auto grid max-w-xl grid-cols-3 gap-1.5">
+        <nav aria-label="Atalhos" className="mx-auto grid max-w-md grid-cols-2 gap-2">
           <Link
             href="/calculadora"
-            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-full bg-[var(--pharma-green)] px-1.5 py-2 text-[13px] font-semibold text-white"
+            className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-full bg-[var(--pharma-green)] px-3 py-2 text-sm font-semibold text-white"
           >
-            <Calculator className="hidden h-3.5 w-3.5 shrink-0 min-[375px]:block" />
+            <Calculator className="h-4 w-4 shrink-0" />
             <span className="truncate">Calculadora</span>
           </Link>
           <Link
             href="/catalogo"
-            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-neutral-200 bg-white px-1.5 py-2 text-[13px] font-semibold text-neutral-800"
+            className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-2 text-sm font-semibold text-neutral-800"
           >
-            <FileText className="hidden h-3.5 w-3.5 shrink-0 min-[375px]:block" />
+            <FileText className="h-4 w-4 shrink-0" />
             <span className="truncate">Catálogo</span>
           </Link>
-          <button
-            type="button"
-            onClick={() => void openSupportWhatsApp()}
-            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--pharma-green)]/30 bg-[var(--pharma-green-soft)] px-1.5 py-2 text-[13px] font-semibold text-[var(--pharma-green-ink)]"
-          >
-            <MessageCircle className="hidden h-3.5 w-3.5 shrink-0 min-[375px]:block" />
-            <span className="truncate">Suporte</span>
-          </button>
         </nav>
       </div>
       <header className="sticky top-0 z-40 border-b border-neutral-200 bg-white">
