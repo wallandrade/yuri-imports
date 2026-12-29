@@ -172,6 +172,10 @@ export type AdminUser = {
   isPrimary?: boolean | null;
   role?: "admin" | "vendedora" | null;
   active?: boolean | null;
+  /** Liberação "editar pedido" (o admin principal sempre tem). */
+  canEditOrders?: boolean | null;
+  /** Liberação "cadastrar produto" (o admin principal sempre tem). */
+  canCreateProducts?: boolean | null;
   createdAt?: string | Date | null;
 };
 

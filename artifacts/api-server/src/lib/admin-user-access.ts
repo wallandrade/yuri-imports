@@ -1,5 +1,7 @@
 import { pool } from "@workspace/db";
-import { isSellerStaffRole, type AdminRoleName } from "./seller-staff-access";
+import { adminGrantsFromRow, isSellerStaffRole, type AdminRoleName } from "./seller-staff-access";
+
+export { adminGrantsFromRow };
 
 export type AdminAccess = {
   role: AdminRoleName;
@@ -47,5 +49,32 @@ export async function readAdminAccess(userId: string): Promise<AdminAccess> {
       return { role: "admin", active: true, schemaReady: false };
     }
     throw err;
+  }
+}
+
+export type AdminGrants = { canEditOrders: boolean; canCreateProducts: boolean };
+
+const NO_GRANTS: AdminGrants = { canEditOrders: false, canCreateProducts: false };
+
+/**
+ * Liberações dadas pelo admin principal a um login que não é o principal.
+ * Consulta separada da do papel: se a tabela ou a coluna faltar, ou o banco falhar,
+ * tudo volta false (fica bloqueado) e nunca muda o papel nem o login.
+ */
+export async function readAdminGrants(userId: string): Promise<AdminGrants> {
+  const id = String(userId || "").trim();
+  if (!id) return { ...NO_GRANTS };
+  try {
+    const [rows] = await pool.query(
+      "SELECT can_edit_orders, can_create_products FROM admin_user_permissions WHERE user_id = ? LIMIT 1",
+      [id],
+    );
+    const list = Array.isArray(rows) ? rows : [];
+    return adminGrantsFromRow(list[0] as Record<string, unknown> | undefined);
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      console.error("[admin-access] Falha ao ler as liberações do login. Fica bloqueado.");
+    }
+    return { ...NO_GRANTS };
   }
 }

@@ -991,7 +991,7 @@ export type LockedEditRow = EditDifferenceOrder & {
 export function recomputeLockedOrderEdit(input: {
   merchandiseTotal: number;
   skipWallet: boolean;
-  actor: { role: "admin" | "vendedora"; isPrimary: boolean };
+  actor: SellerItemEditActor;
   row: LockedEditRow;
 }) {
   const row = input.row;
@@ -1351,6 +1351,8 @@ export function appendPaymentProof(
 export type SellerItemEditActor = {
   role: "admin" | "vendedora";
   isPrimary: boolean;
+  /** Liberação "editar pedido" do admin principal. Só conta para a vendedora aqui. */
+  canEditOrders?: boolean;
 };
 
 export type SellerItemEditPlan = {
@@ -1363,7 +1365,8 @@ export type SellerItemEditPlan = {
 
 /**
  * Vendedor limitado (admin sem acesso global) edita item com comprovantes já anexados.
- * A vendedora continua sem esta rota. Comprovante antigo não sai e não precisa ser enviado de novo.
+ * A vendedora só edita com a liberação do admin principal, e com as mesmas regras do limitado
+ * (preço do catálogo, sem mexer em desconto, e-mail ou CPF). Comprovante antigo não sai e não precisa ser enviado de novo.
  * Total maior que o pago segura o pedido. Total menor ou igual mantém o status. Concluído não muda.
  */
 export function planSellerOrderItemEdit(input: {
@@ -1382,7 +1385,7 @@ export function planSellerOrderItemEdit(input: {
   const proofUrls = listPaymentProofs(input.proofUrl, input.proofUrls);
   const proofUrl = String(input.proofUrl || "").trim() || proofUrls[0] || null;
   const status = String(input.currentStatus || "");
-  if (input.actor.role === "vendedora") {
+  if (input.actor.role === "vendedora" && input.actor.canEditOrders !== true) {
     return {
       allowed: false,
       status,
@@ -1419,4 +1422,24 @@ export function planSellerOrderItemEdit(input: {
     proofUrls,
     mustResubmitProofs: false,
   };
+}
+
+/**
+ * Quem não é o admin principal não coloca no pedido um produto oculto da loja que o pedido ainda não tinha.
+ * Assim um produto recém-cadastrado (que entra oculto) não vira item de pedido antes do admin ativar.
+ */
+export function limitedEditAddsHiddenProduct(input: {
+  isPrimary: boolean;
+  previousProductIds: ReadonlyArray<string>;
+  incomingIds: ReadonlyArray<string>;
+  catalog: ReadonlyMap<string, { isActive?: boolean | null }>;
+}): boolean {
+  if (input.isPrimary) return false;
+  const before = new Set(input.previousProductIds.map((id) => String(id || "").trim()).filter(Boolean));
+  return input.incomingIds.some((raw) => {
+    const id = String(raw || "").trim();
+    if (!id || before.has(id)) return false;
+    const row = input.catalog.get(id);
+    return Boolean(row) && row!.isActive !== true;
+  });
 }
