@@ -877,15 +877,15 @@ router.patch("/admin/users/:id/permissions", requirePrimaryAdmin, async (req, re
       return;
     }
     const before = await readAdminGrants(existing[0].id);
-    const next = {
-      canEditOrders: typeof editIn === "boolean" ? editIn : before.canEditOrders,
-      canCreateProducts: typeof createIn === "boolean" ? createIn : before.canCreateProducts,
-    };
+    // Só a coluna enviada muda, direto no banco: não lê e regrava a outra liberação.
+    const changed: { canEditOrders?: boolean; canCreateProducts?: boolean } = {};
+    if (typeof editIn === "boolean") changed.canEditOrders = editIn;
+    if (typeof createIn === "boolean") changed.canCreateProducts = createIn;
     const actorUsername = String((req as { adminSession?: { username?: string } }).adminSession?.username || "admin");
     try {
       await db.insert(adminUserPermissionsTable)
-        .values({ userId, ...next, updatedBy: actorUsername, updatedAt: new Date() })
-        .onDuplicateKeyUpdate({ set: { ...next, updatedBy: actorUsername, updatedAt: new Date() } });
+        .values({ userId, ...changed, updatedBy: actorUsername, updatedAt: new Date() })
+        .onDuplicateKeyUpdate({ set: { ...changed, updatedBy: actorUsername, updatedAt: new Date() } });
     } catch (err) {
       if (isMissingSchemaError(err)) {
         res.status(503).json({
@@ -896,6 +896,7 @@ router.patch("/admin/users/:id/permissions", requirePrimaryAdmin, async (req, re
       }
       throw err;
     }
+    const after = await readAdminGrants(existing[0].id);
     await writeAdminAuditFromRequest(req, {
       actorUsername,
       actorRole: "admin",
@@ -903,9 +904,9 @@ router.patch("/admin/users/:id/permissions", requirePrimaryAdmin, async (req, re
       entityType: "admin_user",
       entityId: userId,
       before: { ...before, username: existing[0].username },
-      after: { ...next, username: existing[0].username },
+      after: { ...after, changed, username: existing[0].username },
     });
-    res.json({ ok: true, id: userId, ...next });
+    res.json({ ok: true, id: userId, ...after, ...changed });
   } catch (err) {
     console.error("[AdminAuth] permissions error");
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao alterar a liberação." });

@@ -218,6 +218,10 @@ test("código: edição usa a liberação, sessão leva a liberação, Motoboy f
   const auth = readFileSync(path.join(here, "../routes/admin-auth.ts"), "utf8");
   assert.match(auth, /sellerStaffMayAccess\(req\.method, path, grants\)/);
   assert.match(auth, /router\.patch\("\/admin\/users\/:id\/permissions", requirePrimaryAdmin/);
+  // A troca de uma liberação grava só a coluna enviada (não regrava a outra com o que leu antes).
+  const permRoute = auth.slice(auth.indexOf('router.patch("/admin/users/:id/permissions"'));
+  assert.match(permRoute, /onDuplicateKeyUpdate\(\{ set: \{ \.\.\.changed,/);
+  assert.doesNotMatch(permRoute.slice(0, permRoute.indexOf("\nrouter.")), /before\.canEditOrders|before\.canCreateProducts/);
   assert.match(editRoute, /limitedEditAddsHiddenProduct\(\{\s*isPrimary: isPrimaryEditor/);
 
   const products = readFileSync(path.join(here, "../routes/products.ts"), "utf8");
