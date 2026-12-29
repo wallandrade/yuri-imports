@@ -17,6 +17,7 @@ import {
 import {
   CheckCircle,
   ChevronDown,
+  Bike,
   Copy,
   FileText,
   RefreshCw,
@@ -135,28 +136,34 @@ export function EnvioEcomManageMenu({
   );
 }
 
-type CopyKind = "resumo" | "full" | "post";
+type CopyKind = "resumo" | "full" | "post" | "motoboy";
 
 function copyTriggerLabel(copiedKind: CopyKind | null) {
   if (copiedKind === "resumo") return "Resumo copiado!";
   if (copiedKind === "full") return "Completo copiado!";
   if (copiedKind === "post") return "Pós-pagamento copiado!";
+  if (copiedKind === "motoboy") return "Motoboy copiado!";
   return "Copiar";
 }
 
 function CopyOptionButtons({
   copiedKind,
   showPostPayment,
+  showMotoboy,
   onPick,
 }: {
   copiedKind: CopyKind | null;
   showPostPayment: boolean;
+  showMotoboy: boolean;
   onPick: (kind: CopyKind) => void;
 }) {
   const options: Array<{ kind: CopyKind; label: string; hint: string; Icon: typeof FileText }> = [
     { kind: "resumo", label: "Resumo", hint: "Texto curto para WhatsApp / 48h", Icon: FileText },
     { kind: "full", label: "Completo", hint: "Pedido inteiro", Icon: Copy },
   ];
+  if (showMotoboy) {
+    options.push({ kind: "motoboy", label: "Motoboy", hint: "Texto com emojis para o motoboy", Icon: Bike });
+  }
   if (showPostPayment) {
     options.push({ kind: "post", label: "Pós-pagamento", hint: "Mensagem depois do PIX", Icon: Send });
   }
@@ -195,15 +202,19 @@ function CopyOptionButtons({
 export function OrderCopyMenu({
   copiedKind,
   showPostPayment,
+  showMotoboy = false,
   onCopyResumo,
   onCopyFull,
   onCopyPost,
+  onCopyMotoboy,
 }: {
   copiedKind: CopyKind | null;
   showPostPayment: boolean;
+  showMotoboy?: boolean;
   onCopyResumo: () => void;
   onCopyFull: () => void;
   onCopyPost: () => void;
+  onCopyMotoboy?: () => void;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -212,6 +223,7 @@ export function OrderCopyMenu({
   const pick = (kind: CopyKind) => {
     if (kind === "resumo") onCopyResumo();
     else if (kind === "full") onCopyFull();
+    else if (kind === "motoboy") onCopyMotoboy?.();
     else onCopyPost();
     setSheetOpen(false);
     setDesktopOpen(false);
@@ -250,6 +262,7 @@ export function OrderCopyMenu({
           <CopyOptionButtons
             copiedKind={copiedKind}
             showPostPayment={showPostPayment}
+            showMotoboy={showMotoboy && !!onCopyMotoboy}
             onPick={pick}
           />
         </SheetContent>
@@ -277,6 +290,7 @@ export function OrderCopyMenu({
           <CopyOptionButtons
             copiedKind={copiedKind}
             showPostPayment={showPostPayment}
+            showMotoboy={showMotoboy && !!onCopyMotoboy}
             onPick={pick}
           />
         </DropdownMenuContent>

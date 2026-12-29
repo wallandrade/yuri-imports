@@ -798,6 +798,63 @@ function deliveryBalanceCopyLines(value: unknown): string[] {
   ];
 }
 
+/** Bloco de uma entrega Motoboy, com emojis (mesmo formato da cópia "Motoboy" da lista de envios). */
+export function motoboyOrderCopyBlock(order: any): string {
+  const products = productsForShippingCopy(order);
+  const ref = getOrderReference(order);
+  const rua = [order?.addressStreet, order?.addressNumber].filter(Boolean).join(", ") || "-";
+  const productsSubtotal = products.reduce(
+    (sum, p) => sum + (Number(p?.quantity) || 0) * (Number(p?.price) || 0),
+    0,
+  );
+  const motoboyFee = Math.max(0, Number(order?.shippingCost) || 0);
+  const productsPlusMotoboy = productsSubtotal + motoboyFee;
+  const resumo = products.length
+    ? products
+        .map((p) => {
+          const qty = Number(p?.quantity) || 0;
+          const price = Number(p?.price) || 0;
+          const lineTotal = qty * price;
+          return `• ${qty}x ${orderCopyItemName(p)} — ${formatCurrency(lineTotal)}`;
+        })
+        .join("\n")
+    : "• Sem itens";
+  const paid = order?.status === "paid" || order?.status === "completed";
+  const slotLabel = formatMotoboySlotLabel(
+    order?.motoboySlotDate,
+    order?.motoboySlotTime,
+    order?.motoboySlotIntervalHours,
+  );
+  // Motoboy com Pix só da entrega: o motoboy cobra este valor na chegada.
+  const dueOnDelivery = dueOnDeliveryAmount(order?.amountDueOnDelivery);
+  return [
+    `📦 ENTREGA #${ref}`,
+    paid
+      ? (dueOnDelivery > 0 ? "✅ Pagamento: entrega paga no Pix (cobrar o restante na chegada)" : "✅ Pagamento: confirmado")
+      : "⚠️ Pagamento: PENDENTE",
+    `🕐 Entrega: ${slotLabel}`,
+    `👤 Cliente: ${order?.clientName || "-"}`,
+    `📍 Endereço: ${rua}`,
+    `🏘️ Bairro: ${order?.addressNeighborhood || "-"}`,
+    `🏙️ Cidade: ${order?.addressCity || "-"} / ${order?.addressState || "-"}`,
+    `📮 CEP: ${order?.addressCep || "-"}`,
+    ``,
+    `📦 Itens:`,
+    resumo,
+    ``,
+    `💰 Produtos: ${formatCurrency(productsSubtotal)}`,
+    `🛵 Frete Motoboy: ${formatCurrency(motoboyFee)}`,
+    `💵 Total (produtos + Motoboy): ${formatCurrency(productsPlusMotoboy)}`,
+    ...(dueOnDelivery > 0 ? [`💰 COBRAR NA ENTREGA: ${formatCurrency(dueOnDelivery)}`] : []),
+    `━━━━━━━━━━━━━━━━━━`,
+  ].join("\n");
+}
+
+/** Cópia de um único pedido Motoboy (botão "Motoboy" do Copiar pedido). */
+export function orderToMotoboyText(order: any): string {
+  return `🛵 ENTREGA MOTOBOY\n━━━━━━━━━━━━━━━━━━\n\n` + motoboyOrderCopyBlock(order);
+}
+
 export function orderToPostPaymentText(order: any, deadlineHours: number = 48): string {
   const products = getOrderProducts(order?.products);
   const firstName = String(order?.clientName || "Cliente").trim().split(/\s+/)[0] || "Cliente";
@@ -5309,56 +5366,7 @@ export default function Admin() {
         const bKey = `${String((b as { motoboySlotDate?: string | null }).motoboySlotDate || "9999-99-99")} ${String((b as { motoboySlotTime?: string | null }).motoboySlotTime || "99:99")}`;
         return aKey.localeCompare(bKey);
       })
-      .map((order) => {
-        const products = productsForShippingCopy(order);
-        const ref = getOrderReference(order);
-        const rua = [order?.addressStreet, order?.addressNumber].filter(Boolean).join(", ") || "-";
-        const productsSubtotal = products.reduce(
-          (sum, p) => sum + (Number(p?.quantity) || 0) * (Number(p?.price) || 0),
-          0,
-        );
-        const motoboyFee = Math.max(0, Number(order?.shippingCost) || 0);
-        const productsPlusMotoboy = productsSubtotal + motoboyFee;
-        const resumo = products.length
-          ? products
-              .map((p) => {
-                const qty = Number(p?.quantity) || 0;
-                const price = Number(p?.price) || 0;
-                const lineTotal = qty * price;
-                return `• ${qty}x ${orderCopyItemName(p)} — ${formatCurrency(lineTotal)}`;
-              })
-              .join("\n")
-          : "• Sem itens";
-        const paid = order.status === "paid" || order.status === "completed";
-        const slotLabel = formatMotoboySlotLabel(
-          (order as { motoboySlotDate?: string | null }).motoboySlotDate,
-          (order as { motoboySlotTime?: string | null }).motoboySlotTime,
-          (order as { motoboySlotIntervalHours?: number | null }).motoboySlotIntervalHours,
-        );
-        // Motoboy com Pix só da entrega: o motoboy cobra este valor na chegada.
-        const dueOnDelivery = dueOnDeliveryAmount(order.amountDueOnDelivery);
-        return [
-          `📦 ENTREGA #${ref}`,
-          paid
-            ? (dueOnDelivery > 0 ? "✅ Pagamento: entrega paga no Pix (cobrar o restante na chegada)" : "✅ Pagamento: confirmado")
-            : "⚠️ Pagamento: PENDENTE",
-          `🕐 Entrega: ${slotLabel}`,
-          `👤 Cliente: ${order?.clientName || "-"}`,
-          `📍 Endereço: ${rua}`,
-          `🏘️ Bairro: ${order?.addressNeighborhood || "-"}`,
-          `🏙️ Cidade: ${order?.addressCity || "-"} / ${order?.addressState || "-"}`,
-          `📮 CEP: ${order?.addressCep || "-"}`,
-          ``,
-          `📦 Itens:`,
-          resumo,
-          ``,
-          `💰 Produtos: ${formatCurrency(productsSubtotal)}`,
-          `🛵 Frete Motoboy: ${formatCurrency(motoboyFee)}`,
-          `💵 Total (produtos + Motoboy): ${formatCurrency(productsPlusMotoboy)}`,
-          ...(dueOnDelivery > 0 ? [`💰 COBRAR NA ENTREGA: ${formatCurrency(dueOnDelivery)}`] : []),
-          `━━━━━━━━━━━━━━━━━━`,
-        ].join("\n");
-      });
+      .map((order) => motoboyOrderCopyBlock(order));
     const text = `🛵 ENTREGAS MOTOBOY\n━━━━━━━━━━━━━━━━━━\n\n` + lines.join("\n\n");
     try {
       const m = await copyText(text);
@@ -13299,6 +13307,21 @@ function OrdersPanel({
     }
   };
 
+  const copyOrderMotoboy = async (order: AdminOrder) => {
+    try {
+      const mode = await copyText(orderToMotoboyText(order));
+      setCopiedOrderId(order.id + "-motoboy");
+      if (mode === "auto") {
+        toast.success("Texto do motoboy copiado!");
+      } else {
+        toast.info("Abra o prompt e copie manualmente.");
+      }
+      setTimeout(() => setCopiedOrderId(null), 2500);
+    } catch {
+      toast.error("Não foi possível copiar o texto do motoboy.");
+    }
+  };
+
   const toggleOrderPriority = async (order: AdminOrder) => {
     const id = String(order.id || "").trim();
     if (!id) return;
@@ -15493,12 +15516,16 @@ function OrdersPanel({
                         ? "full"
                         : copiedOrderId === order.id + "-post"
                           ? "post"
-                          : null
+                          : copiedOrderId === order.id + "-motoboy"
+                            ? "motoboy"
+                            : null
                   }
                   showPostPayment={isPaidOrCompleted}
+                  showMotoboy={isAdminOrdersMotoboyRow(order)}
                   onCopyResumo={() => copyOrder(order)}
                   onCopyFull={() => copyOrderFull(order)}
                   onCopyPost={() => copyOrderPostPayment(order)}
+                  onCopyMotoboy={() => copyOrderMotoboy(order)}
                 />
                 {isPrimary && (
                   <Button size="sm" variant="outline" className="gap-1.5 text-violet-600 border-violet-200 hover:bg-violet-50"
