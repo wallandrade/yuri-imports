@@ -998,6 +998,7 @@ import type { AdminOrder, AdminProduct, AdminUser, Coupon, CustomCharge, KycDocu
 import { AdminLayout } from "@/components/layout/AdminLayout";
 import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
+import { AdminQuickProductCreate } from "@/components/admin/AdminQuickProductCreate";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
 import { AdminHeldPixCard } from "@/components/admin/AdminHeldPixCard";
 import { PreconfirmProofError, preconfirmProofClientError, preparePreconfirmProofFile } from "@/lib/preconfirm-proof";
@@ -2011,6 +2012,8 @@ export default function Admin() {
   // Liberação "editar pedido" dada pelo admin principal. A API confere de novo em cada edição.
   const [orderEditGranted, setOrderEditGranted] = useState(false);
   const canEditOrders = isPrimary || orderEditGranted;
+  // Liberação "cadastrar produto" (só para quem não é o principal; o principal usa a aba Produtos).
+  const [productCreateGranted, setProductCreateGranted] = useState(false);
   const [currentUsername, setCurrentUsername] = useState(getAdminUsername);
   const [seedSearch, setSeedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -3772,7 +3775,7 @@ export default function Admin() {
           handleUnauthorized();
           return;
         }
-        const data = await res.json().catch(() => null) as { ok?: boolean; isPrimary?: boolean; username?: string; role?: string; canEditOrders?: boolean; message?: string } | null;
+        const data = await res.json().catch(() => null) as { ok?: boolean; isPrimary?: boolean; username?: string; role?: string; canEditOrders?: boolean; canCreateProducts?: boolean; message?: string } | null;
         if (!res.ok || !data?.ok) {
           setAuthError(data?.message || "Não foi possível confirmar o acesso. A sessão continua salva.");
           return;
@@ -3783,6 +3786,7 @@ export default function Admin() {
         setAdminRole(role);
         setIsPrimary(primary);
         setOrderEditGranted(data.canEditOrders === true);
+        setProductCreateGranted(!primary && data.canCreateProducts === true);
         setCurrentUsername(data.username || "");
         localStorage.setItem("adminRole", role);
         localStorage.setItem("adminIsPrimary", String(primary));
@@ -4667,19 +4671,23 @@ export default function Admin() {
     }
   };
 
-  const setUserOrderEdit = async (id: string, username: string, allowed: boolean) => {
+  const setUserPermission = async (
+    id: string,
+    username: string,
+    permission: "canEditOrders" | "canCreateProducts",
+    allowed: boolean,
+  ) => {
     setUserOrderEditUpdating(id);
     try {
-      const res = await adminFetch(`${BASE}/api/admin/users/${id}/order-edit`, {
+      const res = await adminFetch(`${BASE}/api/admin/users/${id}/permissions`, {
         method: "PATCH",
         headers: authHeaders(),
-        body: JSON.stringify({ allowed }),
+        body: JSON.stringify({ [permission]: allowed }),
       });
       const data = await res.json().catch(() => ({})) as { message?: string };
       if (!res.ok) { toast.error(data.message || "Erro ao alterar a liberação."); return; }
-      toast.success(allowed
-        ? `"${username}" agora pode editar pedido e adicionar produto no pedido.`
-        : `"${username}" não edita mais pedido.`);
+      const what = permission === "canEditOrders" ? "editar pedido" : "cadastrar produto";
+      toast.success(allowed ? `"${username}" agora pode ${what}.` : `"${username}" não pode mais ${what}.`);
       fetchUsers();
     } catch {
       toast.error("Erro ao alterar a liberação.");
@@ -6155,6 +6163,12 @@ export default function Admin() {
             <p className="text-muted-foreground">Carregando...</p>
           </div>
         ) : tab === "orders" ? (
+          <>
+          {productCreateGranted && !isPrimary && (
+            <AdminQuickProductCreate
+              request={(url, init) => adminFetch(url, { ...init, headers: authHeaders(), credentials: "include" })}
+            />
+          )}
           <OrdersPanel
             allOrders={orders}
             orders={filteredOrders}
@@ -6287,6 +6301,7 @@ export default function Admin() {
             onRefreshInventory={fetchInventoryOverview}
             onRefreshOrders={fetchOrders}
           />
+          </>
         ) : (
           <ChargesPanel
             charges={filteredCharges}
@@ -7189,7 +7204,7 @@ export default function Admin() {
             userPasswordUpdating={userPasswordUpdating}
             userActiveUpdating={userActiveUpdating}
             userOrderEditUpdating={userOrderEditUpdating}
-            setUserOrderEdit={setUserOrderEdit}
+            setUserPermission={setUserPermission}
             createUser={createUser}
             deleteUser={deleteUser}
             toggleUserAccess={toggleUserAccess}
@@ -18694,7 +18709,7 @@ function UsersPanel({
   users, newUsername, setNewUsername, newPassword, setNewPassword,
   newFullAccess, setNewFullAccess, newUserRole, setNewUserRole, showNewPw, setShowNewPw,
   userCreating, userDeleting, userAccessUpdating, userPasswordUpdating, userActiveUpdating,
-  userOrderEditUpdating, setUserOrderEdit,
+  userOrderEditUpdating, setUserPermission,
   createUser, deleteUser, toggleUserAccess, changeUserPassword, setUserActive,
 }: {
   users: AdminUser[]; newUsername: string; setNewUsername: (v: string) => void;
@@ -18708,7 +18723,7 @@ function UsersPanel({
   changeUserPassword: (id: string, username: string, password: string) => Promise<boolean>;
   setUserActive: (id: string, username: string, active: boolean) => void;
   userOrderEditUpdating: string | null;
-  setUserOrderEdit: (id: string, username: string, allowed: boolean) => void;
+  setUserPermission: (id: string, username: string, permission: "canEditOrders" | "canCreateProducts", allowed: boolean) => void;
 }) {
   const [editingPasswordUserId, setEditingPasswordUserId] = useState<string | null>(null);
   const [passwordDraft, setPasswordDraft] = useState("");
@@ -18835,17 +18850,29 @@ function UsersPanel({
                 Criado em {formatDateOnlyBR(u.createdAt)}
               </p>
               {(u.role === "vendedora" || !u.isPrimary) && (
-                <label className="mt-1.5 inline-flex items-center gap-2 text-xs cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    className="rounded border-border"
-                    checked={u.canEditOrders === true}
-                    disabled={userOrderEditUpdating === u.id}
-                    onChange={(e) => setUserOrderEdit(u.id, u.username, e.target.checked)}
-                  />
-                  <span>Pode editar pedido e adicionar produto no pedido</span>
-                  {userOrderEditUpdating === u.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                </label>
+                <div className="mt-1.5 flex flex-col gap-1">
+                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      className="rounded border-border"
+                      checked={u.canEditOrders === true}
+                      disabled={userOrderEditUpdating === u.id}
+                      onChange={(e) => setUserPermission(u.id, u.username, "canEditOrders", e.target.checked)}
+                    />
+                    <span>Pode editar pedido e adicionar produto no pedido</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      className="rounded border-border"
+                      checked={u.canCreateProducts === true}
+                      disabled={userOrderEditUpdating === u.id}
+                      onChange={(e) => setUserPermission(u.id, u.username, "canCreateProducts", e.target.checked)}
+                    />
+                    <span>Pode cadastrar produto novo (entra oculto até você ativar)</span>
+                    {userOrderEditUpdating === u.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                  </label>
+                </div>
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">

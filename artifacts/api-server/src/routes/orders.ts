@@ -175,6 +175,7 @@ import {
   manualPaidAuditDetail,
   proofUploadKeepsOpenDifference,
   recomputeLockedOrderEdit,
+  limitedEditAddsHiddenProduct,
   pixUniqueCentsAmount,
   reconcileManualPaidAmount,
   roundOrderMoney,
@@ -3113,6 +3114,19 @@ router.patch("/admin/orders/:id/edit", requireAdminAuth, requireOrderEditGrant, 
     if (editProductIds.length > 0) {
       const rows = await db.select().from(productsTable).where(inArray(productsTable.id, editProductIds));
       editProductRows = new Map(rows.map((row) => [row.id, row]));
+    }
+
+    if (limitedEditAddsHiddenProduct({
+      isPrimary: isPrimaryEditor,
+      previousProductIds,
+      incomingIds: newProducts.map((p) => String(p?.id || "")),
+      catalog: editProductRows,
+    })) {
+      res.status(400).json({
+        error: "HIDDEN_PRODUCT",
+        message: "Este produto está oculto na loja. O admin principal precisa ativar antes de entrar no pedido.",
+      });
+      return;
     }
 
     const isChildReshipment = isReshipmentChildOrder(current[0]);

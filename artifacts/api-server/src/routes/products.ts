@@ -2,8 +2,9 @@ import { Router, type IRouter } from "express";
 import { db, productsTable, productCostHistoryTable, ordersTable, siteSettingsTable, inventoryMotoboyBalancesTable, inventoryMinasBalancesTable, inventorySantaCatarinaBalancesTable } from "@workspace/db";
 import { eq, asc, desc, gte, inArray } from "drizzle-orm";
 import crypto from "crypto";
-import { requirePrimaryAdmin } from "./admin-auth";
-import { forbidSellerStaff } from "../lib/seller-staff-access";
+import { requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
+import { forbidSellerStaff, limitedProductCreateFields, requireProductCreateGrant } from "../lib/seller-staff-access";
+import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { getR2MissingConfig, isR2Configured, uploadProductImageToR2 } from "../lib/r2";
 import { loadPaidProductSoldMaps } from "../lib/product-sales-db";
 import { emptyProductSoldMaps, soldQtyForProduct } from "../lib/product-sales";
@@ -465,12 +466,15 @@ router.get("/admin/products", requirePrimaryAdmin, async (_req, res) => {
 });
 
 /** POST /api/admin/products/upload-image */
-router.post("/admin/products/upload-image", requirePrimaryAdmin, async (req, res) => {
+router.post("/admin/products/upload-image", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
-    const { imageData, productId } = req.body as {
+    const isPrimaryActor = Boolean((req as { adminSession?: { isPrimary?: unknown } }).adminSession?.isPrimary);
+    const { imageData, productId: bodyProductId } = req.body as {
       imageData?: string;
       productId?: string | null;
     };
+    // Quem não é o principal só sobe foto de produto novo: a pasta do produto não vem do corpo.
+    const productId = isPrimaryActor ? bodyProductId : null;
 
     if (!imageData?.startsWith("data:image/")) {
       res.status(400).json({ error: "INVALID_INPUT", message: "Envie uma imagem válida em JPG, PNG, WebP ou GIF." });
@@ -516,12 +520,18 @@ router.post("/admin/products/upload-image", requirePrimaryAdmin, async (req, res
 });
 
 /** POST /api/admin/products */
-router.post("/admin/products", requirePrimaryAdmin, forbidSellerStaff, async (req, res) => {
+router.post("/admin/products", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
+    const actor = (req as { adminSession?: { isPrimary?: unknown; username?: unknown; role?: unknown } }).adminSession;
+    const isPrimaryActor = Boolean(actor?.isPrimary);
+    // Vendedora ou admin limitado: só os dados de cadastro passam; o produto entra oculto.
+    const source = isPrimaryActor
+      ? (req.body as Record<string, unknown>)
+      : limitedProductCreateFields(req.body as Record<string, unknown>);
     const {
       name, description, category, brand, unit, price,
       costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, showPageStock, sortOrder,
-    } = req.body as {
+    } = source as {
       name: string; description?: string; category: string; brand?: string | null; unit: string;
       price: number; costPrice?: number | null; promoPrice?: number | null; promoEndsAt?: string | null;
       promoUntilStock?: boolean;
@@ -531,8 +541,12 @@ router.post("/admin/products", requirePrimaryAdmin, forbidSellerStaff, async (re
       image?: string | null; isActive?: boolean; isSoldOut?: boolean; isLaunch?: boolean; showStockQuantity?: boolean; showPageStock?: boolean; sortOrder?: number;
     };
 
-    if (!name?.trim() || !category?.trim() || price == null) {
+    if (typeof name !== "string" || typeof category !== "string" || !name.trim() || !category.trim() || price == null) {
       res.status(400).json({ error: "INVALID_INPUT", message: "Nome, categoria e preço são obrigatórios." });
+      return;
+    }
+    if (!isPrimaryActor && !(Number.isFinite(Number(price)) && Number(price) > 0)) {
+      res.status(400).json({ error: "INVALID_INPUT", message: "Informe um preço maior que zero." });
       return;
     }
     if (!catalogSavedImageAllowed(image)) {
@@ -575,6 +589,17 @@ router.post("/admin/products", requirePrimaryAdmin, forbidSellerStaff, async (re
     });
 
     const [created] = await db.select().from(productsTable).where(eq(productsTable.id, id));
+    if (!isPrimaryActor) {
+      void writeAdminAuditFromRequest(req, {
+        actorUsername: String(actor?.username || "admin"),
+        actorRole: String(actor?.role || "") === "vendedora" ? "vendedora" : "admin",
+        action: "product_create",
+        entityType: "product",
+        entityId: id,
+        before: null,
+        after: { name: created?.name, category: created?.category, price: created?.price, isActive: created?.isActive },
+      });
+    }
     res.status(201).json(mapProduct(created!, true));
   } catch (err) {
     console.error("Create product error:", err);

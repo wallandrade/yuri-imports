@@ -1423,3 +1423,23 @@ export function planSellerOrderItemEdit(input: {
     mustResubmitProofs: false,
   };
 }
+
+/**
+ * Quem não é o admin principal não coloca no pedido um produto oculto da loja que o pedido ainda não tinha.
+ * Assim um produto recém-cadastrado (que entra oculto) não vira item de pedido antes do admin ativar.
+ */
+export function limitedEditAddsHiddenProduct(input: {
+  isPrimary: boolean;
+  previousProductIds: ReadonlyArray<string>;
+  incomingIds: ReadonlyArray<string>;
+  catalog: ReadonlyMap<string, { isActive?: boolean | null }>;
+}): boolean {
+  if (input.isPrimary) return false;
+  const before = new Set(input.previousProductIds.map((id) => String(id || "").trim()).filter(Boolean));
+  return input.incomingIds.some((raw) => {
+    const id = String(raw || "").trim();
+    if (!id || before.has(id)) return false;
+    const row = input.catalog.get(id);
+    return Boolean(row) && row!.isActive !== true;
+  });
+}
