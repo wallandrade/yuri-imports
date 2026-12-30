@@ -659,6 +659,16 @@ export default function Checkout() {
     return true;
   };
 
+  // Mensagem "Pix pago" do Motoboy (formato "ENTREGAS DE HOJE"): marca e dia/período escolhidos.
+  const motoboyPaidFields = () => {
+    const isMotoboy = selectedShippingId?.startsWith("motoboy_") ?? false;
+    return {
+      isMotoboy,
+      motoboySlotDate: isMotoboy && motoboySlotDate ? motoboySlotDate : null,
+      motoboySlotLabel: isMotoboy && motoboySlotTime ? motoboySlotLabel || motoboySlotTime : null,
+    };
+  };
+
   const bookMotoboySlotForOrder = async (
     orderId: string,
     data: { neighborhood: string; city: string; name: string },
@@ -1776,6 +1786,7 @@ export default function Checkout() {
               variantLabel: resolveVariantLabel(i as unknown as Record<string, unknown>) || undefined,
             })),
             shippingType:    selectedShipping?.name ?? "Frete",
+            ...motoboyPaidFields(),
             shippingCost,
             includeInsurance,
             insurancePlan,
@@ -1859,6 +1870,7 @@ export default function Checkout() {
             variantLabel: resolveVariantLabel(i as unknown as Record<string, unknown>) || undefined,
           })),
           shippingType:    selectedShipping?.name ?? "Frete",
+          ...motoboyPaidFields(),
           shippingCost,
           includeInsurance,
           insurancePlan,

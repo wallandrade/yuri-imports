@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PROOF_MAX_BYTES, orderDisplayRef, orderSellerWhatsApp, pixAdjustmentLine, pixPaidExtraLines, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder } from "./pix-proof-share";
+import { PROOF_MAX_BYTES, isMotoboyPaidOrder, motoboyReceiveLine, orderDisplayRef, orderSellerWhatsApp, pixAdjustmentLine, pixPaidExtraLines, pixPaidMessage, proofFileProblem, proofMessageTail, proofSendMode, storedPaidOrder } from "./pix-proof-share";
 
 const brl = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 
@@ -112,4 +112,55 @@ test("Pix pago do motoboy com Pix só da entrega: saldo da chegada abaixo do Tot
   const msg = pixPaidMessage({ ...order, amountDueOnDelivery: 200.9 }, "3756", brl, proofMessageTail("chat"));
   assert.match(msg, /\*Total Pago:\* R\$ [\d,.]+\n\*A pagar na entrega \(motoboy\):\* R\$ 200,90\n/);
   assert.doesNotMatch(pixPaidMessage(order, "3756", brl), /A pagar na entrega/);
+});
+
+const motoboyOrder = {
+  ...order,
+  clientName: "Cliente Motoboy",
+  clientPhone: "(11) 90000-0000",
+  address: { street: "Rua B", number: "20", complement: "Apto 5", neighborhood: "Jardim", city: "Cidade", state: "SP", cep: "00000-001" },
+  products: [{ name: "Produto A", quantity: 1, price: 609 }, { name: "Produto B", quantity: 1, price: 739, variantLabel: "60mg" }],
+  shippingType: "Motoboy",
+  shippingCost: 100,
+  subtotal: 1348,
+  discountAmount: 0,
+  total: 1447.98,
+  pixUniqueCents: -2,
+  orderNumber: 4001,
+  orderRef: "4001",
+  isMotoboy: true,
+  motoboySlotDate: "2026-12-31",
+  motoboySlotLabel: "14h às 18h",
+  sellerName: "Vendedora Teste",
+};
+
+test("Motoboy: Pix pago sai no formato ENTREGAS DE HOJE", () => {
+  const msg = pixPaidMessage(motoboyOrder, null, brl, proofMessageTail("chat"));
+  assert.ok(msg.startsWith("🛵 *ENTREGAS DE HOJE*\n━━━━━━━━━━━━━━━━━━\n\n✅ *Pix pago*\n\n📦 *ENTREGA #4001*\n"));
+  assert.doesNotMatch(msg, /Pagamento PIX Realizado/);
+  assert.match(msg, /👤 \*Cliente:\* Cliente Motoboy\n📞 \*Telefone:\* \(11\) 90000-0000\n/);
+  assert.match(msg, /📍 \*Endereço:\* Rua B, 20 — Apto 5\n/);
+  assert.match(msg, /🏙️ \*Cidade:\* Cidade\/SP\n📮 \*CEP:\* 00000-001\n/);
+  assert.match(msg, /🗓️ \*Receber:\* 31\/12\/2026 — 14h às 18h/);
+  assert.match(msg, /• 1x Produto A\n• 1x Produto B \(60mg\)\n/);
+  assert.match(msg, /💰 \*Subtotal:\* R\$ 1348,00\n🏍️ \*Motoboy:\* R\$ 100,00\n🔢 \*Desconto de identificação do Pix:\* -R\$ 0,02\n💵 \*TOTAL PAGO: R\$ 1447,98\*\n/);
+  assert.match(msg, /🧑‍💼 \*Vendedor:\* Vendedora Teste\n/);
+  assert.doesNotMatch(msg, /CPF|E-mail|COBRAR/);
+  assert.ok(msg.endsWith("Vou enviar o comprovante do Pix aqui na conversa."));
+});
+
+test("Motoboy com Pix só da entrega: mostra o pago e o que cobrar na chegada", () => {
+  const msg = pixPaidMessage({ ...motoboyOrder, total: 99.98, amountDueOnDelivery: 1348 }, null, brl);
+  assert.match(msg, /✅ \*Pago no Pix:\* R\$ 99,98\n💵 \*COBRAR NA ENTREGA: R\$ 1348,00\*\n/);
+  assert.doesNotMatch(msg, /TOTAL PAGO/);
+});
+
+test("Motoboy: pedido salvo antes da marca vai pelo nome do frete; outros fretes não mudam", () => {
+  assert.equal(isMotoboyPaidOrder({ shippingType: "Motoboy" }), true);
+  assert.equal(isMotoboyPaidOrder({ shippingType: "PAC" }), false);
+  assert.equal(isMotoboyPaidOrder({ shippingType: "Motoboy", isMotoboy: false }), false);
+  const { isMotoboy: _m, motoboySlotDate: _d, motoboySlotLabel: _l, ...legacy } = motoboyOrder;
+  assert.match(pixPaidMessage(legacy, null, brl), /ENTREGAS DE HOJE/);
+  assert.match(motoboyReceiveLine(null, null), /Horário a confirmar/);
+  assert.match(pixPaidMessage(order, null, brl), /Pagamento PIX Realizado/);
 });
