@@ -55,8 +55,13 @@ export type PixPaidOrder = {
   clientEmail: string;
   clientDocument: string;
   address: { street: string; number: string; complement: string; neighborhood: string; city: string; state: string; cep: string };
-  products: Array<{ name: string; quantity: number; price: number }>;
+  products: Array<{ name: string; quantity: number; price: number; variantLabel?: string }>;
   shippingType: string;
+  /** Entrega por Motoboy: a mensagem sai no formato "ENTREGAS DE HOJE". */
+  isMotoboy?: boolean;
+  /** Dia (AAAA-MM-DD) e período que o cliente escolheu para receber o motoboy. */
+  motoboySlotDate?: string | null;
+  motoboySlotLabel?: string | null;
   shippingCost: number;
   includeInsurance: boolean;
   insuranceAmount: number;
@@ -128,6 +133,8 @@ export function pixPaidMessage(
       ? `Olá! Realizei o pagamento via PIX e gostaria de confirmar.\n*Pedido:* ${orderId}\n\n${closing}`
       : `Olá! Realizei o pagamento via PIX e gostaria de confirmar.\n\n${closing}`;
   }
+  if (isMotoboyPaidOrder(order)) return motoboyPaidMessage(order, formatCurrency, closing);
+
   const addressFull = [
     `${order.address.street}, ${order.address.number}`,
     order.address.complement,
@@ -160,6 +167,80 @@ export function pixPaidMessage(
     deliveryBalanceLine(order.amountDueOnDelivery, formatCurrency) +
     pixPaidExtraLines(order) +
     `\n` +
+    closing
+  );
+}
+
+/** Pedido de Motoboy: pela marca do checkout ou, em pedido salvo antes dela, pelo nome do frete. */
+export function isMotoboyPaidOrder(order: Pick<PixPaidOrder, "isMotoboy" | "shippingType">): boolean {
+  if (order.isMotoboy === true) return true;
+  if (order.isMotoboy === false) return false;
+  return /motoboy/i.test(String(order.shippingType ?? ""));
+}
+
+/** Linha "Receber" do Motoboy: dia e período escolhidos, ou horário a confirmar. */
+export function motoboyReceiveLine(date: string | null | undefined, label: string | null | undefined): string {
+  const ymd = String(date ?? "").trim();
+  const period = String(label ?? "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (m && period) return `🗓️ *Receber:* ${m[3]}/${m[2]}/${m[1]} — ${period} (alguém em casa nesse intervalo)\n`;
+  if (m) return `🗓️ *Receber:* ${m[3]}/${m[2]}/${m[1]} — Horário a confirmar (alguém precisa estar em casa no período combinado)\n`;
+  return `🗓️ *Receber:* Horário a confirmar (alguém precisa estar em casa no período combinado)\n`;
+}
+
+/**
+ * Pix pago de pedido Motoboy, no formato "ENTREGAS DE HOJE" que o vendedor
+ * repassa para a entrega. Mantém telefone, complemento, desconto de
+ * identificação do Pix, o que fica para cobrar na entrega e o vendedor.
+ */
+export function motoboyPaidMessage(
+  order: PixPaidOrder,
+  formatCurrency: (value: number) => string,
+  closing: string,
+): string {
+  const line = "━━━━━━━━━━━━━━━━━━";
+  const street = [order.address.street, order.address.number].filter((v) => String(v ?? "").trim()).join(", ");
+  const complement = String(order.address.complement ?? "").trim();
+  const city = [order.address.city, order.address.state].filter((v) => String(v ?? "").trim()).join("/");
+  const items = order.products
+    .map((p) => `• ${p.quantity}x ${p.name}${p.variantLabel ? ` (${p.variantLabel})` : ""}`)
+    .join("\n");
+  const adj = Number(order.pixUniqueCents);
+  const adjLine = Number.isInteger(adj) && adj !== 0 && Math.abs(adj) <= 99
+    ? adj < 0
+      ? `🔢 *Desconto de identificação do Pix:* -${formatCurrency(Math.abs(adj) / 100)}\n`
+      : `🔢 *Centavos de identificação do Pix:* +${formatCurrency(adj / 100)}\n`
+    : "";
+  const due = Number(order.amountDueOnDelivery);
+  const hasDue = Number.isFinite(due) && due >= 0.01;
+  const seller = checkoutSellerNameText(order.sellerName);
+
+  return (
+    `🛵 *ENTREGAS DE HOJE*\n` +
+    `${line}\n\n` +
+    `✅ *Pix pago*\n\n` +
+    `📦 *ENTREGA #${orderDisplayRef(order) ?? order.orderId}*\n` +
+    `👤 *Cliente:* ${order.clientName}\n` +
+    (String(order.clientPhone ?? "").trim() ? `📞 *Telefone:* ${order.clientPhone}\n` : "") +
+    `📍 *Endereço:* ${street}${complement ? ` — ${complement}` : ""}\n` +
+    (String(order.address.neighborhood ?? "").trim() ? `🏘️ *Bairro:* ${order.address.neighborhood}\n` : "") +
+    (city ? `🏙️ *Cidade:* ${city}\n` : "") +
+    (String(order.address.cep ?? "").trim() ? `📮 *CEP:* ${order.address.cep}\n` : "") +
+    motoboyReceiveLine(order.motoboySlotDate, order.motoboySlotLabel) +
+    `\n📦 *Itens:*\n${items}\n\n` +
+    `💰 *Subtotal:* ${formatCurrency(order.subtotal)}\n` +
+    (order.discountAmount > 0
+      ? `🏷️ *Desconto${order.couponCode ? ` (${order.couponCode})` : ""}:* -${formatCurrency(order.discountAmount)}\n`
+      : "") +
+    (order.includeInsurance ? `🛡️ *Seguro de Envio:* +${formatCurrency(order.insuranceAmount)}\n` : "") +
+    `🏍️ *Motoboy:* ${formatCurrency(order.shippingCost)}\n` +
+    adjLine +
+    (hasDue
+      ? `✅ *Pago no Pix:* ${formatCurrency(order.total)}\n` +
+        `💵 *COBRAR NA ENTREGA: ${formatCurrency(due)}*\n`
+      : `💵 *TOTAL PAGO: ${formatCurrency(order.total)}*\n`) +
+    (seller ? `🧑‍💼 *Vendedor:* ${seller}\n` : "") +
+    `\n${line}\n\n` +
     closing
   );
 }
