@@ -37,10 +37,22 @@ export function isSellerStaffRole(role: unknown): boolean {
 /** Só com a liberação "editar pedido" dada pelo admin principal. */
 const ORDER_EDIT_WRITE = { method: "PATCH", re: /^\/admin\/orders\/[^/]+\/edit$/ };
 
-/** Só com a liberação "cadastrar produto": criar produto novo e subir a foto dele. Editar ou excluir, não. */
-const PRODUCT_CREATE_WRITES: Array<{ method: string; re: RegExp }> = [
+/**
+ * Só com a liberação "produtos": a mesma tela de Produtos do admin principal
+ * (ver com custo, cadastrar, editar, ativar, excluir, marcas salvas). Backup e restaurar ficam de fora.
+ */
+const PRODUCT_MANAGE_GET = [
+  /^\/admin\/products$/,
+  /^\/admin\/products\/saved-brands$/,
+  /^\/admin\/products\/[^/]+\/cost-history$/,
+];
+const PRODUCT_BACKUP_PATHS = /^\/admin\/products\/(export-backup|restore-backup)$/;
+const PRODUCT_MANAGE_WRITES: Array<{ method: string; re: RegExp }> = [
   { method: "POST", re: /^\/admin\/products$/ },
   { method: "POST", re: /^\/admin\/products\/upload-image$/ },
+  { method: "PUT", re: /^\/admin\/products\/saved-brands$/ },
+  { method: "PATCH", re: /^\/admin\/products\/[^/]+$/ },
+  { method: "DELETE", re: /^\/admin\/products\/[^/]+$/ },
 ];
 
 export type SellerStaffGrants = { canEditOrders?: boolean; canCreateProducts?: boolean };
@@ -50,12 +62,19 @@ export function sellerStaffMayAccess(method: string, rawPath: string, grants: Se
   const verb = String(method || "").toUpperCase();
   const path = normalizeAdminApiPath(rawPath);
   if (verb === "GET" || verb === "HEAD") {
+    if (grants.canCreateProducts === true && !PRODUCT_BACKUP_PATHS.test(path) && PRODUCT_MANAGE_GET.some((re) => re.test(path))) {
+      return true;
+    }
     return SELLER_STAFF_GET.some((re) => re.test(path));
   }
   if (grants.canEditOrders === true && verb === ORDER_EDIT_WRITE.method && ORDER_EDIT_WRITE.re.test(path)) {
     return true;
   }
-  if (grants.canCreateProducts === true && PRODUCT_CREATE_WRITES.some((rule) => rule.method === verb && rule.re.test(path))) {
+  if (
+    grants.canCreateProducts === true
+    && !PRODUCT_BACKUP_PATHS.test(path)
+    && PRODUCT_MANAGE_WRITES.some((rule) => rule.method === verb && rule.re.test(path))
+  ) {
     return true;
   }
   return SELLER_STAFF_WRITES.some((rule) => rule.method === verb && rule.re.test(path));
@@ -122,53 +141,15 @@ export function adminMayCreateProducts(session: OrderEditSession | null | undefi
   return session.canCreateProducts === true;
 }
 
-/** Cadastrar produto (e subir a foto). Sem a liberação: 403. */
+/** Tela de Produtos (ver, cadastrar, editar, excluir). Sem a liberação: 403. */
 export function requireProductCreateGrant(req: Request, res: Response, next: NextFunction): void {
   const session = (req as Request & { adminSession?: OrderEditSession }).adminSession;
   if (!adminMayCreateProducts(session)) {
     res.status(403).json({
       error: "FORBIDDEN",
-      message: "Sem permissão para cadastrar produto. Peça ao admin principal para liberar.",
+      message: "Sem permissão para mexer em produtos. Peça ao admin principal para liberar.",
     });
     return;
   }
   next();
-}
-
-export type LimitedProductCreateInput = {
-  name?: unknown; description?: unknown; category?: unknown; brand?: unknown; unit?: unknown;
-  price?: unknown; image?: unknown; variantGroups?: unknown;
-};
-
-/**
- * Produto cadastrado por quem não é o admin principal: só os dados de cadastro passam.
- * Entra oculto da loja, sem custo, sem promoção, sem desconto por quantidade e sem destaque.
- * O admin principal confere, completa e ativa em Produtos.
- */
-export function limitedProductCreateFields(body: LimitedProductCreateInput | null | undefined) {
-  const input = body || {};
-  const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : undefined);
-  const price = typeof input.price === "number" || typeof input.price === "string" ? Number(input.price) : Number.NaN;
-  return {
-    name: text(input.name, 255),
-    description: text(input.description, 5000),
-    category: text(input.category, 255),
-    brand: text(input.brand, 255) ?? null,
-    unit: text(input.unit, 50) || "unidade",
-    price: Number.isFinite(price) ? Math.round(price * 100) / 100 : Number.NaN,
-    image: typeof input.image === "string" ? input.image : null,
-    variantGroups: Array.isArray(input.variantGroups) ? input.variantGroups : null,
-    costPrice: 0,
-    promoPrice: null,
-    promoEndsAt: null,
-    promoUntilStock: false,
-    bulkDiscountEnabled: false,
-    bulkDiscountTiers: null,
-    isActive: false,
-    isSoldOut: false,
-    isLaunch: false,
-    showStockQuantity: false,
-    showPageStock: false,
-    sortOrder: 0,
-  };
 }

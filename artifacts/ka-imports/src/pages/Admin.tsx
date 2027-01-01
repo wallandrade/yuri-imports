@@ -998,7 +998,6 @@ import type { AdminOrder, AdminProduct, AdminUser, Coupon, CustomCharge, KycDocu
 import { AdminLayout } from "@/components/layout/AdminLayout";
 import { AdminGroupedNav } from "@/components/admin/AdminGroupedNav";
 import { AdminAuditLogPanel, AdminPreconfirmPanel } from "@/components/admin/AdminSellerStaffPanels";
-import { AdminQuickProductCreate } from "@/components/admin/AdminQuickProductCreate";
 import { AdminPreconfirmQueueCard } from "@/components/admin/AdminPreconfirmQueueCard";
 import { AdminHeldPixCard } from "@/components/admin/AdminHeldPixCard";
 import { PreconfirmProofError, preconfirmProofClientError, preparePreconfirmProofFile } from "@/lib/preconfirm-proof";
@@ -2012,8 +2011,9 @@ export default function Admin() {
   // Liberação "editar pedido" dada pelo admin principal. A API confere de novo em cada edição.
   const [orderEditGranted, setOrderEditGranted] = useState(false);
   const canEditOrders = isPrimary || orderEditGranted;
-  // Liberação "cadastrar produto" (só para quem não é o principal; o principal usa a aba Produtos).
+  // Liberação "Produtos": abre a mesma aba Produtos do admin principal (sem backup). A API confere de novo.
   const [productCreateGranted, setProductCreateGranted] = useState(false);
+  const grantedTabs = useMemo<TabType[]>(() => (productCreateGranted && !isPrimary ? ["products"] : []), [productCreateGranted, isPrimary]);
   const [currentUsername, setCurrentUsername] = useState(getAdminUsername);
   const [seedSearch, setSeedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -3866,6 +3866,9 @@ export default function Admin() {
   }, [adminRoute.redirect, location, setLocation]);
 
   useEffect(() => {
+    // Espera o /verify: só então se sabe quais telas extras este login tem.
+    if (!authChecked) return;
+    if (grantedTabs.includes(tab)) return;
     if (sellerStaff) {
       if (tab !== "inicio" && tab !== "orders") setTab("orders");
       return;
@@ -3873,7 +3876,7 @@ export default function Admin() {
     if (!isPrimary && PRIMARY_ONLY_TABS.has(tab)) {
       setTab("orders");
     }
-  }, [isPrimary, sellerStaff, tab, setTab]);
+  }, [isPrimary, sellerStaff, tab, setTab, grantedTabs, authChecked]);
 
   // -------------------------------------------------------------------------
   // Handlers
@@ -4686,7 +4689,7 @@ export default function Admin() {
       });
       const data = await res.json().catch(() => ({})) as { message?: string };
       if (!res.ok) { toast.error(data.message || "Erro ao alterar a liberação."); return; }
-      const what = permission === "canEditOrders" ? "editar pedido" : "cadastrar produto";
+      const what = permission === "canEditOrders" ? "editar pedido" : "usar a tela de Produtos";
       toast.success(allowed ? `"${username}" agora pode ${what}.` : `"${username}" não pode mais ${what}.`);
       fetchUsers();
     } catch {
@@ -6085,6 +6088,7 @@ export default function Admin() {
           active={tab}
           isPrimary={isPrimary}
           sellerStaff={sellerStaff}
+          extraTabs={grantedTabs}
           counts={navCounts}
           onSelect={setTab}
         />
@@ -6163,12 +6167,6 @@ export default function Admin() {
             <p className="text-muted-foreground">Carregando...</p>
           </div>
         ) : tab === "orders" ? (
-          <>
-          {productCreateGranted && !isPrimary && (
-            <AdminQuickProductCreate
-              request={(url, init) => adminFetch(url, { ...init, headers: authHeaders(), credentials: "include" })}
-            />
-          )}
           <OrdersPanel
             allOrders={orders}
             orders={filteredOrders}
@@ -6301,7 +6299,6 @@ export default function Admin() {
             onRefreshInventory={fetchInventoryOverview}
             onRefreshOrders={fetchOrders}
           />
-          </>
         ) : (
           <ChargesPanel
             charges={filteredCharges}
@@ -7213,6 +7210,7 @@ export default function Admin() {
           />
         ) : tab === "products" ? (
           <ProductsPanel
+            canBackup={isPrimary}
             products={products}
             loading={productsLoading}
             productForm={productForm}
@@ -18869,7 +18867,7 @@ function UsersPanel({
                       disabled={userOrderEditUpdating === u.id}
                       onChange={(e) => setUserPermission(u.id, u.username, "canCreateProducts", e.target.checked)}
                     />
-                    <span>Pode cadastrar produto novo (entra oculto até você ativar)</span>
+                    <span>Pode usar a tela de Produtos (cadastrar, editar, ativar e excluir; backup fica só com você)</span>
                     {userOrderEditUpdating === u.id && <Loader2 className="w-3 h-3 animate-spin" />}
                   </label>
                 </div>
@@ -19336,10 +19334,13 @@ function PriceInput({
 }
 
 function ProductsPanel({
+  canBackup = false,
   products, loading, productForm, setProductForm, productFormOpen, setProductFormOpen,
   productSaving, productDeleting, onSave, onDelete, onToggle, sellers,
   onRefreshProducts,
 }: {
+  /** Backup e restaurar: só o admin principal. */
+  canBackup?: boolean;
   products: AdminProduct[];
   loading: boolean;
   productForm: Partial<AdminProduct> & { _editing?: boolean };
@@ -19523,28 +19524,22 @@ function ProductsPanel({
   );
 
   const saveBrandsSetting = React.useCallback(async (brands: string[]) => {
-    const payload = JSON.stringify(normalizeOptions(brands));
-    await adminFetch(`${BASE}/api/admin/settings/admin_saved_brands`, {
+    const res = await adminFetch(`${BASE}/api/admin/products/saved-brands`, {
       method: "PUT",
       headers: authHeaders(),
-      body: JSON.stringify({ value: payload }),
+      body: JSON.stringify({ brands: normalizeOptions(brands) }),
     });
+    if (!res.ok) throw new Error("SAVE_BRANDS_FAILED");
   }, [normalizeOptions]);
 
   React.useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const res = await adminFetch(`${BASE}/api/admin/settings`, { headers: authHeaders() });
+        const res = await adminFetch(`${BASE}/api/admin/products/saved-brands`, { headers: authHeaders() });
         if (!res.ok) return;
-        const data = await res.json() as Record<string, string>;
-        const raw = String(data?.admin_saved_brands || "").trim();
-        if (!raw) {
-          if (active) setSavedBrandOptions([]);
-          return;
-        }
-        const parsed = JSON.parse(raw) as unknown;
-        if (!Array.isArray(parsed)) return;
+        const data = await res.json() as { brands?: unknown };
+        const parsed = Array.isArray(data?.brands) ? data.brands : [];
         const normalized = normalizeOptions(parsed.map((item) => String(item || "")));
         if (active) setSavedBrandOptions(normalized);
       } catch {
@@ -20000,6 +19995,7 @@ function ProductsPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 justify-end">
+          {canBackup && <>
           <input
             ref={restoreBackupRef}
             type="file"
@@ -20031,6 +20027,7 @@ function ProductsPanel({
               ? `Salvar backup (${selectedBackupProductIds.length})`
               : "Salvar backup"}
           </Button>
+          </>}
           <Button variant="outline" onClick={copyAllProductCosts} className="gap-2">
             <Copy className="w-4 h-4" />Copiar custo
           </Button>

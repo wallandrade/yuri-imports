@@ -3,7 +3,7 @@ import { db, productsTable, productCostHistoryTable, ordersTable, siteSettingsTa
 import { eq, asc, desc, gte, inArray } from "drizzle-orm";
 import crypto from "crypto";
 import { requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
-import { forbidSellerStaff, limitedProductCreateFields, requireProductCreateGrant } from "../lib/seller-staff-access";
+import { requireProductCreateGrant } from "../lib/seller-staff-access";
 import { writeAdminAuditFromRequest } from "../lib/admin-audit";
 import { getR2MissingConfig, isR2Configured, uploadProductImageToR2 } from "../lib/r2";
 import { loadPaidProductSoldMaps } from "../lib/product-sales-db";
@@ -452,7 +452,73 @@ router.post("/checkout/catalog-grant", (req, res) => {
 // ─── Admin CRUD ───────────────────────────────────────────────────────────────
 
 /** GET /api/admin/products */
-router.get("/admin/products", requirePrimaryAdmin, async (_req, res) => {
+/** Quem não é o admin principal fica registrado na auditoria ao mexer no catálogo. */
+function auditCatalogChange(
+  req: Parameters<typeof writeAdminAuditFromRequest>[0],
+  action: string,
+  entityId: string,
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null,
+): void {
+  const actor = (req as { adminSession?: { isPrimary?: unknown; username?: unknown; role?: unknown } }).adminSession;
+  if (actor?.isPrimary) return;
+  void writeAdminAuditFromRequest(req, {
+    actorUsername: String(actor?.username || "admin"),
+    actorRole: String(actor?.role || "") === "vendedora" ? "vendedora" : "admin",
+    action,
+    entityType: "product",
+    entityId,
+    before,
+    after,
+  });
+}
+
+function productAuditSnapshot(row: typeof productsTable.$inferSelect | undefined | null): Record<string, unknown> | null {
+  if (!row) return null;
+  return {
+    name: row.name,
+    category: row.category,
+    price: row.price,
+    costPrice: row.costPrice,
+    promoPrice: row.promoPrice,
+    isActive: row.isActive,
+    isSoldOut: row.isSoldOut,
+  };
+}
+
+/** GET /api/admin/products/saved-brands — só a lista de marcas salvas (não abre as outras configurações). */
+router.get("/admin/products/saved-brands", requireAdminAuth, requireProductCreateGrant, async (_req, res) => {
+  try {
+    const rows = await db.select({ value: siteSettingsTable.value }).from(siteSettingsTable)
+      .where(eq(siteSettingsTable.key, "admin_saved_brands")).limit(1);
+    res.json({ brands: normalizeSavedBrands(rows[0]?.value) });
+  } catch (err) {
+    console.error("Saved brands error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
+/** PUT /api/admin/products/saved-brands — grava só a lista de marcas salvas. */
+router.put("/admin/products/saved-brands", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
+  try {
+    const brands = (req.body as { brands?: unknown } | undefined)?.brands;
+    if (!Array.isArray(brands) || brands.length > 500) {
+      res.status(400).json({ error: "INVALID_INPUT", message: "Envie a lista de marcas." });
+      return;
+    }
+    const clean = normalizeSavedBrands(JSON.stringify(brands.map((item) => String(item ?? "").slice(0, 255))));
+    const value = JSON.stringify(clean);
+    await db.insert(siteSettingsTable)
+      .values({ key: "admin_saved_brands", value, updatedAt: new Date() })
+      .onDuplicateKeyUpdate({ set: { value, updatedAt: new Date() } });
+    res.json({ ok: true, brands: clean });
+  } catch (err) {
+    console.error("Save brands error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
+router.get("/admin/products", requireAdminAuth, requireProductCreateGrant, async (_req, res) => {
   try {
     const rows = await db
       .select()
@@ -468,13 +534,12 @@ router.get("/admin/products", requirePrimaryAdmin, async (_req, res) => {
 /** POST /api/admin/products/upload-image */
 router.post("/admin/products/upload-image", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
-    const isPrimaryActor = Boolean((req as { adminSession?: { isPrimary?: unknown } }).adminSession?.isPrimary);
     const { imageData, productId: bodyProductId } = req.body as {
       imageData?: string;
       productId?: string | null;
     };
-    // Quem não é o principal só sobe foto de produto novo: a pasta do produto não vem do corpo.
-    const productId = isPrimaryActor ? bodyProductId : null;
+    // A pasta da foto só aceita um id simples (sem barra ou ponto).
+    const productId = typeof bodyProductId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(bodyProductId) ? bodyProductId : null;
 
     if (!imageData?.startsWith("data:image/")) {
       res.status(400).json({ error: "INVALID_INPUT", message: "Envie uma imagem válida em JPG, PNG, WebP ou GIF." });
@@ -522,12 +587,8 @@ router.post("/admin/products/upload-image", requireAdminAuth, requireProductCrea
 /** POST /api/admin/products */
 router.post("/admin/products", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
-    const actor = (req as { adminSession?: { isPrimary?: unknown; username?: unknown; role?: unknown } }).adminSession;
-    const isPrimaryActor = Boolean(actor?.isPrimary);
-    // Vendedora ou admin limitado: só os dados de cadastro passam; o produto entra oculto.
-    const source = isPrimaryActor
-      ? (req.body as Record<string, unknown>)
-      : limitedProductCreateFields(req.body as Record<string, unknown>);
+    // Com a liberação, a vendedora ou o admin limitado usam o mesmo cadastro do admin principal.
+    const source = (req.body || {}) as Record<string, unknown>;
     const {
       name, description, category, brand, unit, price,
       costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, showPageStock, sortOrder,
@@ -543,10 +604,6 @@ router.post("/admin/products", requireAdminAuth, requireProductCreateGrant, asyn
 
     if (typeof name !== "string" || typeof category !== "string" || !name.trim() || !category.trim() || price == null) {
       res.status(400).json({ error: "INVALID_INPUT", message: "Nome, categoria e preço são obrigatórios." });
-      return;
-    }
-    if (!isPrimaryActor && !(Number.isFinite(Number(price)) && Number(price) > 0)) {
-      res.status(400).json({ error: "INVALID_INPUT", message: "Informe um preço maior que zero." });
       return;
     }
     if (!catalogSavedImageAllowed(image)) {
@@ -589,17 +646,7 @@ router.post("/admin/products", requireAdminAuth, requireProductCreateGrant, asyn
     });
 
     const [created] = await db.select().from(productsTable).where(eq(productsTable.id, id));
-    if (!isPrimaryActor) {
-      void writeAdminAuditFromRequest(req, {
-        actorUsername: String(actor?.username || "admin"),
-        actorRole: String(actor?.role || "") === "vendedora" ? "vendedora" : "admin",
-        action: "product_create",
-        entityType: "product",
-        entityId: id,
-        before: null,
-        after: { name: created?.name, category: created?.category, price: created?.price, isActive: created?.isActive },
-      });
-    }
+    auditCatalogChange(req, "product_create", id, null, productAuditSnapshot(created));
     res.status(201).json(mapProduct(created!, true));
   } catch (err) {
     console.error("Create product error:", err);
@@ -754,10 +801,11 @@ router.post("/admin/products/restore-backup", requirePrimaryAdmin, async (req, r
 });
 
 /** PATCH /api/admin/products/:id */
-router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, async (req, res) => {
+router.patch("/admin/products/:id", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
     let id = req.params.id;
     if (Array.isArray(id)) id = id[0];
+    const [beforeRow] = await db.select().from(productsTable).where(eq(productsTable.id, id)).limit(1);
       const {
         name, description, category, brand, unit, price,
         costPrice, promoPrice, promoEndsAt, promoUntilStock, bulkDiscountEnabled, bulkDiscountTiers, variantGroups, image, isActive, isSoldOut, isLaunch, showStockQuantity, showPageStock, sortOrder,
@@ -871,6 +919,7 @@ router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, asyn
 
     const [updated] = await db.select().from(productsTable).where(eq(productsTable.id, id));
     if (!updated) { res.status(404).json({ error: "NOT_FOUND" }); return; }
+    auditCatalogChange(req, "product_update", id, productAuditSnapshot(beforeRow), productAuditSnapshot(updated));
     res.json(mapProduct(updated, true));
   } catch (err) {
     console.error("Update product error:", err);
@@ -879,7 +928,7 @@ router.patch("/admin/products/:id", requirePrimaryAdmin, forbidSellerStaff, asyn
 });
 
 /** GET /api/admin/products/:id/cost-history */
-router.get("/admin/products/:id/cost-history", requirePrimaryAdmin, async (req, res) => {
+router.get("/admin/products/:id/cost-history", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
     let id = req.params.id;
     if (Array.isArray(id)) id = id[0];
@@ -896,11 +945,13 @@ router.get("/admin/products/:id/cost-history", requirePrimaryAdmin, async (req, 
 });
 
 /** DELETE /api/admin/products/:id */
-router.delete("/admin/products/:id", requirePrimaryAdmin, async (req, res) => {
+router.delete("/admin/products/:id", requireAdminAuth, requireProductCreateGrant, async (req, res) => {
   try {
     let id = req.params.id;
     if (Array.isArray(id)) id = id[0];
+    const [beforeRow] = await db.select().from(productsTable).where(eq(productsTable.id, id)).limit(1);
     await db.delete(productsTable).where(eq(productsTable.id, id));
+    if (beforeRow) auditCatalogChange(req, "product_delete", id, productAuditSnapshot(beforeRow), null);
     res.json({ ok: true });
   } catch (err) {
     console.error("Delete product error:", err);
