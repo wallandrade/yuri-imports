@@ -19987,14 +19987,14 @@ function ProductsPanel({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-lg font-bold flex items-center gap-2"><ShoppingBag className="w-5 h-5 text-primary" />Catálogo de Produtos</h2>
+          <h2 className="text-lg font-bold flex items-center gap-2 whitespace-nowrap"><ShoppingBag className="w-5 h-5 text-primary" />Catálogo de Produtos</h2>
           <p className="text-sm text-muted-foreground mt-0.5">
             {visibleProducts.length} de {products.length} produto{products.length !== 1 ? "s" : ""}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 justify-end">
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           {canBackup && <>
           <input
             ref={restoreBackupRef}
@@ -20776,7 +20776,7 @@ function ProductsPanel({
             const isSelectedForBackup = selectedBackupProductIds.includes(p.id);
             return (
               <div key={p.id} className={`bg-card border rounded-2xl shadow-sm overflow-hidden ${!p.isActive ? "opacity-60" : ""} ${isSelectedForBackup ? "border-primary/50 ring-1 ring-primary/30" : ""}`}>
-                <div className="flex gap-4 p-4">
+                <div className="flex flex-wrap lg:flex-nowrap gap-3 sm:gap-4 p-4">
                   {canBackup && (
                   <label className="flex items-start pt-1 flex-shrink-0 cursor-pointer" title="Incluir no backup">
                     <input
@@ -20799,8 +20799,8 @@ function ProductsPanel({
 
                   {/* Info */}
                   <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className="font-bold text-sm truncate">{p.name}</span>
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-1 [&>span+span]:whitespace-nowrap">
+                      <span className="font-bold text-sm w-full sm:w-auto break-words sm:truncate">{p.name}</span>
                       <span className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground capitalize">{p.unit}</span>
                       <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary">{p.category}</span>
                       <span className="text-xs px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">Custo: {formatCurrency(Number(p.costPrice || 0))}</span>
@@ -20812,7 +20812,7 @@ function ProductsPanel({
                       {(p as { showPageStock?: boolean }).showPageStock === true && <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Estoque na página</span>}
                     </div>
                     {p.description && <p className="text-xs text-muted-foreground truncate">{p.description}</p>}
-                    <div className="flex items-center gap-3 mt-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                       <span className="font-bold text-primary text-sm">{formatCurrency(effectivePrice)}</span>
                       {p.promoPrice && effectivePrice === p.promoPrice && (
                         <span className="text-xs line-through text-muted-foreground">{formatCurrency(p.price)}</span>
@@ -20832,7 +20832,7 @@ function ProductsPanel({
                         {normalizeBulkDiscountTiers((p as any).bulkDiscountTiers).map((tier) => {
                           const label = tier.maxQty == null ? `${tier.minQty}cx+` : `${tier.minQty}cx`;
                           return (
-                            <span key={`${p.id}-${label}`} className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                            <span key={`${p.id}-${label}`} className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 whitespace-nowrap">
                               {label}: {formatCurrency(tier.unitPrice)}
                             </span>
                           );
@@ -20841,8 +20841,17 @@ function ProductsPanel({
                     )}
                   </div>
 
-                  {/* Actions */}
-                  <div className="flex items-center gap-2 flex-shrink-0">
+                  {/* Actions: own row on phone/tablet, right side on wide screens */}
+                  <div className="w-full lg:w-auto flex flex-wrap items-center gap-2 lg:flex-shrink-0 border-t border-border/60 pt-3 lg:border-0 lg:pt-0">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(p)}
+                      title="Editar produto"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      Editar
+                    </button>
                     <button
                       type="button"
                       onClick={() => copyProductDetails(p, "cost")}
@@ -20859,23 +20868,23 @@ function ProductsPanel({
                     >
                       Desc + Venda
                     </button>
+                    <div className="ml-auto flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setExpandedLinks(expandedLinks === p.id ? null : p.id)}
                       title="Links de checkout por vendedor"
+                      aria-label="Links de checkout por vendedor"
                       className={`text-muted-foreground hover:text-primary transition-colors p-1 ${expandedLinks === p.id ? "text-primary" : ""}`}
                     >
                       <LinkIcon className="w-4 h-4" />
                     </button>
-                    <button type="button" onClick={() => onToggle(p.id, !p.isActive)} title={p.isActive ? "Desativar" : "Ativar"} className="text-muted-foreground hover:text-primary transition-colors">
+                    <button type="button" onClick={() => onToggle(p.id, !p.isActive)} title={p.isActive ? "Desativar" : "Ativar"} aria-label={p.isActive ? "Desativar produto" : "Ativar produto"} className="text-muted-foreground hover:text-primary transition-colors">
                       {p.isActive ? <IconLucide name="ToggleRight" className="w-6 h-6 text-primary" /> : <ToggleLeft className="w-6 h-6" />}
                     </button>
-                    <button type="button" onClick={() => openEdit(p)} className="text-muted-foreground hover:text-primary transition-colors p-1">
-                      <Info className="w-4 h-4" />
-                    </button>
-                    <button type="button" onClick={() => onDelete(p.id)} disabled={productDeleting === p.id} className="text-muted-foreground hover:text-red-500 transition-colors p-1">
+                    <button type="button" onClick={() => onDelete(p.id)} disabled={productDeleting === p.id} title="Excluir produto" aria-label="Excluir produto" className="text-muted-foreground hover:text-red-500 transition-colors p-1">
                       {productDeleting === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                     </button>
+                    </div>
                   </div>
                 </div>
 
