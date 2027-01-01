@@ -20049,7 +20049,7 @@ function ProductsPanel({
         />
       </div>
 
-      {products.length > 0 && (
+      {canBackup && products.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2">
           <p className="text-xs text-muted-foreground">
             {selectedBackupProductIds.length === 0
@@ -20777,6 +20777,7 @@ function ProductsPanel({
             return (
               <div key={p.id} className={`bg-card border rounded-2xl shadow-sm overflow-hidden ${!p.isActive ? "opacity-60" : ""} ${isSelectedForBackup ? "border-primary/50 ring-1 ring-primary/30" : ""}`}>
                 <div className="flex gap-4 p-4">
+                  {canBackup && (
                   <label className="flex items-start pt-1 flex-shrink-0 cursor-pointer" title="Incluir no backup">
                     <input
                       type="checkbox"
@@ -20786,6 +20787,7 @@ function ProductsPanel({
                     />
                     <span className="sr-only">Selecionar {p.name} para backup</span>
                   </label>
+                  )}
                   {/* Image */}
                   <div className="w-16 h-16 rounded-xl flex-shrink-0 overflow-hidden border border-border bg-muted flex items-center justify-center">
                     {p.image ? (
