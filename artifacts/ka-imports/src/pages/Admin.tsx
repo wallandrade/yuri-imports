@@ -20776,7 +20776,7 @@ function ProductsPanel({
             const isSelectedForBackup = selectedBackupProductIds.includes(p.id);
             return (
               <div key={p.id} className={`bg-card border rounded-2xl shadow-sm overflow-hidden ${!p.isActive ? "opacity-60" : ""} ${isSelectedForBackup ? "border-primary/50 ring-1 ring-primary/30" : ""}`}>
-                <div className="flex flex-wrap sm:flex-nowrap gap-3 sm:gap-4 p-4">
+                <div className="flex flex-wrap lg:flex-nowrap gap-3 sm:gap-4 p-4">
                   {canBackup && (
                   <label className="flex items-start pt-1 flex-shrink-0 cursor-pointer" title="Incluir no backup">
                     <input
@@ -20841,8 +20841,8 @@ function ProductsPanel({
                     )}
                   </div>
 
-                  {/* Actions: own row on phone, right side on larger screens */}
-                  <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 sm:flex-shrink-0 border-t border-border/60 pt-3 sm:border-0 sm:pt-0">
+                  {/* Actions: own row on phone/tablet, right side on wide screens */}
+                  <div className="w-full lg:w-auto flex flex-wrap items-center gap-2 lg:flex-shrink-0 border-t border-border/60 pt-3 lg:border-0 lg:pt-0">
                     <button
                       type="button"
                       onClick={() => openEdit(p)}
@@ -20868,12 +20868,13 @@ function ProductsPanel({
                     >
                       Desc + Venda
                     </button>
+                    <div className="ml-auto flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setExpandedLinks(expandedLinks === p.id ? null : p.id)}
                       title="Links de checkout por vendedor"
                       aria-label="Links de checkout por vendedor"
-                      className={`text-muted-foreground hover:text-primary transition-colors p-1 sm:ml-0 ml-auto ${expandedLinks === p.id ? "text-primary" : ""}`}
+                      className={`text-muted-foreground hover:text-primary transition-colors p-1 ${expandedLinks === p.id ? "text-primary" : ""}`}
                     >
                       <LinkIcon className="w-4 h-4" />
                     </button>
@@ -20883,6 +20884,7 @@ function ProductsPanel({
                     <button type="button" onClick={() => onDelete(p.id)} disabled={productDeleting === p.id} title="Excluir produto" aria-label="Excluir produto" className="text-muted-foreground hover:text-red-500 transition-colors p-1">
                       {productDeleting === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                     </button>
+                    </div>
                   </div>
                 </div>
 
