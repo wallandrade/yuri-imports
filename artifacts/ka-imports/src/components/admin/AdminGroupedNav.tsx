@@ -11,11 +11,13 @@ type VisibleGroup = AdminNavGroup & { items: AdminNavItem[] };
 
 const SELLER_STAFF_TABS = new Set<TabType>(["inicio", "orders"]);
 
-function visibleGroups(isPrimary: boolean, sellerStaff: boolean): VisibleGroup[] {
+function visibleGroups(isPrimary: boolean, sellerStaff: boolean, extraTabs: ReadonlyArray<TabType>): VisibleGroup[] {
   return ADMIN_NAV.map((group) => ({
     ...group,
     items: group.items.filter((item) => {
       if (item.hidden) return false;
+      // Telas liberadas por login pelo admin principal (ex.: Produtos). A API confere de novo.
+      if (extraTabs.includes(item.tab)) return true;
       if (sellerStaff) return SELLER_STAFF_TABS.has(item.tab);
       return isPrimary || !item.primaryOnly;
     }),
@@ -27,16 +29,18 @@ export function AdminGroupedNav({
   active,
   isPrimary,
   sellerStaff = false,
+  extraTabs = [],
   counts,
   onSelect,
 }: {
   active: TabType;
   isPrimary: boolean;
   sellerStaff?: boolean;
+  extraTabs?: ReadonlyArray<TabType>;
   counts?: Partial<Record<TabType, number>>;
   onSelect: (tab: TabType) => void;
 }) {
-  const groups = visibleGroups(isPrimary, sellerStaff);
+  const groups = visibleGroups(isPrimary, sellerStaff, extraTabs);
   const currentGroup =
     groups.find((group) => group.items.some((item) => isNavItemActive(item, active))) ?? groups[0];
 

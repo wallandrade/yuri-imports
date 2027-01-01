@@ -11,7 +11,6 @@ import {
   adminGrantsFromRow,
   adminMayCreateProducts,
   adminMayEditOrders,
-  limitedProductCreateFields,
   requireOrderEditGrant,
   requireProductCreateGrant,
   sellerStaffMayAccess,
@@ -60,56 +59,31 @@ test("linha do banco: só 1/true libera, cada liberação por si", () => {
   assert.deepEqual(adminGrantsFromRow({ can_edit_orders: "1", can_create_products: 1 }), { canEditOrders: true, canCreateProducts: true });
 });
 
-test("allowlist: cadastrar produto libera só criar e subir foto, não editar nem excluir", () => {
+test("allowlist: liberação de produtos abre a tela de Produtos, menos backup e restaurar", () => {
   const grants = { canCreateProducts: true };
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/products"), false);
   assert.equal(sellerStaffMayAccess("POST", "/api/admin/products"), false);
-  assert.equal(sellerStaffMayAccess("POST", "/api/admin/products/upload-image"), false);
+  assert.equal(sellerStaffMayAccess("PATCH", "/api/admin/products/abc"), false);
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/products", grants), true);
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/products/saved-brands", grants), true);
+  assert.equal(sellerStaffMayAccess("PUT", "/api/admin/products/saved-brands", grants), true);
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/products/abc/cost-history", grants), true);
   assert.equal(sellerStaffMayAccess("POST", "/api/admin/products", grants), true);
   assert.equal(sellerStaffMayAccess("POST", "/api/admin/products/upload-image", grants), true);
-  assert.equal(sellerStaffMayAccess("PATCH", "/api/admin/products/abc", grants), false);
-  assert.equal(sellerStaffMayAccess("DELETE", "/api/admin/products/abc", grants), false);
-  assert.equal(sellerStaffMayAccess("POST", "/api/admin/products/restore-backup", grants), false);
+  assert.equal(sellerStaffMayAccess("PATCH", "/api/admin/products/abc", grants), true);
+  assert.equal(sellerStaffMayAccess("DELETE", "/api/admin/products/abc", grants), true);
+  // Backup e restaurar continuam só do admin principal.
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/products/export-backup", grants), false);
   assert.equal(sellerStaffMayAccess("POST", "/api/admin/products/export-backup", grants), false);
-  assert.equal(sellerStaffMayAccess("GET", "/api/admin/products", grants), false);
+  assert.equal(sellerStaffMayAccess("POST", "/api/admin/products/restore-backup", grants), false);
+  assert.equal(sellerStaffMayAccess("PATCH", "/api/admin/products/restore-backup", grants), false);
+  assert.equal(sellerStaffMayAccess("DELETE", "/api/admin/products/export-backup", grants), false);
+  // Configurações, estoque e pedidos seguem fechados só com esta liberação.
+  assert.equal(sellerStaffMayAccess("GET", "/api/admin/settings", grants), false);
+  assert.equal(sellerStaffMayAccess("PUT", "/api/admin/settings/admin_saved_brands", grants), false);
+  assert.equal(sellerStaffMayAccess("PATCH", "/api/admin/products/abc/extra", grants), false);
   assert.equal(sellerStaffMayAccess("PATCH", "/api/admin/orders/1/edit", grants), false);
   assert.equal(sellerStaffMayAccess("POST", "/api/admin/products", { canEditOrders: true }), false);
-});
-
-test("cadastro limitado: só dados de cadastro, entra oculto, sem custo, promoção ou destaque", () => {
-  const fields = limitedProductCreateFields({
-    name: "Caneta",
-    category: "Canetas",
-    price: "49.999",
-    description: 12,
-    image: "https://cdn.example.com/a.png",
-    unit: "caneta",
-    variantGroups: "x",
-    isActive: true,
-    costPrice: 10,
-    promoPrice: 1,
-    bulkDiscountEnabled: true,
-    bulkDiscountTiers: [{ minQty: 2, discount: 90 }],
-    isLaunch: true,
-    showPageStock: true,
-    sortOrder: -5,
-  } as never);
-  assert.equal(fields.name, "Caneta");
-  assert.equal(fields.price, 50);
-  assert.equal(fields.description, undefined);
-  assert.equal(fields.variantGroups, null);
-  assert.equal(fields.isActive, false);
-  assert.equal(fields.costPrice, 0);
-  assert.equal(fields.promoPrice, null);
-  assert.equal(fields.promoUntilStock, false);
-  assert.equal(fields.bulkDiscountEnabled, false);
-  assert.equal(fields.bulkDiscountTiers, null);
-  assert.equal(fields.isLaunch, false);
-  assert.equal(fields.isSoldOut, false);
-  assert.equal(fields.showStockQuantity, false);
-  assert.equal(fields.showPageStock, false);
-  assert.equal(fields.sortOrder, 0);
-  assert.ok(Number.isNaN(limitedProductCreateFields({ price: {} } as never).price));
-  assert.ok(Number.isNaN(limitedProductCreateFields(null).price));
 });
 
 test("quem cadastra: principal sempre; os outros só com a liberação", () => {
@@ -225,12 +199,24 @@ test("código: edição usa a liberação, sessão leva a liberação, Motoboy f
   assert.match(editRoute, /limitedEditAddsHiddenProduct\(\{\s*isPrimary: isPrimaryEditor/);
 
   const products = readFileSync(path.join(here, "../routes/products.ts"), "utf8");
-  assert.match(products, /router\.post\("\/admin\/products", requireAdminAuth, requireProductCreateGrant,/);
-  assert.match(products, /router\.post\("\/admin\/products\/upload-image", requireAdminAuth, requireProductCreateGrant,/);
-  assert.match(products, /: limitedProductCreateFields\(req\.body/);
-  // Editar, excluir, listar e backup do catálogo seguem só do admin principal.
-  assert.match(products, /router\.patch\("\/admin\/products\/:id", requirePrimaryAdmin/);
-  assert.match(products, /router\.delete\("\/admin\/products\/:id", requirePrimaryAdmin/);
-  assert.match(products, /router\.get\("\/admin\/products", requirePrimaryAdmin/);
+  for (const route of [
+    'router.get("/admin/products", requireAdminAuth, requireProductCreateGrant,',
+    'router.post("/admin/products", requireAdminAuth, requireProductCreateGrant,',
+    'router.post("/admin/products/upload-image", requireAdminAuth, requireProductCreateGrant,',
+    'router.patch("/admin/products/:id", requireAdminAuth, requireProductCreateGrant,',
+    'router.delete("/admin/products/:id", requireAdminAuth, requireProductCreateGrant,',
+    'router.get("/admin/products/:id/cost-history", requireAdminAuth, requireProductCreateGrant,',
+    'router.get("/admin/products/saved-brands", requireAdminAuth, requireProductCreateGrant,',
+    'router.put("/admin/products/saved-brands", requireAdminAuth, requireProductCreateGrant,',
+  ]) {
+    assert.ok(products.includes(route), route);
+  }
+  // Backup e restaurar do catálogo seguem só do admin principal.
+  assert.match(products, /router\.get\("\/admin\/products\/export-backup", requirePrimaryAdmin/);
+  assert.match(products, /router\.post\("\/admin\/products\/export-backup", requirePrimaryAdmin/);
   assert.match(products, /router\.post\("\/admin\/products\/restore-backup", requirePrimaryAdmin/);
+  // Quem não é o principal fica na auditoria ao criar, editar ou excluir.
+  assert.match(products, /auditCatalogChange\(req, "product_create"/);
+  assert.match(products, /auditCatalogChange\(req, "product_update"/);
+  assert.match(products, /auditCatalogChange\(req, "product_delete"/);
 });
