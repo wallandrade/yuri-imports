@@ -21,6 +21,8 @@ const SELLER_STAFF_GET = [
 
 const SELLER_STAFF_WRITES: Array<{ method: string; re: RegExp }> = [
   { method: "POST", re: /^\/admin\/orders\/[^/]+\/payment-preconfirm$/ },
+  // Os próprios links de vendedor (Loja e Pgto), já curtos. O servidor escolhe quais.
+  { method: "POST", re: /^\/admin\/sellers\/my-links$/ },
 ];
 
 export function normalizeAdminApiPath(raw: string): string {

@@ -573,6 +573,24 @@ async function ensureSellerLinkAliasesTable(databaseName: string): Promise<void>
   console.log("[RuntimeSchema] Created table seller_link_aliases");
 }
 
+/** Link curto (Bitly) de cada link de vendedor. Sem a tabela, o admin copia o link longo. */
+async function ensureSellerShortLinksTable(databaseName: string): Promise<void> {
+  try {
+    if (await tableExists("seller_short_links", databaseName)) return;
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS seller_short_links (
+        long_url VARCHAR(512) NOT NULL PRIMARY KEY,
+        short_url VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    console.log("[RuntimeSchema] Created table seller_short_links");
+  } catch (err) {
+    // Não trava o resto do schema: sem a tabela, o admin só copia o link longo.
+    console.warn("[RuntimeSchema] seller_short_links não criada:", err instanceof Error ? err.message : err);
+  }
+}
+
 /** Liberações por login (editar pedido, cadastrar produto). Sem a tabela, só o admin principal faz. */
 async function ensureAdminUserPermissionsTable(databaseName: string): Promise<void> {
   if (!(await tableExists("admin_user_permissions", databaseName))) {
@@ -1987,6 +2005,7 @@ export async function ensureRuntimeSchema(): Promise<void> {
     await ensureProductStockReservationsTable(databaseName);
     await ensureSellersColumns(databaseName);
     await ensureSellerLinkAliasesTable(databaseName);
+    await ensureSellerShortLinksTable(databaseName);
     await ensureAdminUserPermissionsTable(databaseName);
     await ensureCouponsColumns(databaseName);
     await ensureOrderBumpsColumns(databaseName);

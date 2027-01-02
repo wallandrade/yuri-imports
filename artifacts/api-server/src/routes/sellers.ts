@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, sellersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { requirePrimaryAdmin } from "./admin-auth";
+import { getAdminScope, requireAdminAuth, requirePrimaryAdmin } from "./admin-auth";
 import { peekHomeRotationSeller } from "../lib/assign-checkout-seller";
 import { RESERVED_SELLER_LINK_NAMES, resolveSellerLinkSlug, sellerManualCode } from "../lib/seller-link-slug";
 import {
@@ -11,6 +11,8 @@ import {
   resolveSellerSlug,
   sellerLinkNameTaken,
 } from "../lib/seller-link-aliases";
+import { MAX_SHORT_LINK_SLUGS, allowedStoreOrigin, sellerLongUrl, sellersVisibleToLogin } from "../lib/seller-short-link";
+import { ensureShortLinks } from "../lib/seller-short-link-store";
 
 const router: IRouter = Router();
 
@@ -227,6 +229,95 @@ router.post("/admin/sellers/:slug/link", requirePrimaryAdmin, async (req, res) =
     res.json({ ok: true, seller: toAdminSeller(row, result.linkSlug) });
   } catch (err) {
     console.error("[Sellers] link rename error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
+type ShortLinkPair = { store: string | null; payment: string | null };
+
+/**
+ * Link curto (Bitly) dos botões Loja e Pgto, para os vendedores dados (código interno).
+ * A URL longa é montada aqui, com o nome atual do link, nunca vem do navegador.
+ * Já guardado: devolve. Faltando e com BITLY_ACCESS_TOKEN: cria no Bitly e guarda. Sem chave ou com erro: fica null.
+ */
+async function shortLinksFor(origin: string, slugs: readonly string[], linkNames: Map<string, string>) {
+  const plan: Array<{ slug: string; store: string; payment: string }> = [];
+  for (const slug of slugs) {
+    const publicLink = linkNames.get(slug) ?? slug;
+    const store = sellerLongUrl(origin, publicLink, "store");
+    const payment = sellerLongUrl(origin, publicLink, "payment");
+    if (store.length > 512 || payment.length > 512) continue;
+    plan.push({ slug, store, payment });
+  }
+  const result = await ensureShortLinks(plan.flatMap((p) => [p.store, p.payment]));
+  const links: Record<string, ShortLinkPair> = {};
+  for (const p of plan) {
+    links[p.slug] = {
+      store: result.links.get(p.store) ?? null,
+      payment: result.links.get(p.payment) ?? null,
+    };
+  }
+  return { enabled: result.enabled, limited: result.limited, pending: result.pending, links };
+}
+
+/** POST /api/admin/sellers/short-links — admin principal. Body: { origin, slugs }. */
+router.post("/admin/sellers/short-links", requirePrimaryAdmin, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { origin?: unknown; slugs?: unknown };
+    const origin = allowedStoreOrigin(body.origin);
+    if (!origin) { res.status(400).json({ error: "INVALID_ORIGIN" }); return; }
+    const requested = Array.isArray(body.slugs)
+      ? [...new Set(body.slugs.map((v) => String(v ?? "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+    if (requested.length === 0 || requested.length > MAX_SHORT_LINK_SLUGS) {
+      res.status(400).json({ error: "INVALID_SLUGS" });
+      return;
+    }
+    const rows = await db.select({ slug: sellersTable.slug }).from(sellersTable);
+    const existing = new Set(rows.map((r) => String(r.slug).toLowerCase()));
+    const linkNames = await currentSellerLinkNames();
+    res.json(await shortLinksFor(origin, requested.filter((slug) => existing.has(slug)), linkNames));
+  } catch (err) {
+    console.error("[Sellers] short-links error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
+/**
+ * POST /api/admin/sellers/my-links — login que não é o principal (admin com vendedor vinculado ou vendedora).
+ * Body: { origin }. O servidor escolhe os vendedores deste login; o navegador não manda lista.
+ * Devolve só código, nome e nome do link de cada um, mais os links curtos.
+ */
+router.post("/admin/sellers/my-links", requireAdminAuth, async (req, res) => {
+  try {
+    const scope = getAdminScope(req);
+    if (!scope) { res.status(401).json({ error: "UNAUTHORIZED" }); return; }
+    // Fora dos domínios da loja (preview, local) a lista vem assim mesmo, só sem link curto.
+    const origin = allowedStoreOrigin((req.body as { origin?: unknown } | undefined)?.origin);
+    const rows = await db.select({
+      slug: sellersTable.slug,
+      displayName: sellersTable.displayName,
+    }).from(sellersTable);
+    const mine = sellersVisibleToLogin(scope.username, scope.sellerCode, rows).slice(0, MAX_SHORT_LINK_SLUGS);
+    const linkNames = await currentSellerLinkNames();
+    const slugs = mine.map((row) => String(row.slug).toLowerCase());
+    const result = origin
+      ? await shortLinksFor(origin, slugs, linkNames)
+      : { enabled: false, limited: false, pending: 0, links: {} as Record<string, ShortLinkPair> };
+    res.json({
+      ...result,
+      sellers: mine.map((row) => {
+        const slug = String(row.slug).toLowerCase();
+        const linkSlug = linkNames.get(slug) ?? null;
+        return {
+          slug,
+          displayName: String(row.displayName ?? ""),
+          linkSlug: linkSlug && linkSlug !== slug ? linkSlug : null,
+        };
+      }),
+    });
+  } catch (err) {
+    console.error("[Sellers] my-links error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR" });
   }
 });
