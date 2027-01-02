@@ -17386,6 +17386,12 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
   const [shortenerOn, setShortenerOn] = useState<boolean | null>(null);
   const [shortenerSaving, setShortenerSaving] = useState(false);
   const [shortLinksRefresh, setShortLinksRefresh] = useState(0);
+  // Vira true quando a chave ou a resposta de short-links já deu o estado: a leitura inicial, se chegar depois, não sobrescreve.
+  const shortenerStateKnownRef = useRef(false);
+  const applyShortenerOn = (value: boolean) => {
+    shortenerStateKnownRef.current = true;
+    setShortenerOn(value);
+  };
 
   useEffect(() => {
     if (!isPrimary) return;
@@ -17395,7 +17401,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
         const res = await adminFetch(`${BASE}/api/admin/sellers/short-link-setting`, { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json() as { enabled?: boolean };
-        if (!cancelled && typeof data.enabled === "boolean") setShortenerOn(data.enabled);
+        if (!cancelled && typeof data.enabled === "boolean" && !shortenerStateKnownRef.current) setShortenerOn(data.enabled);
       } catch { /* ignore */ }
     })();
     return () => { cancelled = true; };
@@ -17416,7 +17422,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
         toast.error("Erro ao salvar o encurtador de link.");
         return;
       }
-      setShortenerOn(data.enabled);
+      applyShortenerOn(data.enabled);
       if (!data.enabled) setShortLinks({});
       setShortLinksRefresh((n) => n + 1);
       toast.success(data.enabled ? "Encurtador ligado: os botões copiam o link do Bitly." : "Encurtador desligado: os botões copiam o link do site.");
@@ -17510,7 +17516,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
           if (!res.ok) return;
           const data = await res.json() as { links?: Record<string, { store: string | null; payment: string | null }>; pending?: number; shortenerOn?: boolean };
           if (cancelled) return;
-          if (typeof data.shortenerOn === "boolean") setShortenerOn(data.shortenerOn);
+          if (typeof data.shortenerOn === "boolean") applyShortenerOn(data.shortenerOn);
           if (data.links) setShortLinks(data.links);
           if (!(Number(data.pending) > 0)) return;
         } catch { return; /* sem link curto: copia o longo */ }
