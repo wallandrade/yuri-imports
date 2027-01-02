@@ -595,6 +595,26 @@ function getOrderProducts(raw: unknown): OrderProductLite[] {
   return [];
 }
 
+// Mesmas regras do servidor (api-server lib/order-cost-refresh.ts): id ou productId; custo em costPrice, costprice ou cost.
+function costRefreshItemId(item: Record<string, unknown>): string {
+  return String(item.id ?? item.productId ?? "").trim();
+}
+
+function costRefreshStoredCost(item: Record<string, unknown>): number {
+  const raw = Number(item.costPrice ?? item.costprice ?? item.cost ?? NaN);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/** Põe o custo novo só nos itens que estavam sem custo; o resto do item fica como a lista montou. */
+function applyRefreshedCosts(products: OrderProductLite[], newCostById: Map<string, number>): OrderProductLite[] {
+  return products.map((item) => {
+    const row = item as unknown as Record<string, unknown>;
+    if (costRefreshStoredCost(row) > 0) return item;
+    const nextCost = newCostById.get(costRefreshItemId(row));
+    return nextCost != null ? { ...item, costPrice: nextCost } : item;
+  });
+}
+
 export function orderToText(order: any): string {
   const products = productsForShippingCopy(order);
   const prioridadeLine = order?.isPrioridade ? "PRIORIDADE URGENTE" : "";
@@ -6229,6 +6249,11 @@ export default function Admin() {
             }}
             onSetOrderPatched={(order) => {
               setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, ...order } : o)));
+            }}
+            onSetOrderCosts={(orderId, newCostById) => {
+              setOrders((prev) => prev.map((o) => (
+                o.id === orderId ? { ...o, products: applyRefreshedCosts(getOrderProducts(o.products), newCostById) } : o
+              )));
             }}
             availableWhatsappGroups={availableWhatsappGroups}
             onSetReshipmentStatus={async (reshipmentId, status) => {
@@ -11888,7 +11913,7 @@ function OrdersPanel({
   orders, statusUpdating, storeCreditApplying, applyCustomerStoreCredit, expandedOrder, setExpandedOrder,
   updateOrderStatus, setProofModal, setProofViewer, openWhatsApp,
   onOpenCardPaidModal, updateOrderObservation, isPrimary, sellerStaff = false, canEditOrders = false, sellers, onEditOrder, onOpenDifference, onOpenKycModal,
-  onSetOrderEnviado, onSetOrderPatched, availableWhatsappGroups,   onSetReshipmentStatus, onRemoveOrder,
+  onSetOrderEnviado, onSetOrderPatched, onSetOrderCosts, availableWhatsappGroups,   onSetReshipmentStatus, onRemoveOrder,
   shippingQueueMap, onRefreshInventory, onRefreshOrders,
   emptyMessage,
 }: {
@@ -11933,6 +11958,7 @@ function OrdersPanel({
   onOpenKycModal: (orderId: string) => void;
   onSetOrderEnviado: (id: string, enviado: boolean) => void;
   onSetOrderPatched: (order: AdminOrder) => void;
+  onSetOrderCosts: (orderId: string, newCostById: Map<string, number>) => void;
   availableWhatsappGroups: string[];
   onSetReshipmentStatus: (reshipmentId: string, status: "reenvio_aguardando_estoque" | "reenvio_pronto_para_envio" | "reenvio_resolvido_sem_entrada" | "reenvio_enviado") => void;
   onRemoveOrder: (id: string) => void;
@@ -12123,6 +12149,56 @@ function OrdersPanel({
       toast.error("Erro ao trocar o vendedor.");
     } finally {
       setSellerChangeSaving(false);
+    }
+  };
+
+  const [costRefreshSaving, setCostRefreshSaving] = useState<Record<string, boolean>>({});
+
+  /** Itens sem custo no pedido que já têm custo no catálogo. */
+  const orderItemsMissingCost = (order: AdminOrder) => getOrderProducts(order.products).filter((item) => {
+    const row = item as unknown as Record<string, unknown>;
+    if (costRefreshStoredCost(row) > 0) return false;
+    const id = costRefreshItemId(row);
+    return id !== "" && Number(productCostById[id] || 0) > 0;
+  });
+
+  const refreshOrderCost = async (order: AdminOrder) => {
+    if (costRefreshSaving[order.id]) return;
+    setCostRefreshSaving((prev) => ({ ...prev, [order.id]: true }));
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/refresh-cost`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({})) as {
+        message?: string;
+        order?: AdminOrder;
+        updatedItems?: number;
+        changes?: Array<{ id?: string; newCost?: number }>;
+      };
+      if (!res.ok || !data.order) {
+        toast.error(data.message || "Não foi possível recalcular o custo.");
+        return;
+      }
+      // Só troca o custo nos itens do card, sem perder o que a lista já montou (fotos, qtd. extra do reenvio).
+      const newCostById = new Map(
+        (data.changes || [])
+          .map((c) => [String(c.id || "").trim(), Number(c.newCost)] as const)
+          .filter(([id, cost]) => id !== "" && Number.isFinite(cost) && cost > 0),
+      );
+      // Aplica sobre o estado mais novo da lista, para não desfazer o que mudou durante o pedido.
+      if (newCostById.size > 0) onSetOrderCosts(order.id, newCostById);
+      const count = Number(data.updatedItems || 0);
+      if (count > 0) {
+        toast.success(count === 1 ? "Custo atualizado em 1 produto do pedido." : `Custo atualizado em ${count} produtos do pedido.`);
+      } else {
+        toast.info("Nenhum produto sem custo para atualizar neste pedido.");
+      }
+    } catch {
+      toast.error("Erro ao recalcular o custo.");
+    } finally {
+      setCostRefreshSaving((prev) => ({ ...prev, [order.id]: false }));
     }
   };
 
@@ -15563,6 +15639,15 @@ function OrdersPanel({
                   <Button size="sm" variant="outline" className="gap-1.5 text-orange-700 border-orange-200 hover:bg-orange-50"
                     onClick={() => openSellerChange(order)}>
                     <Users className="w-3.5 h-3.5" />Trocar vendedor
+                  </Button>
+                )}
+                {isPrimary && orderItemsMissingCost(order).length > 0 && (
+                  <Button size="sm" variant="outline" className="gap-1.5 text-emerald-800 border-emerald-300 hover:bg-emerald-50"
+                    disabled={!!costRefreshSaving[order.id]}
+                    title="Puxa o custo atual do catálogo para os produtos deste pedido que estão sem custo"
+                    onClick={() => void refreshOrderCost(order)}>
+                    <RefreshCw className={`w-3.5 h-3.5 ${costRefreshSaving[order.id] ? "animate-spin" : ""}`} />
+                    {costRefreshSaving[order.id] ? "Recalculando..." : "Recalcular custo"}
                   </Button>
                 )}
                 {isCard && (
