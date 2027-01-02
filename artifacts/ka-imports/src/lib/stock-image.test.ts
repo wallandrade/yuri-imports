@@ -6,8 +6,10 @@ import {
   orderLabelFromReason,
   stockImageExitHeight,
   stockImageFileName,
+  stockImageRenderScale,
   stockImageTodayYmd,
-  STOCK_IMAGE_MAX_HEIGHT,
+  STOCK_IMAGE_MAX_CANVAS_AREA,
+  STOCK_IMAGE_MAX_CANVAS_SIDE,
   STOCK_IMAGE_MOVEMENT_CAP,
   type StockImageMovement,
 } from "./stock-image";
@@ -51,7 +53,7 @@ test("500 movimentações no dia avisa que pode faltar saída", () => {
   assert.equal(full.exitsMayBeIncomplete, true);
   const pages = layoutStockImagePages(full);
   assert.ok(pages.flatMap((p) => p.blocks).some((b) => b.kind === "warning"));
-  for (const page of pages) assert.ok(page.height <= STOCK_IMAGE_MAX_HEIGHT);
+  assert.equal(pages.length, 1);
   const few = buildStockImageReport([], many.slice(0, 10));
   assert.equal(few.exitsMayBeIncomplete, false);
   assert.ok(!layoutStockImagePages(few).flatMap((p) => p.blocks).some((b) => b.kind === "warning"));
@@ -116,27 +118,41 @@ test("liberação de saída de ontem não vira saída negativa", () => {
   assert.equal(report.totals.exitUnits, 0);
 });
 
-test("páginas cabem na altura e repartem 43 produtos", () => {
+test("tudo numa imagem só: 43 produtos e as saídas", () => {
   const balances = Array.from({ length: 43 }, (_, i) => ({ productId: `p${i}`, name: `Produto ${i}`, image: "", quantity: 43 - i }));
   const movements = Array.from({ length: 12 }, (_, i) => mv({ productId: `p${i}`, name: `Produto ${i}`, clientName: `Cliente ${i}`, reason: `Reserva pedido #${200 + i}` }));
   const pages = layoutStockImagePages(buildStockImageReport(balances, movements));
-  assert.ok(pages.length >= 2);
-  for (const page of pages) assert.ok(page.height <= STOCK_IMAGE_MAX_HEIGHT, `altura ${page.height}`);
-  const cards = pages.flatMap((p) => p.blocks).filter((b) => b.kind === "cards").flatMap((b) => (b.kind === "cards" ? b.rows : []));
+  assert.equal(pages.length, 1);
+  const blocks = pages[0].blocks;
+  const cards = blocks.flatMap((b) => (b.kind === "cards" ? b.rows : []));
   assert.equal(cards.length, 43);
-  const exits = pages.flatMap((p) => p.blocks).filter((b) => b.kind === "exit");
-  assert.equal(exits.length, 12);
+  assert.equal(blocks.filter((b) => b.kind === "exit").length, 12);
+  assert.ok(pages[0].height > 1000);
 });
 
-test("produto com muitos clientes não passa da página", () => {
+test("ainda corta em páginas quando pedir altura máxima", () => {
+  const balances = Array.from({ length: 43 }, (_, i) => ({ productId: `p${i}`, name: `Produto ${i}`, image: "", quantity: 1 }));
+  const pages = layoutStockImagePages(buildStockImageReport(balances, []), 1600);
+  assert.ok(pages.length >= 2);
+  for (const page of pages) assert.ok(page.height <= 1600);
+});
+
+test("escala para caber no limite do celular", () => {
+  assert.equal(stockImageRenderScale(3000), 1);
+  const s = stockImageRenderScale(40000);
+  assert.ok(s < 1);
+  assert.ok(1080 * s * 40000 * s <= STOCK_IMAGE_MAX_CANVAS_AREA + 1);
+  assert.ok(40000 * s <= STOCK_IMAGE_MAX_CANVAS_SIDE + 1);
+});
+
+test("produto com muitos clientes vira '+ outros'", () => {
   const movements = Array.from({ length: 80 }, (_, i) => mv({ clientName: `C${i}`, reason: `Reserva pedido #${i + 1}` }));
   const report = buildStockImageReport([], movements);
-  assert.ok(stockImageExitHeight(report.exits[0]) < STOCK_IMAGE_MAX_HEIGHT - 400);
-  const pages = layoutStockImagePages(report);
-  for (const page of pages) assert.ok(page.height <= STOCK_IMAGE_MAX_HEIGHT);
+  assert.ok(stockImageExitHeight(report.exits[0]) < 2000);
 });
 
 test("nome do arquivo", () => {
   assert.equal(stockImageFileName("Santa Catarina", "2027-01-02", 1), "estoque-santa-catarina-2027-01-02-1.png");
+  assert.equal(stockImageFileName("Santa Catarina", "2027-01-02", 0), "estoque-santa-catarina-2027-01-02.png");
   assert.equal(stockImageFileName("Foz Guaçu", "2027-01-02", 2), "estoque-foz-guacu-2027-01-02-2.png");
 });

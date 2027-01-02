@@ -7,6 +7,7 @@ import {
   layoutStockImagePages,
   stockImageExitLines,
   stockImageFileName,
+  stockImageRenderScale,
   stockImageTodayYmd,
   STOCK_IMAGE_CARD_H,
   STOCK_IMAGE_COLS,
@@ -203,14 +204,25 @@ function drawPhoto(
   ctx.restore();
 }
 
-function drawPill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, fg: string, bg: string, align: "left" | "right" = "left") {
-  ctx.font = `700 24px ${FONT}`;
-  const w = ctx.measureText(text).width + 32;
+function drawPill(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fg: string,
+  bg: string,
+  align: "left" | "right" = "left",
+  size = 20,
+) {
+  ctx.font = `700 ${size}px ${FONT}`;
+  const h = Math.round(size * 1.7);
+  const padX = Math.round(size * 0.6);
+  const w = ctx.measureText(text).width + padX * 2;
   const px = align === "right" ? x - w : x;
-  fillRound(ctx, px, y, w, 42, 21, bg);
+  fillRound(ctx, px, y, w, h, h / 2, bg);
   ctx.fillStyle = fg;
   ctx.textBaseline = "middle";
-  ctx.fillText(text, px + 16, y + 22);
+  ctx.fillText(text, px + padX, y + h / 2 + 1);
   ctx.textBaseline = "alphabetic";
 }
 
@@ -222,103 +234,108 @@ function renderPage(
   photos: Map<string, CanvasImageSource | null>,
   meta: { poolLabel: string; when: string },
 ): HTMLCanvasElement {
+  const scale = stockImageRenderScale(page.height);
   const canvas = document.createElement("canvas");
-  canvas.width = STOCK_IMAGE_WIDTH;
-  canvas.height = page.height;
+  canvas.width = Math.round(STOCK_IMAGE_WIDTH * scale);
+  canvas.height = Math.round(page.height * scale);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas");
+  ctx.scale(scale, scale);
   const innerW = STOCK_IMAGE_WIDTH - STOCK_IMAGE_PAD * 2;
+  const left = STOCK_IMAGE_PAD;
 
   ctx.fillStyle = COLORS.bg;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, STOCK_IMAGE_WIDTH, page.height);
 
   // Topo
-  fillRound(ctx, STOCK_IMAGE_PAD, 24, innerW, STOCK_IMAGE_HEADER_H - 48, 24, COLORS.card, COLORS.border);
+  fillRound(ctx, left, 20, innerW, STOCK_IMAGE_HEADER_H - 40, 22, COLORS.card, COLORS.border);
   ctx.fillStyle = COLORS.text;
-  ctx.font = `800 44px ${FONT}`;
-  ctx.fillText(ellipsize(ctx, `Estoque ${meta.poolLabel}`, innerW - 220), STOCK_IMAGE_PAD + 28, 88);
+  ctx.font = `800 40px ${FONT}`;
+  ctx.fillText(ellipsize(ctx, `Estoque ${meta.poolLabel}`, innerW - 160), left + 24, 76);
   ctx.fillStyle = COLORS.muted;
-  ctx.font = `500 24px ${FONT}`;
-  ctx.fillText(meta.when, STOCK_IMAGE_PAD + 28, 126);
+  ctx.font = `500 22px ${FONT}`;
+  ctx.fillText(meta.when, left + 24, 110);
   const t = report.totals;
   const summary = `${t.remainingProducts} produtos · ${t.remainingUnits} un em estoque · saiu hoje ${t.exitUnits} un`;
-  ctx.fillText(ellipsize(ctx, summary, innerW - 56), STOCK_IMAGE_PAD + 28, 156);
+  ctx.fillText(ellipsize(ctx, summary, innerW - 48), left + 24, 138);
   if (pageCount > 1) {
-    drawPill(ctx, `${pageIndex + 1}/${pageCount}`, STOCK_IMAGE_PAD + innerW - 28, 56, COLORS.text, COLORS.bg, "right");
+    drawPill(ctx, `${pageIndex + 1}/${pageCount}`, left + innerW - 24, 44, COLORS.text, COLORS.bg, "right");
   }
 
   const colW = (innerW - STOCK_IMAGE_GAP * (STOCK_IMAGE_COLS - 1)) / STOCK_IMAGE_COLS;
+  const photoH = 140;
   for (const block of page.blocks) {
     if (block.kind === "section") {
       ctx.fillStyle = COLORS.text;
-      ctx.font = `800 32px ${FONT}`;
-      ctx.fillText(ellipsize(ctx, block.title, innerW), STOCK_IMAGE_PAD, block.y + 46);
+      ctx.font = `800 28px ${FONT}`;
+      ctx.fillText(ellipsize(ctx, block.title, innerW), left, block.y + 42);
       continue;
     }
     if (block.kind === "warning") {
-      fillRound(ctx, STOCK_IMAGE_PAD, block.y, innerW, STOCK_IMAGE_WARNING_H - 14, 14, COLORS.lowBg, COLORS.lowBorder);
+      fillRound(ctx, left, block.y, innerW, STOCK_IMAGE_WARNING_H - 14, 14, COLORS.lowBg, COLORS.lowBorder);
       ctx.fillStyle = COLORS.low;
-      ctx.font = `600 22px ${FONT}`;
-      ctx.fillText(ellipsize(ctx, block.text, innerW - 32), STOCK_IMAGE_PAD + 16, block.y + 33);
+      ctx.font = `600 20px ${FONT}`;
+      ctx.fillText(ellipsize(ctx, block.text, innerW - 32), left + 16, block.y + 32);
       continue;
     }
     if (block.kind === "empty") {
       ctx.fillStyle = COLORS.muted;
-      ctx.font = `500 26px ${FONT}`;
-      ctx.fillText(block.text, STOCK_IMAGE_PAD, block.y + 40);
+      ctx.font = `500 22px ${FONT}`;
+      ctx.fillText(block.text, left, block.y + 36);
       continue;
     }
     if (block.kind === "cards") {
       block.rows.forEach((row, i) => {
-        const x = STOCK_IMAGE_PAD + i * (colW + STOCK_IMAGE_GAP);
+        const x = left + i * (colW + STOCK_IMAGE_GAP);
         const y = block.y;
-        fillRound(ctx, x, y, colW, STOCK_IMAGE_CARD_H, 20, COLORS.card, row.low ? COLORS.lowBorder : COLORS.border);
-        drawPhoto(ctx, photos.get(row.image), x + 14, y + 14, colW - 28, 200);
+        fillRound(ctx, x, y, colW, STOCK_IMAGE_CARD_H, 16, COLORS.card, row.low ? COLORS.lowBorder : COLORS.border);
+        drawPhoto(ctx, photos.get(row.image), x + 10, y + 10, colW - 20, photoH);
         ctx.fillStyle = COLORS.text;
-        ctx.font = `600 22px ${FONT}`;
-        wrapLines(ctx, row.name, colW - 28, 3).forEach((line, li) => {
-          ctx.fillText(line, x + 14, y + 246 + li * 29);
+        ctx.font = `600 17px ${FONT}`;
+        wrapLines(ctx, row.name, colW - 20, 3).forEach((line, li) => {
+          ctx.fillText(line, x + 10, y + photoH + 34 + li * 21);
         });
         const label = row.low ? `${row.quantity} un · baixo` : `${row.quantity} un`;
-        drawPill(ctx, label, x + 14, y + STOCK_IMAGE_CARD_H - 58, row.low ? COLORS.low : COLORS.green, row.low ? COLORS.lowBg : COLORS.greenBg);
+        drawPill(ctx, label, x + 10, y + STOCK_IMAGE_CARD_H - 42, row.low ? COLORS.low : COLORS.green, row.low ? COLORS.lowBg : COLORS.greenBg, "left", 18);
       });
       continue;
     }
     // Saída do dia
     const { row } = block;
-    const x = STOCK_IMAGE_PAD;
+    const x = left;
     const y = block.y;
-    fillRound(ctx, x, y, innerW, block.height, 20, COLORS.card, COLORS.border);
-    drawPhoto(ctx, photos.get(row.image), x + 14, y + 14, 76, 76);
-    ctx.font = `700 24px ${FONT}`;
+    fillRound(ctx, x, y, innerW, block.height, 16, COLORS.card, COLORS.border);
+    drawPhoto(ctx, photos.get(row.image), x + 12, y + 12, 56, 56);
+    ctx.font = `700 20px ${FONT}`;
     const qtyText = `−${row.quantity} un`;
-    const qtyW = ctx.measureText(qtyText).width + 32;
+    const qtyW = ctx.measureText(qtyText).width + 24;
     ctx.fillStyle = COLORS.text;
-    wrapLines(ctx, row.name, innerW - 120 - qtyW - 20, 2).forEach((line, li) => {
-      ctx.fillText(line, x + 106, y + 44 + li * 30);
+    ctx.font = `700 21px ${FONT}`;
+    wrapLines(ctx, row.name, innerW - 96 - qtyW - 20, 2).forEach((line, li) => {
+      ctx.fillText(line, x + 82, y + 34 + li * 25);
     });
-    drawPill(ctx, qtyText, x + innerW - 16, y + 18, COLORS.out, COLORS.outBg, "right");
+    drawPill(ctx, qtyText, x + innerW - 14, y + 14, COLORS.out, COLORS.outBg, "right", 20);
     const { shown, hidden } = stockImageExitLines(row);
-    ctx.font = `500 22px ${FONT}`;
+    ctx.font = `500 19px ${FONT}`;
     const lineTop = y + STOCK_IMAGE_EXIT_BASE_H - 2;
     shown.forEach((client, li) => {
       const parts = [client.label, client.orderLabel].filter(Boolean).join(" · ");
       const text = `• ${parts} — ${client.quantity} un`;
       ctx.fillStyle = client.orderLabel ? COLORS.text : COLORS.muted;
-      ctx.fillText(ellipsize(ctx, text, innerW - 120), x + 106, lineTop + li * STOCK_IMAGE_EXIT_LINE_H);
+      ctx.fillText(ellipsize(ctx, text, innerW - 96), x + 82, lineTop + li * STOCK_IMAGE_EXIT_LINE_H);
     });
     if (hidden > 0) {
       ctx.fillStyle = COLORS.muted;
-      ctx.fillText(`+ ${hidden} outros`, x + 106, lineTop + shown.length * STOCK_IMAGE_EXIT_LINE_H);
+      ctx.fillText(`+ ${hidden} outros`, x + 82, lineTop + shown.length * STOCK_IMAGE_EXIT_LINE_H);
     }
   }
 
   // Rodapé
   ctx.fillStyle = COLORS.muted;
-  ctx.font = `500 20px ${FONT}`;
+  ctx.font = `500 18px ${FONT}`;
   ctx.textAlign = "center";
   const footer = pageCount > 1 ? `Página ${pageIndex + 1} de ${pageCount} · ${meta.when}` : meta.when;
-  ctx.fillText(footer, STOCK_IMAGE_WIDTH / 2, page.height - STOCK_IMAGE_FOOTER_H / 2 + 8);
+  ctx.fillText(footer, STOCK_IMAGE_WIDTH / 2, page.height - STOCK_IMAGE_FOOTER_H / 2 + 6);
   ctx.textAlign = "left";
   return canvas;
 }
@@ -368,7 +385,7 @@ export function StockImageButton({ poolLabel, loadData, fetchProductImage }: Pro
       const files: Generated[] = [];
       for (let i = 0; i < pages.length; i++) {
         const canvas = renderPage(pages[i], i, pages.length, report, photos, { poolLabel, when });
-        const file = await canvasToFile(canvas, stockImageFileName(poolLabel, today, i + 1));
+        const file = await canvasToFile(canvas, stockImageFileName(poolLabel, today, pages.length > 1 ? i + 1 : 0));
         files.push({ file, url: URL.createObjectURL(file) });
       }
       setImages(files);

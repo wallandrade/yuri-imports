@@ -189,17 +189,19 @@ export function buildStockImageReport(
 /* ---------- Páginas (imagens) ---------- */
 
 export const STOCK_IMAGE_WIDTH = 1080;
-export const STOCK_IMAGE_MAX_HEIGHT = 2400;
-export const STOCK_IMAGE_PAD = 40;
-export const STOCK_IMAGE_HEADER_H = 190;
-export const STOCK_IMAGE_FOOTER_H = 70;
-export const STOCK_IMAGE_SECTION_H = 76;
-export const STOCK_IMAGE_COLS = 3;
-export const STOCK_IMAGE_GAP = 20;
-export const STOCK_IMAGE_CARD_H = 392;
-export const STOCK_IMAGE_EXIT_BASE_H = 104;
-export const STOCK_IMAGE_EXIT_LINE_H = 38;
-export const STOCK_IMAGE_EMPTY_H = 80;
+/** Sem limite: tudo sai numa imagem só. A escala abaixo garante que o celular consiga desenhar. */
+export const STOCK_IMAGE_MAX_HEIGHT = Number.POSITIVE_INFINITY;
+export const STOCK_IMAGE_PAD = 32;
+export const STOCK_IMAGE_HEADER_H = 170;
+export const STOCK_IMAGE_FOOTER_H = 56;
+export const STOCK_IMAGE_SECTION_H = 64;
+export const STOCK_IMAGE_COLS = 5;
+export const STOCK_IMAGE_GAP = 14;
+export const STOCK_IMAGE_CARD_H = 280;
+/** Cabe o nome do produto em até 2 linhas antes do primeiro cliente. */
+export const STOCK_IMAGE_EXIT_BASE_H = 92;
+export const STOCK_IMAGE_EXIT_LINE_H = 32;
+export const STOCK_IMAGE_EMPTY_H = 70;
 export const STOCK_IMAGE_WARNING_H = 64;
 export const STOCK_IMAGE_INCOMPLETE_TEXT = "Dia com mais de 500 movimentações: saídas mais antigas podem ter ficado de fora.";
 
@@ -226,7 +228,10 @@ export function stockImageExitHeight(row: StockImageExitRow): number {
   return STOCK_IMAGE_EXIT_BASE_H + (shown.length + (hidden > 0 ? 1 : 0)) * STOCK_IMAGE_EXIT_LINE_H;
 }
 
-/** Corta o relatório em páginas de até STOCK_IMAGE_MAX_HEIGHT px. */
+/**
+ * Monta o relatório. Por padrão sai uma página só (uma imagem);
+ * com maxHeight finito, corta em páginas dessa altura.
+ */
 export function layoutStockImagePages(report: StockImageReport, maxHeight = STOCK_IMAGE_MAX_HEIGHT): StockImagePage[] {
   const pages: StockImagePage[] = [];
   const contentTop = STOCK_IMAGE_HEADER_H;
@@ -287,7 +292,20 @@ export function layoutStockImagePages(report: StockImageReport, maxHeight = STOC
   return pages;
 }
 
-/** Nome do arquivo: estoque-santa-catarina-2027-01-02-1.png */
+/** Celulares (Safari) não desenham canvas acima de ~16,7 milhões de pixels nem muito altos. */
+export const STOCK_IMAGE_MAX_CANVAS_AREA = 16_000_000;
+export const STOCK_IMAGE_MAX_CANVAS_SIDE = 16_000;
+
+/** Quanto reduzir a imagem inteira para caber no limite do celular (1 = tamanho normal). */
+export function stockImageRenderScale(height: number, width = STOCK_IMAGE_WIDTH): number {
+  const h = Math.max(1, Number(height) || 1);
+  const w = Math.max(1, Number(width) || 1);
+  const byArea = Math.sqrt(STOCK_IMAGE_MAX_CANVAS_AREA / (w * h));
+  const bySide = STOCK_IMAGE_MAX_CANVAS_SIDE / Math.max(w, h);
+  return Math.min(1, byArea, bySide);
+}
+
+/** Nome do arquivo: estoque-santa-catarina-2027-01-02.png (com -N quando há mais de uma). */
 export function stockImageFileName(poolLabel: string, ymd: string, page: number): string {
   const slug = poolLabel
     .normalize("NFD")
@@ -295,5 +313,5 @@ export function stockImageFileName(poolLabel: string, ymd: string, page: number)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "") || "estoque";
-  return `estoque-${slug}-${ymd}-${page}.png`;
+  return page > 0 ? `estoque-${slug}-${ymd}-${page}.png` : `estoque-${slug}-${ymd}.png`;
 }
