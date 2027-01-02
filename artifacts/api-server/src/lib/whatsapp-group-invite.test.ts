@@ -7,6 +7,10 @@ import {
   normalizeWhatsappGroupInviteUrl,
   WHATSAPP_GROUP_INVITE_URL_KEYS,
   WHATSAPP_GROUP_JOIN_OPEN_KEYS,
+  WHATSAPP_GROUP_INVITE_MANUAL_KEYS,
+  isWhatsappGroupInviteManual,
+  isWhatsappGroupInviteManualKey,
+  manualKeyForInviteKey,
 } from "./whatsapp-group-invite";
 
 test("aceita o convite do WhatsApp e tira a query", () => {
@@ -58,4 +62,16 @@ test("cadeado: botão só libera com 1; sem valor fica trancado", () => {
   assert.equal(isWhatsappGroupJoinOpen(""), false);
   assert.equal(isWhatsappGroupJoinOpen(undefined), false);
   assert.equal(isWhatsappGroupJoinOpen(null), false);
+});
+
+test("link manual: chaves por grupo e só \"1\" liga", () => {
+  assert.equal(WHATSAPP_GROUP_INVITE_MANUAL_KEYS.length, 8);
+  assert.equal(WHATSAPP_GROUP_INVITE_MANUAL_KEYS[0], "whatsapp_group_invite_manual_1");
+  assert.equal(isWhatsappGroupInviteManualKey("whatsapp_group_invite_manual_8"), true);
+  assert.equal(isWhatsappGroupInviteManualKey("whatsapp_group_invite_manual_9"), false);
+  assert.equal(manualKeyForInviteKey("whatsapp_group_invite_url_3"), "whatsapp_group_invite_manual_3");
+  assert.equal(manualKeyForInviteKey("whatsapp_group_join_open_3"), null);
+  assert.equal(isWhatsappGroupInviteManual("1"), true);
+  assert.equal(isWhatsappGroupInviteManual(" 1 "), true);
+  for (const raw of ["", "0", "true", null, undefined]) assert.equal(isWhatsappGroupInviteManual(raw), false);
 });

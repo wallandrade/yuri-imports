@@ -51,3 +51,26 @@ export function isWhatsappGroupJoinOpenKey(key: string): boolean {
 export function isWhatsappGroupJoinOpen(raw: unknown): boolean {
   return String(raw ?? "").trim() === "1";
 }
+
+/**
+ * Link colocado à mão no admin. Com "1", a atualização automática de 30 min
+ * não troca o link daquele grupo; sem valor (ou "0"), o link volta a ser automático.
+ */
+export const WHATSAPP_GROUP_INVITE_MANUAL_KEYS: readonly string[] = Array.from(
+  { length: WHATSAPP_GROUP_COUNT },
+  (_, i) => `whatsapp_group_invite_manual_${i + 1}`,
+);
+
+export function isWhatsappGroupInviteManualKey(key: string): boolean {
+  return WHATSAPP_GROUP_INVITE_MANUAL_KEYS.includes(key);
+}
+
+export function isWhatsappGroupInviteManual(raw: unknown): boolean {
+  return String(raw ?? "").trim() === "1";
+}
+
+/** Chave do link manual do mesmo grupo de uma chave de link (ou null). */
+export function manualKeyForInviteKey(key: string): string | null {
+  const index = WHATSAPP_GROUP_INVITE_URL_KEYS.indexOf(key);
+  return index >= 0 ? WHATSAPP_GROUP_INVITE_MANUAL_KEYS[index] : null;
+}

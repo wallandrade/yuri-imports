@@ -20,7 +20,7 @@ import {
   SHIPPING_QUEUE_MANUAL_HOURS_KEY,
 } from "../lib/shipping-queue-deadline";
 import { MOTOBOY_SLOT_HOURS_KEY, motoboySlotHoursSaveError } from "../lib/motoboy-slot-window";
-import { isWhatsappGroupInviteKey, isWhatsappGroupJoinOpenKey, normalizeWhatsappGroupInviteUrl, WHATSAPP_GROUP_INVITE_URL_ERROR, WHATSAPP_GROUP_INVITE_URL_KEYS, WHATSAPP_GROUP_JOIN_OPEN_KEYS } from "../lib/whatsapp-group-invite";
+import { isWhatsappGroupInviteKey, isWhatsappGroupInviteManualKey, isWhatsappGroupJoinOpenKey, manualKeyForInviteKey, normalizeWhatsappGroupInviteUrl, WHATSAPP_GROUP_INVITE_MANUAL_KEYS, WHATSAPP_GROUP_INVITE_URL_ERROR, WHATSAPP_GROUP_INVITE_URL_KEYS, WHATSAPP_GROUP_JOIN_OPEN_KEYS } from "../lib/whatsapp-group-invite";
 import {
   WHATSAPP_GROUP_MEMBER_COUNT_KEYS,
   WHATSAPP_GROUP_MEMBER_COUNTS_UPDATED_AT_KEY,
@@ -108,6 +108,8 @@ const PUBLIC_KEYS  = [
 ];
 const ALLOWED_KEYS = [
   ...PUBLIC_KEYS,
+  // Link manual dos grupos da página /grupos ("1" = a atualização automática não troca o link)
+  ...WHATSAPP_GROUP_INVITE_MANUAL_KEYS,
   "motoboy_distance_enabled",
   "motoboy_origin_cep",
   "motoboy_distance_config",
@@ -277,6 +279,11 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
     }
     if (!value || blankThemeColor || (key === "store_theme_preset" && String(value).trim() === "default")) {
       await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+      // Link do grupo apagado: o grupo volta a receber o link automático.
+      const clearedManualKey = manualKeyForInviteKey(key);
+      if (clearedManualKey) {
+        await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, clearedManualKey));
+      }
     } else {
       let storedValue = isGatePassword ? hashSitePassword(String(value)) : (themeColor ?? value);
       if ((WHATSAPP_CHANNEL_SETTING_KEYS as readonly string[]).includes(key) && key !== WHATSAPP_SUPPORT_DELIVERY_SETTING) {
@@ -354,6 +361,9 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
       }
       if (isWhatsappGroupJoinOpenKey(key)) {
           storedValue = String(value ?? "").trim() === "1" ? "1" : "0";
+      }
+      if (isWhatsappGroupInviteManualKey(key)) {
+        storedValue = String(value ?? "").trim() === "1" ? "1" : "0";
       }
       if (key === SHOPEE_ROUTE_MESSAGE_KEY) {
         const parsed = parseShopeeRouteMessage(value);
@@ -443,6 +453,15 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           });
           return;
         }
+      }
+      // Link do grupo salvo à mão no admin: marca como manual ANTES de gravar o link,
+      // para a atualização de 30 min (que só grava se o link não mudou) não trocar o link salvo.
+      const inviteManualKey = manualKeyForInviteKey(key);
+      if (inviteManualKey) {
+        await db
+          .insert(siteSettingsTable)
+          .values({ key: inviteManualKey, value: "1", updatedAt: new Date() })
+          .onDuplicateKeyUpdate({ set: { value: "1", updatedAt: new Date() } });
       }
       await db
         .insert(siteSettingsTable)
@@ -594,6 +613,11 @@ router.delete("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, as
       return;
     }
     await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+    // Link do grupo apagado: o grupo volta a receber o link automático.
+    const inviteManualKey = manualKeyForInviteKey(key);
+    if (inviteManualKey) {
+      await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, inviteManualKey));
+    }
     if (key === "site_password" || key === "payment_password") {
       const session = (req as { adminSession?: { username?: string; role?: string } }).adminSession;
       void writeAdminAuditFromRequest(req, {
