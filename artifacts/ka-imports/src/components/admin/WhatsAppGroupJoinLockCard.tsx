@@ -118,11 +118,17 @@ export default function WhatsAppGroupJoinLockCard() {
   const [rows, setRows] = useState<GroupRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<number | null>(null);
+  // Sem ler as configurações, a tela não sabe quais links existem: não mostra os grupos
+  // para ninguém salvar por cima de um link bom sem ver.
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setLoadFailed(false);
     try {
       const res = await fetch(`${BASE}/api/admin/settings`, { headers: authHeaders() });
-      const data = (res.ok ? await res.json() : {}) as Record<string, string>;
+      if (!res.ok) throw new Error("load_failed");
+      const data = (await res.json()) as Record<string, string>;
       setRows(
         Array.from({ length: 8 }, (_, i) => {
           const n = i + 1;
@@ -138,6 +144,7 @@ export default function WhatsAppGroupJoinLockCard() {
       );
     } catch {
       setRows([]);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -208,6 +215,15 @@ export default function WhatsAppGroupJoinLockCard() {
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="w-4 h-4 animate-spin" /> Carregando…
         </p>
+      ) : loadFailed ? (
+        <div className="space-y-2">
+          <p className="text-sm text-red-600">
+            Não foi possível carregar os grupos agora. Nada foi alterado. Tente de novo antes de mexer nos links.
+          </p>
+          <Button type="button" variant="outline" onClick={() => void load()}>
+            Tentar de novo
+          </Button>
+        </div>
       ) : (
         <ul className="divide-y">
           {rows.map((row) => (

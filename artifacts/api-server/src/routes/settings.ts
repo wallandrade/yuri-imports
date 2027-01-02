@@ -279,6 +279,11 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
     }
     if (!value || blankThemeColor || (key === "store_theme_preset" && String(value).trim() === "default")) {
       await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, key));
+      // Link do grupo apagado: o grupo volta a receber o link automático.
+      const clearedManualKey = manualKeyForInviteKey(key);
+      if (clearedManualKey) {
+        await db.delete(siteSettingsTable).where(eq(siteSettingsTable.key, clearedManualKey));
+      }
     } else {
       let storedValue = isGatePassword ? hashSitePassword(String(value)) : (themeColor ?? value);
       if ((WHATSAPP_CHANNEL_SETTING_KEYS as readonly string[]).includes(key) && key !== WHATSAPP_SUPPORT_DELIVERY_SETTING) {
@@ -449,13 +454,8 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           return;
         }
       }
-      await db
-        .insert(siteSettingsTable)
-        .values({ key, value: storedValue, updatedAt: new Date() })
-        .onDuplicateKeyUpdate({
-          set: { value: storedValue, updatedAt: new Date() },
-        });
-      // Link do grupo salvo à mão no admin: marca como manual para a atualização de 30 min não trocar.
+      // Link do grupo salvo à mão no admin: marca como manual ANTES de gravar o link,
+      // para a atualização de 30 min (que só grava se o link não mudou) não trocar o link salvo.
       const inviteManualKey = manualKeyForInviteKey(key);
       if (inviteManualKey) {
         await db
@@ -463,6 +463,12 @@ router.put("/admin/settings/:key", requirePrimaryAdmin, forbidSellerStaff, async
           .values({ key: inviteManualKey, value: "1", updatedAt: new Date() })
           .onDuplicateKeyUpdate({ set: { value: "1", updatedAt: new Date() } });
       }
+      await db
+        .insert(siteSettingsTable)
+        .values({ key, value: storedValue, updatedAt: new Date() })
+        .onDuplicateKeyUpdate({
+          set: { value: storedValue, updatedAt: new Date() },
+        });
       if (isGatePassword) {
         const session = (req as { adminSession?: { username?: string; role?: string } }).adminSession;
         void writeAdminAuditFromRequest(req, {
