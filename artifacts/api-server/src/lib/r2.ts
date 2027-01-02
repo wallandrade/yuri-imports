@@ -1,5 +1,6 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import crypto from "crypto";
+import { productImageContentType, productImageKeyFromPublicUrl } from "./product-image-key";
 
 const R2_ACCOUNT_ID_RAW = String(process.env.CLOUDFLARE_R2_ACCOUNT_ID || "").trim();
 const R2_ACCESS_KEY_ID = String(process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || "").trim();
@@ -247,6 +248,30 @@ export async function getR2ObjectPrivate(key: string): Promise<Buffer | null> {
     }));
     const bytes = await got.Body?.transformToByteArray();
     return bytes ? Buffer.from(bytes) : null;
+  } catch (err) {
+    if (isMissingR2Object(err)) return null;
+    throw err;
+  }
+}
+const PRODUCT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Lê do R2 a foto de um produto pelo link público guardado no catálogo.
+ * Só a pasta products/; qualquer outro link volta null. Não busca nada fora do R2.
+ */
+export async function getR2ProductImageByPublicUrl(url: unknown): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (!isR2Configured()) return null;
+  const key = productImageKeyFromPublicUrl(url, R2_PUBLIC_BASE_URL);
+  if (!key) return null;
+  const contentType = productImageContentType(key);
+  if (!contentType) return null;
+  const client = getR2Client();
+  try {
+    const got = await client.send(new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: key }));
+    if (Number(got.ContentLength || 0) > PRODUCT_IMAGE_MAX_BYTES) return null;
+    const bytes = await got.Body?.transformToByteArray();
+    if (!bytes || bytes.byteLength > PRODUCT_IMAGE_MAX_BYTES) return null;
+    return { buffer: Buffer.from(bytes), contentType };
   } catch (err) {
     if (isMissingR2Object(err)) return null;
     throw err;
