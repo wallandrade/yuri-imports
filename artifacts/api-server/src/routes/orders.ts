@@ -2919,7 +2919,12 @@ router.post("/admin/orders/:id/refresh-cost", requirePrimaryAdmin, async (req, r
       );
     }
 
-    res.json({ ok: true, updatedItems: result.changes.length, order: mapOrder(result.order) });
+    res.json({
+      ok: true,
+      updatedItems: result.changes.length,
+      changes: result.changes.map((c) => ({ id: c.id, newCost: c.newCost })),
+      order: mapOrder(result.order),
+    });
   } catch (err) {
     const status = Number((err as { status?: number })?.status || 0);
     if (status >= 400 && status < 500) {

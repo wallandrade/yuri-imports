@@ -12128,11 +12128,19 @@ function OrdersPanel({
 
   const [costRefreshSaving, setCostRefreshSaving] = useState<Record<string, boolean>>({});
 
+  // Mesmas regras do servidor (lib/order-cost-refresh.ts): id ou productId; custo em costPrice, costprice ou cost.
+  const costRefreshItemId = (item: Record<string, unknown>) => String(item.id ?? item.productId ?? "").trim();
+  const costRefreshStoredCost = (item: Record<string, unknown>) => {
+    const raw = Number(item.costPrice ?? item.costprice ?? item.cost ?? NaN);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  };
+
   /** Itens sem custo no pedido que já têm custo no catálogo. */
   const orderItemsMissingCost = (order: AdminOrder) => getOrderProducts(order.products).filter((item) => {
-    const stored = Number(item.costPrice ?? NaN);
-    if (Number.isFinite(stored) && stored > 0) return false;
-    return Number(productCostById[String(item.id || "").trim()] || 0) > 0;
+    const row = item as unknown as Record<string, unknown>;
+    if (costRefreshStoredCost(row) > 0) return false;
+    const id = costRefreshItemId(row);
+    return id !== "" && Number(productCostById[id] || 0) > 0;
   });
 
   const refreshOrderCost = async (order: AdminOrder) => {
@@ -12144,12 +12152,32 @@ function OrdersPanel({
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      const data = await res.json().catch(() => ({})) as { message?: string; order?: AdminOrder; updatedItems?: number };
+      const data = await res.json().catch(() => ({})) as {
+        message?: string;
+        order?: AdminOrder;
+        updatedItems?: number;
+        changes?: Array<{ id?: string; newCost?: number }>;
+      };
       if (!res.ok || !data.order) {
         toast.error(data.message || "Não foi possível recalcular o custo.");
         return;
       }
-      onSetOrderPatched(data.order);
+      // Só troca o custo nos itens do card, sem perder o que a lista já montou (fotos, qtd. extra do reenvio).
+      const newCostById = new Map(
+        (data.changes || [])
+          .map((c) => [String(c.id || "").trim(), Number(c.newCost)] as const)
+          .filter(([id, cost]) => id !== "" && Number.isFinite(cost) && cost > 0),
+      );
+      if (newCostById.size > 0) {
+        const current = ordersLookup.find((o) => o.id === order.id) || order;
+        const patchedProducts = getOrderProducts(current.products).map((item) => {
+          const row = item as unknown as Record<string, unknown>;
+          if (costRefreshStoredCost(row) > 0) return item;
+          const nextCost = newCostById.get(costRefreshItemId(row));
+          return nextCost != null ? { ...item, costPrice: nextCost } : item;
+        });
+        patchOrderLocal(order.id, { products: patchedProducts });
+      }
       const count = Number(data.updatedItems || 0);
       if (count > 0) {
         toast.success(count === 1 ? "Custo atualizado em 1 produto do pedido." : `Custo atualizado em ${count} produtos do pedido.`);
