@@ -15,7 +15,9 @@ import {
   STOCK_IMAGE_FOOTER_H,
   STOCK_IMAGE_GAP,
   STOCK_IMAGE_HEADER_H,
+  STOCK_IMAGE_INCOMPLETE_TEXT,
   STOCK_IMAGE_PAD,
+  STOCK_IMAGE_WARNING_H,
   STOCK_IMAGE_WIDTH,
   type StockImageBalance,
   type StockImageMovement,
@@ -253,6 +255,13 @@ function renderPage(
       ctx.fillText(ellipsize(ctx, block.title, innerW), STOCK_IMAGE_PAD, block.y + 46);
       continue;
     }
+    if (block.kind === "warning") {
+      fillRound(ctx, STOCK_IMAGE_PAD, block.y, innerW, STOCK_IMAGE_WARNING_H - 14, 14, COLORS.lowBg, COLORS.lowBorder);
+      ctx.fillStyle = COLORS.low;
+      ctx.font = `600 22px ${FONT}`;
+      ctx.fillText(ellipsize(ctx, block.text, innerW - 32), STOCK_IMAGE_PAD + 16, block.y + 33);
+      continue;
+    }
     if (block.kind === "empty") {
       ctx.fillStyle = COLORS.muted;
       ctx.font = `500 26px ${FONT}`;
@@ -363,6 +372,7 @@ export function StockImageButton({ poolLabel, loadData, fetchProductImage }: Pro
         files.push({ file, url: URL.createObjectURL(file) });
       }
       setImages(files);
+      if (report.exitsMayBeIncomplete) toast.warning(STOCK_IMAGE_INCOMPLETE_TEXT);
       const missing = [...photos.values()].filter((p) => !p).length;
       if (missing > 0) toast.message(`${missing} foto(s) não carregaram e saíram como "sem foto".`);
     } catch (err) {

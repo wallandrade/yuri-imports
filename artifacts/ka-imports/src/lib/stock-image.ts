@@ -46,6 +46,8 @@ export type StockImageReport = {
     exitUnits: number;
     exitDestinations: number;
   };
+  /** Veio o máximo de movimentações: saídas mais antigas do dia podem ter ficado de fora. */
+  exitsMayBeIncomplete: boolean;
 };
 
 /** Saldo igual ou abaixo disso sai marcado como estoque baixo. */
@@ -56,11 +58,20 @@ export function stockImageTodayYmd(now: Date = new Date()): string {
   return now.toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
 }
 
-/** "#1234" a partir do motivo ("... pedido #1234"), senão null. */
+/**
+ * Número do pedido a partir do motivo: "... pedido #1234" vira "#1234";
+ * "Baixa etiqueta KA #1234" (pedido da Ka) vira "KA #1234". Senão null.
+ */
 export function orderLabelFromReason(reason: string | null | undefined): string | null {
-  const match = /pedido\s+#(\d+)/i.exec(String(reason || ""));
+  const text = String(reason || "");
+  const ka = /etiqueta\s+ka\s+#([A-Za-z0-9_-]{1,64})/i.exec(text);
+  if (ka) return `KA #${ka[1]}`;
+  const match = /pedido\s+#(\d+)/i.exec(text);
   return match ? `#${match[1]}` : null;
 }
+
+/** A API manda no máximo este tanto de movimentações por estoque num dia. */
+export const STOCK_IMAGE_MOVEMENT_CAP = 500;
 
 function stripUndoPrefix(reason: string): string {
   return reason.replace(/^\s*desfazer:\s*/i, "").trim();
@@ -165,6 +176,7 @@ export function buildStockImageReport(
   return {
     remaining,
     exits,
+    exitsMayBeIncomplete: todayMovements.length >= STOCK_IMAGE_MOVEMENT_CAP,
     totals: {
       remainingProducts: remaining.length,
       remainingUnits: remaining.reduce((sum, row) => sum + row.quantity, 0),
@@ -188,12 +200,15 @@ export const STOCK_IMAGE_CARD_H = 392;
 export const STOCK_IMAGE_EXIT_BASE_H = 104;
 export const STOCK_IMAGE_EXIT_LINE_H = 38;
 export const STOCK_IMAGE_EMPTY_H = 80;
+export const STOCK_IMAGE_WARNING_H = 64;
+export const STOCK_IMAGE_INCOMPLETE_TEXT = "Dia com mais de 500 movimentações: saídas mais antigas podem ter ficado de fora.";
 
 export type StockImageBlock =
   | { kind: "section"; title: string; y: number }
   | { kind: "cards"; rows: StockImageRemainingRow[]; y: number; height: number }
   | { kind: "exit"; row: StockImageExitRow; y: number; height: number }
-  | { kind: "empty"; text: string; y: number };
+  | { kind: "empty"; text: string; y: number }
+  | { kind: "warning"; text: string; y: number };
 
 export type StockImagePage = { height: number; blocks: StockImageBlock[] };
 
@@ -252,7 +267,11 @@ export function layoutStockImagePages(report: StockImageReport, maxHeight = STOC
   // Saiu hoje.
   const firstExitH = report.exits[0] ? stockImageExitHeight(report.exits[0]) + STOCK_IMAGE_GAP : STOCK_IMAGE_EMPTY_H;
   y += 10;
-  section(`Saiu hoje (${report.totals.exitUnits} un)`, firstExitH);
+  section(`Saiu hoje (${report.totals.exitUnits} un)`, firstExitH + (report.exitsMayBeIncomplete ? STOCK_IMAGE_WARNING_H : 0));
+  if (report.exitsMayBeIncomplete) {
+    blocks.push({ kind: "warning", text: STOCK_IMAGE_INCOMPLETE_TEXT, y });
+    y += STOCK_IMAGE_WARNING_H;
+  }
   if (report.exits.length === 0) {
     blocks.push({ kind: "empty", text: "Nenhuma saída registrada hoje.", y });
     y += STOCK_IMAGE_EMPTY_H;

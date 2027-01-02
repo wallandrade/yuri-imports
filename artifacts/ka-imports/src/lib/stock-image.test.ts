@@ -8,6 +8,7 @@ import {
   stockImageFileName,
   stockImageTodayYmd,
   STOCK_IMAGE_MAX_HEIGHT,
+  STOCK_IMAGE_MOVEMENT_CAP,
   type StockImageMovement,
 } from "./stock-image";
 
@@ -27,6 +28,33 @@ test("número do pedido vem do motivo", () => {
   assert.equal(orderLabelFromReason("Reserva Motoboy pedido #12"), "#12");
   assert.equal(orderLabelFromReason("Saida manual estoque Minas"), null);
   assert.equal(orderLabelFromReason(null), null);
+  assert.equal(orderLabelFromReason("Baixa etiqueta KA #4521"), "KA #4521");
+  assert.equal(orderLabelFromReason("Desfazer: Baixa etiqueta KA #4521"), "KA #4521");
+});
+
+test("baixa de etiqueta da Ka mostra o pedido e não junta pedidos do mesmo cliente", () => {
+  const report = buildStockImageReport([], [
+    mv({ quantity: -1, clientName: "Maria", reason: "Baixa etiqueta KA #10" }),
+    mv({ quantity: -2, clientName: "Maria", reason: "Baixa etiqueta KA #11" }),
+    mv({ quantity: 1, clientName: "Maria", reason: "Desfazer: Baixa etiqueta KA #11", isUndo: true }),
+  ]);
+  assert.deepEqual(report.exits[0].clients, [
+    { label: "Maria", orderLabel: "KA #10", quantity: 1 },
+    { label: "Maria", orderLabel: "KA #11", quantity: 1 },
+  ]);
+  assert.equal(report.totals.exitDestinations, 2);
+});
+
+test("500 movimentações no dia avisa que pode faltar saída", () => {
+  const many = Array.from({ length: STOCK_IMAGE_MOVEMENT_CAP }, (_, i) => mv({ clientName: `C${i}`, reason: `Reserva pedido #${i + 1}` }));
+  const full = buildStockImageReport([], many);
+  assert.equal(full.exitsMayBeIncomplete, true);
+  const pages = layoutStockImagePages(full);
+  assert.ok(pages.flatMap((p) => p.blocks).some((b) => b.kind === "warning"));
+  for (const page of pages) assert.ok(page.height <= STOCK_IMAGE_MAX_HEIGHT);
+  const few = buildStockImageReport([], many.slice(0, 10));
+  assert.equal(few.exitsMayBeIncomplete, false);
+  assert.ok(!layoutStockImagePages(few).flatMap((p) => p.blocks).some((b) => b.kind === "warning"));
 });
 
 test("dia em Brasília", () => {
