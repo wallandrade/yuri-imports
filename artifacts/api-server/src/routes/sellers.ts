@@ -257,7 +257,7 @@ async function shortLinksFor(origin: string, slugs: readonly string[], linkNames
       payment: result.links.get(p.payment) ?? null,
     };
   }
-  return { enabled: result.enabled, limited: result.limited, links };
+  return { enabled: result.enabled, limited: result.limited, pending: result.pending, links };
 }
 
 /** POST /api/admin/sellers/short-links — admin principal. Body: { origin, slugs }. */
@@ -292,8 +292,8 @@ router.post("/admin/sellers/my-links", requireAdminAuth, async (req, res) => {
   try {
     const scope = getAdminScope(req);
     if (!scope) { res.status(401).json({ error: "UNAUTHORIZED" }); return; }
+    // Fora dos domínios da loja (preview, local) a lista vem assim mesmo, só sem link curto.
     const origin = allowedStoreOrigin((req.body as { origin?: unknown } | undefined)?.origin);
-    if (!origin) { res.status(400).json({ error: "INVALID_ORIGIN" }); return; }
     const rows = await db.select({
       slug: sellersTable.slug,
       displayName: sellersTable.displayName,
@@ -301,7 +301,9 @@ router.post("/admin/sellers/my-links", requireAdminAuth, async (req, res) => {
     const mine = sellersVisibleToLogin(scope.username, scope.sellerCode, rows).slice(0, MAX_SHORT_LINK_SLUGS);
     const linkNames = await currentSellerLinkNames();
     const slugs = mine.map((row) => String(row.slug).toLowerCase());
-    const result = await shortLinksFor(origin, slugs, linkNames);
+    const result = origin
+      ? await shortLinksFor(origin, slugs, linkNames)
+      : { enabled: false, limited: false, pending: 0, links: {} as Record<string, ShortLinkPair> };
     res.json({
       ...result,
       sellers: mine.map((row) => {

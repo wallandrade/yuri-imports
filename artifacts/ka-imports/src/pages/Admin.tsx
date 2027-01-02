@@ -17419,21 +17419,26 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
     if (isPrimary) return;
     let cancelled = false;
     (async () => {
-      try {
-        const res = await adminFetch(`${BASE}/api/admin/sellers/my-links`, {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({ origin: siteOrigin }),
-        });
-        if (!res.ok) return;
-        const data = await res.json() as {
-          sellers?: Array<{ slug: string; displayName?: string; linkSlug?: string | null }>;
-          links?: Record<string, { store: string | null; payment: string | null }>;
-        };
-        if (cancelled) return;
-        setMySellers((data.sellers || []).map((s) => ({ slug: s.slug, displayName: s.displayName || "", linkSlug: s.linkSlug ?? null, whatsapp: "" })));
-        if (data.links) setShortLinks(data.links);
-      } catch { /* sem lista: mostra a mensagem de nenhum link */ }
+      // A API cria poucos links por vez: enquanto faltar, pede de novo (até 10 vezes).
+      for (let round = 0; round < 10 && !cancelled; round++) {
+        try {
+          const res = await adminFetch(`${BASE}/api/admin/sellers/my-links`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ origin: siteOrigin }),
+          });
+          if (!res.ok) return;
+          const data = await res.json() as {
+            sellers?: Array<{ slug: string; displayName?: string; linkSlug?: string | null }>;
+            links?: Record<string, { store: string | null; payment: string | null }>;
+            pending?: number;
+          };
+          if (cancelled) return;
+          setMySellers((data.sellers || []).map((s) => ({ slug: s.slug, displayName: s.displayName || "", linkSlug: s.linkSlug ?? null, whatsapp: "" })));
+          if (data.links) setShortLinks(data.links);
+          if (!(Number(data.pending) > 0)) return;
+        } catch { return; /* sem lista: mostra a mensagem de nenhum link */ }
+      }
     })();
     return () => { cancelled = true; };
   }, [isPrimary, siteOrigin]);
@@ -17448,16 +17453,21 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
     if (slugs.length === 0) return;
     let cancelled = false;
     (async () => {
-      try {
-        const res = await adminFetch(`${BASE}/api/admin/sellers/short-links`, {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({ origin: siteOrigin, slugs }),
-        });
-        if (!res.ok) return;
-        const data = await res.json() as { links?: Record<string, { store: string | null; payment: string | null }> };
-        if (!cancelled && data.links) setShortLinks(data.links);
-      } catch { /* sem link curto: copia o longo */ }
+      // A API cria poucos links por vez: enquanto faltar, pede de novo (até 10 vezes).
+      for (let round = 0; round < 10 && !cancelled; round++) {
+        try {
+          const res = await adminFetch(`${BASE}/api/admin/sellers/short-links`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ origin: siteOrigin, slugs }),
+          });
+          if (!res.ok) return;
+          const data = await res.json() as { links?: Record<string, { store: string | null; payment: string | null }>; pending?: number };
+          if (cancelled) return;
+          if (data.links) setShortLinks(data.links);
+          if (!(Number(data.pending) > 0)) return;
+        } catch { return; /* sem link curto: copia o longo */ }
+      }
     })();
     return () => { cancelled = true; };
   }, [shortLinksKey, siteOrigin]);
