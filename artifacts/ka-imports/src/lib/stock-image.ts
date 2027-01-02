@@ -198,7 +198,8 @@ export const STOCK_IMAGE_SECTION_H = 64;
 export const STOCK_IMAGE_COLS = 5;
 export const STOCK_IMAGE_GAP = 14;
 export const STOCK_IMAGE_CARD_H = 280;
-export const STOCK_IMAGE_EXIT_BASE_H = 80;
+/** Cabe o nome do produto em até 2 linhas antes do primeiro cliente. */
+export const STOCK_IMAGE_EXIT_BASE_H = 92;
 export const STOCK_IMAGE_EXIT_LINE_H = 32;
 export const STOCK_IMAGE_EMPTY_H = 70;
 export const STOCK_IMAGE_WARNING_H = 64;
