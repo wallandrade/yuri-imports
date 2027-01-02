@@ -17413,20 +17413,31 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
     return found ?? { slug, whatsapp: "", hasCommission: true, commissionRate: 5 };
   });
 
-  // For non-primary users, only show their own seller entry.
-  // Match by: exact slug, or slug starts with cleaned username, or cleaned username starts with slug.
-  const cleanUsername = currentUsername.toLowerCase().replace(/[^a-z]/g, "");
-  const visibleSellers = isPrimary
-    ? savedSellersList
-    : savedSellersList.filter((s) => {
-        const slug = s.slug.toLowerCase();
-        const nameKey = String(s.displayName || "").toLowerCase().replace(/[^a-z]/g, "");
-        return slug === currentUsername.toLowerCase()
-          || slug === cleanUsername
-          || cleanUsername.startsWith(slug)
-          || slug.startsWith(cleanUsername)
-          || (nameKey.length > 0 && (nameKey === cleanUsername || cleanUsername.startsWith(nameKey) || nameKey.startsWith(cleanUsername)));
-      });
+  // Login que não é o principal: a API escolhe os vendedores dele e já manda os links curtos.
+  const [mySellers, setMySellers] = useState<SavedSellerItem[]>([]);
+  useEffect(() => {
+    if (isPrimary) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await adminFetch(`${BASE}/api/admin/sellers/my-links`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ origin: siteOrigin }),
+        });
+        if (!res.ok) return;
+        const data = await res.json() as {
+          sellers?: Array<{ slug: string; displayName?: string; linkSlug?: string | null }>;
+          links?: Record<string, { store: string | null; payment: string | null }>;
+        };
+        if (cancelled) return;
+        setMySellers((data.sellers || []).map((s) => ({ slug: s.slug, displayName: s.displayName || "", linkSlug: s.linkSlug ?? null, whatsapp: "" })));
+        if (data.links) setShortLinks(data.links);
+      } catch { /* sem lista: mostra a mensagem de nenhum link */ }
+    })();
+    return () => { cancelled = true; };
+  }, [isPrimary, siteOrigin]);
+  const visibleSellers = isPrimary ? savedSellersList : mySellers;
   // Chave muda quando muda a lista ou o nome de algum link: aí pede de novo.
   const shortLinksKey = isPrimary
     ? visibleSellers.map((s) => `${s.slug}:${sellerPublicLinkSlug(s)}`).sort().join("|")
@@ -17566,7 +17577,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                     </div>
                     <div className="mt-1.5 min-w-0">
                     {whatsapp && <p className="text-xs text-green-600 break-all">WA: +{whatsapp}</p>}
-                    {editingCommissionSlug === slug ? (
+                    {!isPrimary ? null : editingCommissionSlug === slug ? (
                       <div className="mt-1 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -17654,6 +17665,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                         Link
                       </Button>
                     )}
+                    {isPrimary && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -17677,6 +17689,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                       <Pencil className="w-3 h-3" />
                       WhatsApp
                     </Button>
+                    )}
                     {isPrimary && (
                       <Button
                         size="sm"

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allowedStoreOrigin, bitlyToken, parseBitlyShortUrl, sellerLongUrl } from "./seller-short-link";
+import { allowedStoreOrigin, bitlyToken, parseBitlyShortUrl, sellerLongUrl, sellersVisibleToLogin } from "./seller-short-link";
 
 test("origem da loja: só https e domínio da lista", () => {
   assert.equal(allowedStoreOrigin("https://compras-yu.com"), "https://compras-yu.com");
@@ -34,4 +34,23 @@ test("só aceita bit.ly do Bitly", () => {
 test("chave vem só de BITLY_ACCESS_TOKEN", () => {
   assert.equal(bitlyToken({}), "");
   assert.equal(bitlyToken({ BITLY_ACCESS_TOKEN: "  abc " }), "abc");
+});
+
+test("login que não é o principal só vê os próprios vendedores", () => {
+  const sellers = [
+    { slug: "bruna", displayName: "Bruna" },
+    { slug: "vd12", displayName: "Carla Souza" },
+    { slug: "yuri", displayName: "" },
+    { slug: "ab", displayName: "" },
+  ];
+  const slugs = (user: string, scope: string | null = null) => sellersVisibleToLogin(user, scope, sellers).map((s) => s.slug);
+  assert.deepEqual(slugs("bruna"), ["bruna"]);
+  assert.deepEqual(slugs("Bruna2"), ["bruna"]);
+  assert.deepEqual(slugs("carla"), ["vd12"]);
+  assert.deepEqual(slugs("qualquer", "yuri"), ["yuri"]);
+  assert.deepEqual(slugs("ab"), ["ab"]);
+  assert.deepEqual(slugs("abc"), []);
+  assert.deepEqual(slugs(""), []);
+  assert.deepEqual(slugs("123"), []);
+  assert.deepEqual(slugs("b"), []);
 });
