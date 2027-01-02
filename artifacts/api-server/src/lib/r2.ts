@@ -1,6 +1,6 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import crypto from "crypto";
-import { productImageContentType, productImageKeyFromPublicUrl } from "./product-image-key";
+import { legacyProductImageUrl, productImageContentType, productImageKeyFromPublicUrl } from "./product-image-key";
 
 const R2_ACCOUNT_ID_RAW = String(process.env.CLOUDFLARE_R2_ACCOUNT_ID || "").trim();
 const R2_ACCESS_KEY_ID = String(process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || "").trim();
@@ -254,12 +254,51 @@ export async function getR2ObjectPrivate(key: string): Promise<Buffer | null> {
   }
 }
 const PRODUCT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const LEGACY_IMAGE_TIMEOUT_MS = 8_000;
+
+/**
+ * Foto antiga no endereço público do bucket anterior da loja (host fixo em LEGACY_PRODUCT_IMAGE_HOSTS).
+ * Sem seguir redirecionamento, com limite de tempo e de tamanho, e só se a resposta for imagem.
+ */
+async function fetchLegacyProductImage(url: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const contentType = productImageContentType(new URL(url).pathname);
+  if (!contentType) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LEGACY_IMAGE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { redirect: "error", signal: controller.signal });
+    if (!res.ok || !res.body) return null;
+    const type = String(res.headers.get("content-type") || "").toLowerCase();
+    if (!type.startsWith("image/")) return null;
+    if (Number(res.headers.get("content-length") || 0) > PRODUCT_IMAGE_MAX_BYTES) return null;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > PRODUCT_IMAGE_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+    return { buffer: Buffer.concat(chunks), contentType };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Lê do R2 a foto de um produto pelo link público guardado no catálogo.
  * Só a pasta products/; qualquer outro link volta null. Não busca nada fora do R2.
  */
 export async function getR2ProductImageByPublicUrl(url: unknown): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const legacy = legacyProductImageUrl(url);
+  if (legacy) return fetchLegacyProductImage(legacy);
   if (!isR2Configured()) return null;
   const key = productImageKeyFromPublicUrl(url, R2_PUBLIC_BASE_URL);
   if (!key) return null;

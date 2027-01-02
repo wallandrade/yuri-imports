@@ -26,3 +26,22 @@ export function productImageContentType(key: string): string | null {
   const ext = key.split(".").pop()?.toLowerCase() || "";
   return CONTENT_TYPE_BY_EXT[ext] || null;
 }
+
+/**
+ * Fotos antigas de produto ficaram no endereço público do bucket R2 anterior.
+ * Só estes hosts (da própria loja) podem ser buscados por HTTPS, e só na pasta products/.
+ */
+export const LEGACY_PRODUCT_IMAGE_HOSTS = ["pub-66021ff9fc014e2aa9f46bc19c754257.r2.dev"];
+
+/** Link https://<host conhecido>/products/... de uma foto antiga; senão null. */
+export function legacyProductImageUrl(rawUrl: unknown, hosts: string[] = LEGACY_PRODUCT_IMAGE_HOSTS): string | null {
+  const url = String(rawUrl ?? "").trim();
+  if (!url || url.length > 512) return null;
+  for (const host of hosts) {
+    const h = String(host || "").trim().toLowerCase();
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h)) continue;
+    const key = productImageKeyFromPublicUrl(url, `https://${h}`);
+    if (key) return `https://${h}/${key}`;
+  }
+  return null;
+}

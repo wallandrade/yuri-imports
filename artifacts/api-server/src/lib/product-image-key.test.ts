@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { productImageContentType, productImageKeyFromPublicUrl } from "./product-image-key";
+import { legacyProductImageUrl, LEGACY_PRODUCT_IMAGE_HOSTS, productImageContentType, productImageKeyFromPublicUrl } from "./product-image-key";
 
 const BASE = "https://img.exemplo.com";
 
@@ -38,4 +38,22 @@ test("tipo da imagem pela extensão", () => {
   assert.equal(productImageContentType("products/a/1-0123456789ab.jpg"), "image/jpeg");
   assert.equal(productImageContentType("products/a/1-0123456789ab.webp"), "image/webp");
   assert.equal(productImageContentType("products/a/1-0123456789ab.svg"), null);
+});
+
+test("foto antiga: só host conhecido da loja e pasta products/", () => {
+  const old = `https://${LEGACY_PRODUCT_IMAGE_HOSTS[0]}`;
+  assert.equal(
+    legacyProductImageUrl(`${old}/products/unassigned/1779364049178-5251aafdc640.jpg`),
+    `${old}/products/unassigned/1779364049178-5251aafdc640.jpg`,
+  );
+  const bad = [
+    `${old}/payment-proofs/x/1779364049178-5251aafdc640.jpg`,
+    `${old}/products/a/1779364049178-5251aafdc640.jpg?x=1`,
+    `https://pub-00000000000000000000000000000000.r2.dev/products/a/1779364049178-5251aafdc640.jpg`,
+    `${old}.evil.com/products/a/1779364049178-5251aafdc640.jpg`,
+    `http://${LEGACY_PRODUCT_IMAGE_HOSTS[0]}/products/a/1779364049178-5251aafdc640.jpg`,
+    `https://user@${LEGACY_PRODUCT_IMAGE_HOSTS[0]}/products/a/1779364049178-5251aafdc640.jpg`,
+  ];
+  for (const url of bad) assert.equal(legacyProductImageUrl(url), null, url);
+  assert.equal(legacyProductImageUrl(`${old}/products/a/1779364049178-5251aafdc640.jpg`, ["bad host/x"]), null);
 });
