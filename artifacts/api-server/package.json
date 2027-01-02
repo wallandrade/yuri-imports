@@ -25,7 +25,8 @@
     "test:seller-link": "node --test --import tsx ./src/lib/seller-link-name.test.ts ./src/lib/seller-short-link.test.ts",
     "test:group-invite": "node --test --import tsx ./src/lib/whatsapp-group-invite.test.ts",
     "test:category-groups": "node --test --import tsx ./src/lib/store-category-groups.test.ts",
-    "test:order-edit-grant": "node --test --import tsx ./src/lib/order-edit-grant.test.ts ./src/lib/seller-staff-access.test.ts ./src/lib/order-edit-surplus-policy.test.ts"
+    "test:order-edit-grant": "node --test --import tsx ./src/lib/order-edit-grant.test.ts ./src/lib/seller-staff-access.test.ts ./src/lib/order-edit-surplus-policy.test.ts",
+    "test:order-cost-refresh": "node --test --import tsx ./src/lib/order-cost-refresh.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.916.0",

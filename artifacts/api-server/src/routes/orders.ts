@@ -89,6 +89,7 @@ import { announceTrackingCode } from "../lib/order-tracking-whatsapp";
 import { customerVisibleObservation, isObservationVisibleToCustomer } from "../lib/order-observation-visibility";
 import { formatShippingForecastDateBR, normalizeShippingForecastDate } from "../lib/shipping-forecast";
 import { listOrderActivity, recordAdminActivity, recordOrderActivity } from "../lib/order-activity";
+import { costRefreshDetail, fillMissingItemCosts, missingCostProductIds } from "../lib/order-cost-refresh";
 import { parseShippingVia } from "../lib/shipping-via";
 import { mysqlAffectedRows } from "../lib/mysql-affected-rows";
 import {
@@ -2847,6 +2848,89 @@ router.patch("/admin/orders/:id/seller", requirePrimaryAdmin, async (req, res) =
     }
     console.error("Reassign seller error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao trocar o vendedor." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/orders/:id/refresh-cost  (admin principal)
+// Preenche o custo dos itens sem custo (zero ou ausente) com o custo atual do
+// catálogo. Não mexe em item que já tem custo, nem em preço, total ou comissão.
+// ---------------------------------------------------------------------------
+router.post("/admin/orders/:id/refresh-cost", requirePrimaryAdmin, async (req, res) => {
+  try {
+    let id = req.params.id;
+    if (Array.isArray(id)) id = id[0];
+    id = String(id || "").trim();
+    if (!id) {
+      res.status(400).json({ error: "INVALID_INPUT", message: "Pedido inválido." });
+      return;
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const rows = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).for("update").limit(1);
+      const order = rows[0];
+      if (!order) {
+        throw Object.assign(new Error("Pedido não encontrado."), { status: 404, code: "NOT_FOUND" });
+      }
+
+      let items: Array<Record<string, unknown>> = [];
+      if (Array.isArray(order.products)) {
+        items = order.products as Array<Record<string, unknown>>;
+      } else if (typeof order.products === "string") {
+        try {
+          const parsed = JSON.parse(order.products);
+          if (Array.isArray(parsed)) items = parsed as Array<Record<string, unknown>>;
+        } catch {
+          items = [];
+        }
+      }
+
+      const missingIds = missingCostProductIds(items);
+      if (missingIds.length === 0) {
+        return { order, changes: [] as ReturnType<typeof fillMissingItemCosts>["changes"] };
+      }
+
+      const catalogRows = await tx
+        .select({ id: productsTable.id, costPrice: productsTable.costPrice })
+        .from(productsTable)
+        .where(inArray(productsTable.id, missingIds));
+      const catalogCostById = new Map(catalogRows.map((row) => [String(row.id), Number(row.costPrice || 0)] as const));
+
+      const filled = fillMissingItemCosts(items, catalogCostById);
+      if (filled.changes.length === 0) {
+        return { order, changes: filled.changes };
+      }
+
+      await tx
+        .update(ordersTable)
+        .set({ products: filled.items, updatedAt: new Date() })
+        .where(eq(ordersTable.id, id));
+      const fresh = await tx.select().from(ordersTable).where(eq(ordersTable.id, id)).limit(1);
+      return { order: fresh[0] ?? order, changes: filled.changes };
+    });
+
+    if (result.changes.length > 0) {
+      recordAdminActivity(
+        req,
+        id,
+        "cost_refresh",
+        "Recalculou custo dos produtos",
+        costRefreshDetail(result.changes),
+      );
+    }
+
+    res.json({ ok: true, updatedItems: result.changes.length, order: mapOrder(result.order) });
+  } catch (err) {
+    const status = Number((err as { status?: number })?.status || 0);
+    if (status >= 400 && status < 500) {
+      res.status(status).json({
+        error: (err as { code?: string })?.code || "INVALID_STATE",
+        message: (err as Error)?.message || "Não foi possível recalcular o custo.",
+      });
+      return;
+    }
+    console.error("Refresh order cost error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao recalcular o custo." });
   }
 });
 

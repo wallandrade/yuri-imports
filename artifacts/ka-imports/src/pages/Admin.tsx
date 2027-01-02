@@ -12126,6 +12126,43 @@ function OrdersPanel({
     }
   };
 
+  const [costRefreshSaving, setCostRefreshSaving] = useState<Record<string, boolean>>({});
+
+  /** Itens sem custo no pedido que já têm custo no catálogo. */
+  const orderItemsMissingCost = (order: AdminOrder) => getOrderProducts(order.products).filter((item) => {
+    const stored = Number(item.costPrice ?? NaN);
+    if (Number.isFinite(stored) && stored > 0) return false;
+    return Number(productCostById[String(item.id || "").trim()] || 0) > 0;
+  });
+
+  const refreshOrderCost = async (order: AdminOrder) => {
+    if (costRefreshSaving[order.id]) return;
+    setCostRefreshSaving((prev) => ({ ...prev, [order.id]: true }));
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/orders/${order.id}/refresh-cost`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({})) as { message?: string; order?: AdminOrder; updatedItems?: number };
+      if (!res.ok || !data.order) {
+        toast.error(data.message || "Não foi possível recalcular o custo.");
+        return;
+      }
+      onSetOrderPatched(data.order);
+      const count = Number(data.updatedItems || 0);
+      if (count > 0) {
+        toast.success(count === 1 ? "Custo atualizado em 1 produto do pedido." : `Custo atualizado em ${count} produtos do pedido.`);
+      } else {
+        toast.info("Nenhum produto sem custo para atualizar neste pedido.");
+      }
+    } catch {
+      toast.error("Erro ao recalcular o custo.");
+    } finally {
+      setCostRefreshSaving((prev) => ({ ...prev, [order.id]: false }));
+    }
+  };
+
   const saveShippingForecast = async (order: AdminOrder, date: string | null, packageId?: string | null) => {
     const key = packageId ? `${order.id}:${packageId}` : order.id;
     setShippingForecastSaving((prev) => ({ ...prev, [key]: true }));
@@ -15563,6 +15600,15 @@ function OrdersPanel({
                   <Button size="sm" variant="outline" className="gap-1.5 text-orange-700 border-orange-200 hover:bg-orange-50"
                     onClick={() => openSellerChange(order)}>
                     <Users className="w-3.5 h-3.5" />Trocar vendedor
+                  </Button>
+                )}
+                {isPrimary && orderItemsMissingCost(order).length > 0 && (
+                  <Button size="sm" variant="outline" className="gap-1.5 text-emerald-800 border-emerald-300 hover:bg-emerald-50"
+                    disabled={!!costRefreshSaving[order.id]}
+                    title="Puxa o custo atual do catálogo para os produtos deste pedido que estão sem custo"
+                    onClick={() => void refreshOrderCost(order)}>
+                    <RefreshCw className={`w-3.5 h-3.5 ${costRefreshSaving[order.id] ? "animate-spin" : ""}`} />
+                    {costRefreshSaving[order.id] ? "Recalculando..." : "Recalcular custo"}
                   </Button>
                 )}
                 {isCard && (
