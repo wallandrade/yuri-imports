@@ -12,7 +12,7 @@ import {
   sellerLinkNameTaken,
 } from "../lib/seller-link-aliases";
 import { MAX_SHORT_LINK_SLUGS, allowedStoreOrigin, sellerLongUrl, sellersVisibleToLogin } from "../lib/seller-short-link";
-import { ensureShortLinks } from "../lib/seller-short-link-store";
+import { ensureShortLinks, setShortenerEnabled, shortenerEnabled } from "../lib/seller-short-link-store";
 
 const router: IRouter = Router();
 
@@ -241,6 +241,10 @@ type ShortLinkPair = { store: string | null; payment: string | null };
  * Já guardado: devolve. Faltando e com BITLY_ACCESS_TOKEN: cria no Bitly e guarda. Sem chave ou com erro: fica null.
  */
 async function shortLinksFor(origin: string, slugs: readonly string[], linkNames: Map<string, string>) {
+  // Chave desligada: nada de Bitly nem de link guardado; os botões copiam o link normal.
+  if (!(await shortenerEnabled())) {
+    return { shortenerOn: false, enabled: false, limited: false, pending: 0, links: {} as Record<string, ShortLinkPair> };
+  }
   const plan: Array<{ slug: string; store: string; payment: string }> = [];
   for (const slug of slugs) {
     const publicLink = linkNames.get(slug) ?? slug;
@@ -257,7 +261,7 @@ async function shortLinksFor(origin: string, slugs: readonly string[], linkNames
       payment: result.links.get(p.payment) ?? null,
     };
   }
-  return { enabled: result.enabled, limited: result.limited, pending: result.pending, links };
+  return { shortenerOn: true, enabled: result.enabled, limited: result.limited, pending: result.pending, links };
 }
 
 /** POST /api/admin/sellers/short-links — admin principal. Body: { origin, slugs }. */
@@ -303,7 +307,7 @@ router.post("/admin/sellers/my-links", requireAdminAuth, async (req, res) => {
     const slugs = mine.map((row) => String(row.slug).toLowerCase());
     const result = origin
       ? await shortLinksFor(origin, slugs, linkNames)
-      : { enabled: false, limited: false, pending: 0, links: {} as Record<string, ShortLinkPair> };
+      : { shortenerOn: false, enabled: false, limited: false, pending: 0, links: {} as Record<string, ShortLinkPair> };
     res.json({
       ...result,
       sellers: mine.map((row) => {
@@ -318,6 +322,25 @@ router.post("/admin/sellers/my-links", requireAdminAuth, async (req, res) => {
     });
   } catch (err) {
     console.error("[Sellers] my-links error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
+/** GET /api/admin/sellers/short-link-setting — admin principal. Encurtador ligado ou não. */
+router.get("/admin/sellers/short-link-setting", requirePrimaryAdmin, async (_req, res) => {
+  res.json({ enabled: await shortenerEnabled() });
+});
+
+/** POST /api/admin/sellers/short-link-setting — admin principal. Body: { enabled: boolean }. Vale para todos os logins. */
+router.post("/admin/sellers/short-link-setting", requirePrimaryAdmin, async (req, res) => {
+  try {
+    const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled;
+    if (typeof enabled !== "boolean") { res.status(400).json({ error: "INVALID_VALUE" }); return; }
+    await setShortenerEnabled(enabled);
+    console.log(`[Sellers] encurtador de link ${enabled ? "ligado" : "desligado"}`);
+    res.json({ enabled: await shortenerEnabled() });
+  } catch (err) {
+    console.error("[Sellers] short-link-setting error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR" });
   }
 });

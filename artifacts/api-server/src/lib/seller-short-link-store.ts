@@ -1,6 +1,29 @@
-import { db, sellerShortLinksTable } from "@workspace/db";
-import { inArray } from "drizzle-orm";
-import { bitlyToken, parseBitlyShortUrl } from "./seller-short-link";
+import { db, sellerShortLinksTable, siteSettingsTable } from "@workspace/db";
+import { eq, inArray } from "drizzle-orm";
+import { SHORTENER_SETTING_KEY, bitlyToken, parseBitlyShortUrl, parseShortenerSetting } from "./seller-short-link";
+
+/** Encurtador ligado para a loja? Sem valor salvo: ligado. Erro ao ler: desligado (não chama o Bitly). */
+export async function shortenerEnabled(): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({ value: siteSettingsTable.value })
+      .from(siteSettingsTable)
+      .where(eq(siteSettingsTable.key, SHORTENER_SETTING_KEY))
+      .limit(1);
+    return parseShortenerSetting(row?.value);
+  } catch (err) {
+    console.warn("[SellerShortLink] não leu a chave do encurtador:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+export async function setShortenerEnabled(enabled: boolean): Promise<void> {
+  const value = enabled ? "true" : "false";
+  await db
+    .insert(siteSettingsTable)
+    .values({ key: SHORTENER_SETTING_KEY, value, updatedAt: new Date() })
+    .onDuplicateKeyUpdate({ set: { value, updatedAt: new Date() } });
+}
 
 const BITLY_TIMEOUT_MS = 8_000;
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allowedStoreOrigin, bitlyToken, parseBitlyShortUrl, sellerLongUrl, sellersVisibleToLogin } from "./seller-short-link";
+import { allowedStoreOrigin, bitlyToken, parseBitlyShortUrl, parseShortenerSetting, sellerLongUrl, sellersVisibleToLogin } from "./seller-short-link";
 
 test("origem da loja: só https e domínio da lista", () => {
   assert.equal(allowedStoreOrigin("https://compras-yu.com"), "https://compras-yu.com");
@@ -53,4 +53,12 @@ test("login que não é o principal só vê os próprios vendedores", () => {
   assert.deepEqual(slugs(""), []);
   assert.deepEqual(slugs("123"), []);
   assert.deepEqual(slugs("b"), []);
+});
+
+test("chave do encurtador: sem valor fica ligada, só false desliga", () => {
+  assert.equal(parseShortenerSetting(undefined), true);
+  assert.equal(parseShortenerSetting(null), true);
+  assert.equal(parseShortenerSetting("true"), true);
+  assert.equal(parseShortenerSetting("false"), false);
+  assert.equal(parseShortenerSetting(" FALSE "), false);
 });

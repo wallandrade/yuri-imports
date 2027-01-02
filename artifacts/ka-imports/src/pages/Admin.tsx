@@ -17382,6 +17382,56 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
 
   // Link curto (Bitly) de cada vendedor. A API cria no Bitly na primeira vez e guarda. Sem ele, copia o longo.
   const [shortLinks, setShortLinks] = useState<Record<string, { store: string | null; payment: string | null }>>({});
+  // Chave da loja toda: ligada, os botões copiam o bit.ly; desligada, copiam o link normal e a API não chama o Bitly.
+  const [shortenerOn, setShortenerOn] = useState<boolean | null>(null);
+  const [shortenerSaving, setShortenerSaving] = useState(false);
+  const [shortLinksRefresh, setShortLinksRefresh] = useState(0);
+  // Vira true quando a chave ou a resposta de short-links já deu o estado: a leitura inicial, se chegar depois, não sobrescreve.
+  const shortenerStateKnownRef = useRef(false);
+  const applyShortenerOn = (value: boolean) => {
+    shortenerStateKnownRef.current = true;
+    setShortenerOn(value);
+  };
+
+  useEffect(() => {
+    if (!isPrimary) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await adminFetch(`${BASE}/api/admin/sellers/short-link-setting`, { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json() as { enabled?: boolean };
+        if (!cancelled && typeof data.enabled === "boolean" && !shortenerStateKnownRef.current) setShortenerOn(data.enabled);
+      } catch { /* ignore */ }
+    })();
+    return () => { cancelled = true; };
+  }, [isPrimary]);
+
+  const toggleShortener = async () => {
+    if (shortenerOn == null || shortenerSaving) return;
+    const next = !shortenerOn;
+    setShortenerSaving(true);
+    try {
+      const res = await adminFetch(`${BASE}/api/admin/sellers/short-link-setting`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ enabled: next }),
+      });
+      const data = await res.json().catch(() => ({} as { enabled?: boolean }));
+      if (!res.ok || typeof data.enabled !== "boolean") {
+        toast.error("Erro ao salvar o encurtador de link.");
+        return;
+      }
+      applyShortenerOn(data.enabled);
+      if (!data.enabled) setShortLinks({});
+      setShortLinksRefresh((n) => n + 1);
+      toast.success(data.enabled ? "Encurtador ligado: os botões copiam o link do Bitly." : "Encurtador desligado: os botões copiam o link do site.");
+    } catch {
+      toast.error("Erro ao salvar o encurtador de link.");
+    } finally {
+      setShortenerSaving(false);
+    }
+  };
 
   const copyPaymentLink = (slug: string, shortUrl?: string | null) => {
     const url = shortUrl || `${siteOrigin}/pagamento?seller=${slug}`;
@@ -17432,8 +17482,10 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
             sellers?: Array<{ slug: string; displayName?: string; linkSlug?: string | null }>;
             links?: Record<string, { store: string | null; payment: string | null }>;
             pending?: number;
+            shortenerOn?: boolean;
           };
           if (cancelled) return;
+          if (data.shortenerOn === false) setShortLinks({});
           setMySellers((data.sellers || []).map((s) => ({ slug: s.slug, displayName: s.displayName || "", linkSlug: s.linkSlug ?? null, whatsapp: "" })));
           if (data.links) setShortLinks(data.links);
           if (!(Number(data.pending) > 0)) return;
@@ -17462,15 +17514,16 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
             body: JSON.stringify({ origin: siteOrigin, slugs }),
           });
           if (!res.ok) return;
-          const data = await res.json() as { links?: Record<string, { store: string | null; payment: string | null }>; pending?: number };
+          const data = await res.json() as { links?: Record<string, { store: string | null; payment: string | null }>; pending?: number; shortenerOn?: boolean };
           if (cancelled) return;
+          if (typeof data.shortenerOn === "boolean") applyShortenerOn(data.shortenerOn);
           if (data.links) setShortLinks(data.links);
           if (!(Number(data.pending) > 0)) return;
         } catch { return; /* sem link curto: copia o longo */ }
       }
     })();
     return () => { cancelled = true; };
-  }, [shortLinksKey, siteOrigin]);
+  }, [shortLinksKey, siteOrigin, shortLinksRefresh]);
 
   const linkPreview = (() => {
     const code = sellerManualCodeInput.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
@@ -17554,6 +17607,28 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
               </div>
               <p className="text-xs text-muted-foreground">Desative para dono/sem comissão.</p>
             </div>
+          </div>
+        )}
+
+        {isPrimary && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-muted/20 px-3 py-2">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Encurtar links (Bitly)</label>
+            <button
+              type="button"
+              onClick={toggleShortener}
+              disabled={shortenerOn == null || shortenerSaving}
+              className="text-muted-foreground hover:text-primary transition-colors disabled:opacity-50"
+              title={shortenerOn ? "Desligar o encurtador" : "Ligar o encurtador"}
+            >
+              {shortenerOn ? <IconLucide name="ToggleRight" className="w-7 h-7 text-primary" /> : <ToggleLeft className="w-7 h-7" />}
+            </button>
+            <p className="text-xs text-muted-foreground">
+              {shortenerOn == null
+                ? "Carregando..."
+                : shortenerOn
+                  ? "Ligado: Loja e Pgto copiam o link do Bitly. Vale para todos os vendedores."
+                  : "Desligado: Loja e Pgto copiam o link normal do site. Vale para todos os vendedores."}
+            </p>
           </div>
         )}
 

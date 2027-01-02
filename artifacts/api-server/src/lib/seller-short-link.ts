@@ -101,3 +101,12 @@ export function sellersVisibleToLogin<T extends SellerForLogin>(
     return prefixMatch(cleanUser, nameKey);
   });
 }
+
+/** Chave em site_settings que liga ou desliga o encurtador para a loja toda. */
+export const SHORTENER_SETTING_KEY = "seller_short_links_enabled";
+
+/** Sem valor salvo: ligado (como era antes da chave). Só "false" desliga. */
+export function parseShortenerSetting(value: unknown): boolean {
+  if (value == null) return true;
+  return String(value).trim().toLowerCase() !== "false";
+}
