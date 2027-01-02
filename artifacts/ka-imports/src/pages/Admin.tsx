@@ -1035,6 +1035,8 @@ import WhatsappDispatchCard from "@/components/admin/WhatsappDispatchCard";
 import { ShopeeRouteBadge, ShopeeRouteOrderControls, ShopeeRouteSettingsCard } from "@/components/admin/ShopeeRouteAdmin";
 import { GroupInviteSettingsCard } from "@/components/admin/GroupInviteSettingsCard";
 import { CategoryGroupsSettingsCard } from "@/components/admin/CategoryGroupsSettingsCard";
+import { StockImageButton } from "@/components/admin/StockImageButton";
+import type { StockImageBalance, StockImageMovement } from "@/lib/stock-image";
 import { ShopeeRouteButton } from "@/components/admin/ShopeeRouteButton";
 import AdminEnvioEcomAccountsPanel, { type EnvioEcomAccountPublic } from "@/pages/AdminEnvioEcomAccountsPanel";
 import { envioecomAccountsForLabelPicker } from "@/lib/envioecom-label-accounts";
@@ -10871,6 +10873,32 @@ function InventoryPanel({
       return String(a.displayName || "").localeCompare(String(b.displayName || ""), "pt-BR");
     });
 
+  /** Imagem do estoque: lê o saldo e as movimentações de hoje deste estoque na hora. Não dá baixa. */
+  const loadStockImageData = async (todayYmd: string): Promise<{ balances: StockImageBalance[]; movements: StockImageMovement[] }> => {
+    const path = poolTab === "loja" ? "/api/admin/inventory/overview" : `/api/admin/inventory/${poolTab}/overview`;
+    const qs = new URLSearchParams({ dateFrom: todayYmd, dateTo: todayYmd });
+    const res = await adminFetch(`${BASE}${path}?${qs.toString()}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json() as { balances?: InventoryBalanceRecord[]; movements?: InventoryMovementRecord[] };
+    const balancesOut = (data.balances || []).map((row) => {
+      const display = resolveInventoryDisplay(products, row.productId, row.productName, row.image);
+      return { productId: row.productId, name: display.name, image: display.image, quantity: Number(row.quantity) || 0 };
+    });
+    const movementsOut = (data.movements || []).map((row) => {
+      const display = resolveInventoryDisplay(products, row.productId, row.productName, null);
+      return {
+        productId: row.productId,
+        name: display.name,
+        image: display.image,
+        quantity: Number(row.quantity) || 0,
+        clientName: row.clientName ?? null,
+        reason: row.reason ?? null,
+        isUndo: row.isUndo === true,
+      };
+    });
+    return { balances: balancesOut, movements: movementsOut };
+  };
+
   const motoboyLabelProjectionLines = labelProjectionOrders
     .filter((order) => orderHasPendingEnvioEcomLabel(order))
     // Já deu baixa/reserva: saldo real já caiu — não projetar de novo.
@@ -11313,6 +11341,15 @@ function InventoryPanel({
               >
                 {`Copiar ${stockTabLabel}`}
               </button>
+              {stockTab !== "resumo" && stockTab !== "baixas" && (
+                <StockImageButton
+                  poolLabel={stockTabLabel}
+                  loadData={loadStockImageData}
+                  fetchProductImage={(url) => adminFetch(
+                    `${BASE}/api/admin/inventory/product-image?url=${encodeURIComponent(url)}`,
+                  )}
+                />
+              )}
             </div>
           </div>
           <input

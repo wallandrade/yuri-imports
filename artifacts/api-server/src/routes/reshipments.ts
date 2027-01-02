@@ -37,6 +37,7 @@ import {
 import { broadcastNotification } from "./notifications";
 import { repairCompletedPurchaseExpenses } from "../lib/supplier-purchases";
 import { readInventoryOverviewDates } from "../lib/inventory-date-range";
+import { getR2ProductImageByPublicUrl } from "../lib/r2";
 import {
   attachInventoryUndoFlags,
   InventoryUndoError,
@@ -150,6 +151,30 @@ router.get("/admin/inventory/overview", requirePrimaryAdmin, forbidSellerStaff, 
   } catch (err) {
     console.error("Inventory overview error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao carregar estoque." });
+  }
+});
+
+/**
+ * Foto de produto para montar a imagem do estoque no navegador.
+ * A foto fica no R2 e o navegador não consegue desenhar foto de outro domínio na imagem;
+ * aqui ela passa pelo mesmo domínio do painel. Só fotos da pasta products/ do R2.
+ */
+router.get("/admin/inventory/product-image", requirePrimaryAdmin, forbidSellerStaff, async (req, res) => {
+  try {
+    const raw = Array.isArray(req.query.url) ? req.query.url[0] : req.query.url;
+    const image = await getR2ProductImageByPublicUrl(raw);
+    if (!image) {
+      res.status(404).json({ error: "NOT_FOUND", message: "Foto não encontrada." });
+      return;
+    }
+    res.setHeader("Content-Type", image.contentType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Content-Disposition", "inline");
+    res.send(image.buffer);
+  } catch (err) {
+    console.error("Inventory product image error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "Erro ao carregar foto." });
   }
 });
 
