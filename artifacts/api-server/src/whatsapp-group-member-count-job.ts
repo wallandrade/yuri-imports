@@ -2,7 +2,9 @@ import { db, siteSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import {
   WHATSAPP_GROUP_COUNT,
+  WHATSAPP_GROUP_INVITE_MANUAL_KEYS,
   WHATSAPP_GROUP_INVITE_URL_KEYS,
+  isWhatsappGroupInviteManual,
   normalizeWhatsappGroupInviteUrl,
 } from "./lib/whatsapp-group-invite";
 import {
@@ -111,9 +113,19 @@ async function refreshGroupMemberCounts(): Promise<void> {
         await upsertSetting(whatsappGroupMemberCountKey(slot), String(count));
         updated += 1;
       }
+      const manualKey = WHATSAPP_GROUP_INVITE_MANUAL_KEYS[slot - 1];
+      if (isWhatsappGroupInviteManual(await storedSetting(manualKey))) {
+        console.log(`[Grupos membros] Grupo ${slot}: ${count ?? "?"} membros (link manual, mantido).`);
+        continue;
+      }
       const inviteUrl = inviteLinkFromZapiJson(metadata) ?? (await fetchInviteLink(groupId));
       const inviteKey = WHATSAPP_GROUP_INVITE_URL_KEYS[slot - 1];
-      if (inviteUrl && normalizeWhatsappGroupInviteUrl(await storedSetting(inviteKey)) !== inviteUrl) {
+      if (
+        inviteUrl &&
+        normalizeWhatsappGroupInviteUrl(await storedSetting(inviteKey)) !== inviteUrl &&
+        // Confere de novo logo antes de gravar: pode ter sido salvo à mão enquanto a Z-API respondia.
+        !isWhatsappGroupInviteManual(await storedSetting(manualKey))
+      ) {
         await upsertSetting(inviteKey, inviteUrl);
         console.log(`[Grupos membros] Grupo ${slot}: link de convite atualizado.`);
       }
