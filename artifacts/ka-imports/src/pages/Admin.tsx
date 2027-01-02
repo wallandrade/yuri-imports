@@ -4890,8 +4890,8 @@ export default function Admin() {
     }
   };
 
-  const copySeller = (slug: string) => {
-    navigator.clipboard.writeText(`${siteOrigin}/${slug}`);
+  const copySeller = (slug: string, url?: string) => {
+    navigator.clipboard.writeText(url || `${siteOrigin}/${slug}`);
     setCopiedSeller(slug);
     toast.success("Link copiado!");
     setTimeout(() => setCopiedSeller(null), 2000);
@@ -17371,7 +17371,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
   updateSellerCommission: (slug: string, whatsapp: string, hasCommission: boolean, commissionRate: number) => Promise<boolean>;
   renameSellerLink: (slug: string, linkName: string) => Promise<boolean>;
   sellerCommissionUpdatingSlug: string | null;
-  copySeller: (s: string) => void; copiedSeller: string | null;
+  copySeller: (s: string, url?: string) => void; copiedSeller: string | null;
   orders: AdminOrder[]; charges: CustomCharge[];
   isPrimary: boolean; currentUsername: string;
 }) {
@@ -17380,8 +17380,11 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
   const [editingHasCommission, setEditingHasCommission] = useState(true);
   const [editingCommissionRate, setEditingCommissionRate] = useState("5");
 
-  const copyPaymentLink = (slug: string) => {
-    const url = `${siteOrigin}/pagamento?seller=${slug}`;
+  // Link curto (Bitly) de cada vendedor. A API cria no Bitly na primeira vez e guarda. Sem ele, copia o longo.
+  const [shortLinks, setShortLinks] = useState<Record<string, { store: string | null; payment: string | null }>>({});
+
+  const copyPaymentLink = (slug: string, shortUrl?: string | null) => {
+    const url = shortUrl || `${siteOrigin}/pagamento?seller=${slug}`;
     navigator.clipboard.writeText(url).catch(() => {});
     setCopiedPaymentLink(slug);
     toast.success("Link de pagamento copiado!");
@@ -17424,6 +17427,30 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
           || slug.startsWith(cleanUsername)
           || (nameKey.length > 0 && (nameKey === cleanUsername || cleanUsername.startsWith(nameKey) || nameKey.startsWith(cleanUsername)));
       });
+  // Chave muda quando muda a lista ou o nome de algum link: aí pede de novo.
+  const shortLinksKey = isPrimary
+    ? visibleSellers.map((s) => `${s.slug}:${sellerPublicLinkSlug(s)}`).sort().join("|")
+    : "";
+  useEffect(() => {
+    if (!shortLinksKey) return;
+    const slugs = shortLinksKey.split("|").map((part) => part.split(":")[0]).filter(Boolean).slice(0, 100);
+    if (slugs.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await adminFetch(`${BASE}/api/admin/sellers/short-links`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ origin: siteOrigin, slugs }),
+        });
+        if (!res.ok) return;
+        const data = await res.json() as { links?: Record<string, { store: string | null; payment: string | null }> };
+        if (!cancelled && data.links) setShortLinks(data.links);
+      } catch { /* sem link curto: copia o longo */ }
+    })();
+    return () => { cancelled = true; };
+  }, [shortLinksKey, siteOrigin]);
+
   const linkPreview = (() => {
     const code = sellerManualCodeInput.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
     const fromName = sellerInput.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
@@ -17517,6 +17544,7 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
               const publicLink    = sellerPublicLinkSlug(seller);
               const storeUrl      = `${siteOrigin}/${publicLink}`;
               const paymentUrl    = `${siteOrigin}/pagamento?seller=${publicLink}`;
+              const short         = shortLinks[slug];
               return (
                 <div key={slug} className="flex flex-col gap-2 min-w-0 overflow-hidden bg-muted/30 rounded-xl px-3 py-2.5 sm:px-4 md:flex-row md:items-center md:gap-3">
                   <div className="min-w-0 md:flex-1">
@@ -17529,6 +17557,11 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                         {seller.manualCode ? <p className="text-xs text-muted-foreground">Código: {seller.manualCode}</p> : null}
                         <p className="text-xs font-mono text-muted-foreground truncate">{storeUrl}</p>
                         <p className="text-xs font-mono text-violet-600 truncate">{paymentUrl}</p>
+                        {(short?.store || short?.payment) && (
+                          <p className="text-xs font-mono text-sky-700 truncate" title="Link curto do Bitly, é ele que os botões copiam">
+                            Bitly: {[short?.store, short?.payment].filter(Boolean).join(" · ")}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <div className="mt-1.5 min-w-0">
@@ -17585,11 +17618,11 @@ function SellersPanel({ siteOrigin, savedSellersList, sellerInput, setSellerInpu
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5 min-w-0 w-full md:w-auto md:shrink-0 md:justify-end">
-                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs" onClick={() => copySeller(publicLink)} title="Copiar link da loja">
+                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs" onClick={() => copySeller(publicLink, short?.store ?? undefined)} title="Copiar link da loja">
                       {copiedSeller === publicLink ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
                       {copiedSeller === publicLink ? "Copiado!" : "Loja"}
                     </Button>
-                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs text-violet-700 border-violet-200 hover:bg-violet-50" onClick={() => copyPaymentLink(publicLink)} title="Copiar link de pagamento">
+                    <Button size="sm" variant="outline" className="gap-1 h-7 text-xs text-violet-700 border-violet-200 hover:bg-violet-50" onClick={() => copyPaymentLink(publicLink, short?.payment)} title="Copiar link de pagamento">
                       {copiedPaymentLink === publicLink ? <CheckCircle className="w-3 h-3 text-green-600" /> : <Copy className="w-3 h-3" />}
                       {copiedPaymentLink === publicLink ? "Copiado!" : "Pgto"}
                     </Button>

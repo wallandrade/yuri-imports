@@ -19,6 +19,7 @@ export * from "./product-stock-reservations";
 export * from "./settings";
 export * from "./sellers";
 export * from "./seller-link-aliases";
+export * from "./seller-short-links";
 export * from "./shipping-options";
 export * from "./order-bumps";
 export * from "./kyc";

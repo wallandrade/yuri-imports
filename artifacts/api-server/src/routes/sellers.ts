@@ -11,6 +11,8 @@ import {
   resolveSellerSlug,
   sellerLinkNameTaken,
 } from "../lib/seller-link-aliases";
+import { MAX_SHORT_LINK_SLUGS, allowedStoreOrigin, sellerLongUrl } from "../lib/seller-short-link";
+import { ensureShortLinks } from "../lib/seller-short-link-store";
 
 const router: IRouter = Router();
 
@@ -227,6 +229,50 @@ router.post("/admin/sellers/:slug/link", requirePrimaryAdmin, async (req, res) =
     res.json({ ok: true, seller: toAdminSeller(row, result.linkSlug) });
   } catch (err) {
     console.error("[Sellers] link rename error:", err);
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
+
+/**
+ * POST /api/admin/sellers/short-links — admin only. Link curto (Bitly) dos botões Loja e Pgto.
+ * Body: { origin, slugs }. A URL longa é montada aqui, com o nome atual do link, nunca vem do navegador.
+ * Já guardado: devolve. Faltando e com BITLY_ACCESS_TOKEN: cria no Bitly e guarda. Sem chave ou com erro: fica sem, e o admin copia o longo.
+ */
+router.post("/admin/sellers/short-links", requirePrimaryAdmin, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { origin?: unknown; slugs?: unknown };
+    const origin = allowedStoreOrigin(body.origin);
+    if (!origin) { res.status(400).json({ error: "INVALID_ORIGIN" }); return; }
+    const requested = Array.isArray(body.slugs)
+      ? [...new Set(body.slugs.map((v) => String(v ?? "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+    if (requested.length === 0 || requested.length > MAX_SHORT_LINK_SLUGS) {
+      res.status(400).json({ error: "INVALID_SLUGS" });
+      return;
+    }
+    const rows = await db.select({ slug: sellersTable.slug }).from(sellersTable);
+    const existing = new Set(rows.map((r) => String(r.slug).toLowerCase()));
+    const linkNames = await currentSellerLinkNames();
+    const plan: Array<{ slug: string; store: string; payment: string }> = [];
+    for (const slug of requested) {
+      if (!existing.has(slug)) continue;
+      const publicLink = linkNames.get(slug) ?? slug;
+      const store = sellerLongUrl(origin, publicLink, "store");
+      const payment = sellerLongUrl(origin, publicLink, "payment");
+      if (store.length > 512 || payment.length > 512) continue;
+      plan.push({ slug, store, payment });
+    }
+    const result = await ensureShortLinks(plan.flatMap((p) => [p.store, p.payment]));
+    const links: Record<string, { store: string | null; payment: string | null }> = {};
+    for (const p of plan) {
+      links[p.slug] = {
+        store: result.links.get(p.store) ?? null,
+        payment: result.links.get(p.payment) ?? null,
+      };
+    }
+    res.json({ enabled: result.enabled, limited: result.limited, links });
+  } catch (err) {
+    console.error("[Sellers] short-links error:", err);
     res.status(500).json({ error: "INTERNAL_ERROR" });
   }
 });
